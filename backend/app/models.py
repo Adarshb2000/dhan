@@ -1,0 +1,386 @@
+"""All SQLAlchemy 2.0 models — every table from docs/plan/01-database-schema.md.
+
+Balance is COMPUTED on read, never stored (Invariant 1). No current_balance column.
+Spend aggregation reads the component_net_amounts view (Invariant 2).
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import date, datetime
+
+from sqlalchemy import (
+    Boolean,
+    Date,
+    DateTime,
+    Enum,
+    ForeignKey,
+    Index,
+    Integer,
+    Numeric,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+)
+from sqlalchemy.dialects.postgresql import JSONB, UUID as PGUUID
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.database import Base
+
+
+def _uuid() -> uuid.UUID:
+    return uuid.uuid4()
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=_uuid)
+    email: Mapped[str] = mapped_column(String(255), unique=True, nullable=False, index=True)
+    # bcrypt hash of the user's login password
+    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    # name + date_of_birth are used to guess passwords on locked bank-statement PDFs,
+    # NOT to infer the user's own login password.
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    date_of_birth: Mapped[date | None] = mapped_column(Date, nullable=True)
+    default_currency: Mapped[str] = mapped_column(String(3), nullable=False, default="INR")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    accounts: Mapped[list[Account]] = relationship(back_populates="user", cascade="all, delete-orphan")
+    categories: Mapped[list[Category]] = relationship(back_populates="user", cascade="all, delete-orphan")
+    tags: Mapped[list[Tag]] = relationship(back_populates="user", cascade="all, delete-orphan")
+    transactions: Mapped[list[Transaction]] = relationship(back_populates="user", cascade="all, delete-orphan")
+    budgets: Mapped[list[Budget]] = relationship(back_populates="user", cascade="all, delete-orphan")
+    ai_tasks: Mapped[list[AITask]] = relationship(back_populates="user", cascade="all, delete-orphan")
+
+
+class Account(Base):
+    __tablename__ = "accounts"
+    __table_args__ = (
+        Index("ix_accounts_user_id", "user_id"),
+        Index("ix_accounts_user_type", "user_id", "type"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=_uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    type: Mapped[str] = mapped_column(
+        Enum("bank", "credit_card", "wallet", "cash", "splits", name="account_type"),
+        nullable=False,
+    )
+    currency: Mapped[str] = mapped_column(String(3), nullable=False, default="INR")
+    last_four_digits: Mapped[str | None] = mapped_column(String(4), nullable=True)
+    bank_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    opening_balance: Mapped[float] = mapped_column(Numeric(15, 2), nullable=False, default=0)
+    icon: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    user: Mapped[User] = relationship(back_populates="accounts")
+
+
+class Category(Base):
+    __tablename__ = "categories"
+    __table_args__ = (
+        Index("ix_categories_user_id", "user_id"),
+        Index("ix_categories_path", "path"),
+        Index("ix_categories_parent_id", "parent_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=_uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    parent_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True), ForeignKey("categories.id", ondelete="CASCADE"), nullable=True)
+    # Materialized path: "expenses/essentials/groceries"
+    path: Mapped[str] = mapped_column(String(500), nullable=False)
+    level: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    spending_limit: Mapped[float | None] = mapped_column(Numeric(15, 2), nullable=True)
+    spending_limit_period: Mapped[str | None] = mapped_column(
+        Enum("monthly", "weekly", "yearly", name="spending_limit_period"),
+        nullable=True,
+    )
+    is_leaf: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    is_default: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    user: Mapped[User] = relationship(back_populates="categories")
+    parent: Mapped[Category | None] = relationship(remote_side=[id], back_populates="children")
+    children: Mapped[list[Category]] = relationship(back_populates="parent")
+
+
+class Transaction(Base):
+    __tablename__ = "transactions"
+    __table_args__ = (
+        Index("ix_transactions_user_id", "user_id"),
+        Index("ix_transactions_date", "date"),
+        Index("ix_transactions_user_date", "user_id", "date"),
+        Index("ix_transactions_source_account_id", "source_account_id"),
+        Index("ix_transactions_destination_account_id", "destination_account_id"),
+        Index("ix_transactions_status", "status"),
+        Index("ix_transactions_ai_task_id", "ai_task_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=_uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    date: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    description: Mapped[str] = mapped_column(String(500), nullable=False)
+    total_amount: Mapped[float] = mapped_column(Numeric(15, 2), nullable=False)
+    currency: Mapped[str] = mapped_column(String(3), nullable=False, default="INR")
+    exchange_rate: Mapped[float] = mapped_column(Numeric(12, 6), nullable=False, default=1.0)
+    type: Mapped[str] = mapped_column(
+        Enum("expense", "income", "transfer", "casino_bet", name="transaction_type"),
+        nullable=False,
+    )
+    source_account_id: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("accounts.id", ondelete="SET NULL"), nullable=True
+    )
+    destination_account_id: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("accounts.id", ondelete="SET NULL"), nullable=True
+    )
+    status: Mapped[str] = mapped_column(
+        Enum("confirmed", "pending_review", "discarded", name="transaction_status"),
+        nullable=False,
+        default="confirmed",
+    )
+    ai_source: Mapped[str] = mapped_column(
+        Enum("manual", "sms", "email", "receipt", "casino", name="ai_source"),
+        nullable=False,
+        default="manual",
+    )
+    ai_confidence: Mapped[float | None] = mapped_column(Numeric(3, 2), nullable=True)
+    ai_task_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True), ForeignKey("ai_tasks.id", ondelete="SET NULL"), nullable=True)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+    user: Mapped[User] = relationship(back_populates="transactions")
+    components: Mapped[list[TransactionComponent]] = relationship(
+        back_populates="transaction", cascade="all, delete-orphan"
+    )
+    transaction_tags: Mapped[list[TransactionTag]] = relationship(
+        back_populates="transaction", cascade="all, delete-orphan"
+    )
+    splits: Mapped[list[Split]] = relationship(back_populates="transaction", cascade="all, delete-orphan")
+
+
+class TransactionComponent(Base):
+    __tablename__ = "transaction_components"
+    __table_args__ = (
+        Index("ix_transaction_components_transaction_id", "transaction_id"),
+        Index("ix_transaction_components_category_id", "category_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=_uuid)
+    transaction_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("transactions.id", ondelete="CASCADE"), nullable=False
+    )
+    category_id: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("categories.id", ondelete="SET NULL"), nullable=True
+    )
+    amount: Mapped[float] = mapped_column(Numeric(15, 2), nullable=False)
+    description: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
+    transaction: Mapped[Transaction] = relationship(back_populates="components")
+    splits: Mapped[list[Split]] = relationship(back_populates="component")
+
+
+class Tag(Base):
+    __tablename__ = "tags"
+    __table_args__ = (
+        Index("ix_tags_user_id", "user_id"),
+        UniqueConstraint("user_id", "name", name="uq_tags_user_name"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=_uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    name: Mapped[str] = mapped_column(String(50), nullable=False)
+    color: Mapped[str] = mapped_column(String(7), nullable=False, default="#FF6B6B")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    user: Mapped[User] = relationship(back_populates="tags")
+
+
+class TransactionTag(Base):
+    __tablename__ = "transaction_tags"
+
+    transaction_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("transactions.id", ondelete="CASCADE"), primary_key=True
+    )
+    tag_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("tags.id", ondelete="CASCADE"), primary_key=True
+    )
+
+    transaction: Mapped[Transaction] = relationship(back_populates="transaction_tags")
+    tag: Mapped[Tag] = relationship()
+
+
+class Budget(Base):
+    __tablename__ = "budgets"
+    __table_args__ = (
+        Index("ix_budgets_user_id", "user_id"),
+        Index("ix_budgets_user_active", "user_id", "is_active"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=_uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    amount: Mapped[float] = mapped_column(Numeric(15, 2), nullable=False)
+    period_type: Mapped[str] = mapped_column(
+        Enum("daily", "weekly", "biweekly", "monthly", "quarterly", "half_yearly", "yearly", name="budget_period_type"),
+        nullable=False,
+    )
+    start_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    user: Mapped[User] = relationship(back_populates="budgets")
+    budget_categories: Mapped[list[BudgetCategory]] = relationship(
+        back_populates="budget", cascade="all, delete-orphan"
+    )
+
+
+class BudgetCategory(Base):
+    __tablename__ = "budget_categories"
+
+    budget_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("budgets.id", ondelete="CASCADE"), primary_key=True
+    )
+    category_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("categories.id", ondelete="CASCADE"), primary_key=True
+    )
+
+    budget: Mapped[Budget] = relationship(back_populates="budget_categories")
+    category: Mapped[Category] = relationship()
+
+
+class Split(Base):
+    __tablename__ = "splits"
+    __table_args__ = (
+        Index("ix_splits_transaction_id", "transaction_id"),
+        Index("ix_splits_component_id", "component_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=_uuid)
+    transaction_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("transactions.id", ondelete="CASCADE"), nullable=False
+    )
+    component_id: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("transaction_components.id", ondelete="CASCADE"), nullable=True
+    )
+    person_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    amount: Mapped[float] = mapped_column(Numeric(15, 2), nullable=False)
+    type: Mapped[str] = mapped_column(Enum("owed_to_me", "i_owe", name="split_type"), nullable=False)
+    is_settled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    settled_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    notes: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
+    transaction: Mapped[Transaction] = relationship(back_populates="splits")
+    component: Mapped[TransactionComponent | None] = relationship(back_populates="splits")
+
+
+class AITask(Base):
+    __tablename__ = "ai_tasks"
+    __table_args__ = (
+        Index("ix_ai_tasks_user_id", "user_id"),
+        Index("ix_ai_tasks_status", "status"),
+        Index("ix_ai_tasks_queued", "status", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=_uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    type: Mapped[str] = mapped_column(Enum("sms", "email", "receipt", name="ai_task_type"), nullable=False)
+    raw_input: Mapped[str | None] = mapped_column(Text, nullable=True)
+    parsed_result: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    status: Mapped[str] = mapped_column(
+        Enum("queued", "processing", "completed", "failed", name="ai_task_status"),
+        nullable=False,
+        default="queued",
+    )
+    confidence: Mapped[float | None] = mapped_column(Numeric(3, 2), nullable=True)
+    linked_transaction_id: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("transactions.id", ondelete="SET NULL"), nullable=True
+    )
+    matched_transaction_id: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("transactions.id", ondelete="SET NULL"), nullable=True
+    )
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    claimed_by: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    user: Mapped[User] = relationship(back_populates="ai_tasks")
+
+
+class Receipt(Base):
+    __tablename__ = "receipts"
+    __table_args__ = (
+        Index("ix_receipts_ai_task_id", "ai_task_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=_uuid)
+    ai_task_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("ai_tasks.id", ondelete="CASCADE"), nullable=False
+    )
+    file_path: Mapped[str] = mapped_column(String(500), nullable=False)
+    file_type: Mapped[str] = mapped_column(Enum("pdf", "image", name="receipt_file_type"), nullable=False)
+    original_filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    ocr_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    is_password_protected: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # password_used stored in plaintext — deliberately. It's derived from the user's
+    # own name/DOB (used to guess bank-statement PDF passwords), not a real secret.
+    password_used: Mapped[str | None] = mapped_column(String(100), nullable=True)
+
+
+class CurrencyRate(Base):
+    __tablename__ = "currency_rates"
+    __table_args__ = (
+        UniqueConstraint("base_currency", "target_currency", "fetched_at", name="uq_currency_base_target_date"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    base_currency: Mapped[str] = mapped_column(String(3), nullable=False)
+    target_currency: Mapped[str] = mapped_column(String(3), nullable=False)
+    rate: Mapped[float] = mapped_column(Numeric(12, 6), nullable=False)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class CasinoSession(Base):
+    __tablename__ = "casino_sessions"
+    __table_args__ = (
+        Index("ix_casino_sessions_user_id", "user_id"),
+        Index("ix_casino_sessions_user_month", "user_id", "month"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=_uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    month: Mapped[date] = mapped_column(Date, nullable=False)
+    leisure_cap_snapshot: Mapped[float] = mapped_column(Numeric(15, 2), nullable=False)
+    winnings_cap: Mapped[float] = mapped_column(Numeric(15, 2), nullable=False)
+    total_wagered: Mapped[float] = mapped_column(Numeric(15, 2), nullable=False, default=0)
+    total_won_lost: Mapped[float] = mapped_column(Numeric(15, 2), nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class CasinoBet(Base):
+    __tablename__ = "casino_bets"
+    __table_args__ = (
+        Index("ix_casino_bets_session_id", "session_id"),
+        Index("ix_casino_bets_settled_transaction_id", "settled_transaction_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=_uuid)
+    session_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("casino_sessions.id", ondelete="CASCADE"), nullable=False
+    )
+    game: Mapped[str] = mapped_column(Enum("blackjack", "roulette", name="casino_game"), nullable=False)
+    stake: Mapped[float] = mapped_column(Numeric(15, 2), nullable=False)
+    outcome: Mapped[str | None] = mapped_column(Enum("win", "loss", "push", name="casino_outcome"), nullable=True)
+    payout: Mapped[float] = mapped_column(Numeric(15, 2), nullable=False, default=0)
+    settled_transaction_id: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("transactions.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)

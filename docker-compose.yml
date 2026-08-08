@@ -1,0 +1,101 @@
+version: '3.8'
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: paisa-postgres
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-paisa}
+      POSTGRES_USER: ${POSTGRES_USER:-paisa}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-paisa}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-paisa} -d ${POSTGRES_DB:-paisa}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - paisa-network
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: paisa-backend
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    environment:
+      DATABASE_URL: ${DATABASE_URL}
+      POSTGRES_DB: ${POSTGRES_DB:-paisa}
+      POSTGRES_USER: ${POSTGRES_USER:-paisa}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-paisa}
+      JWT_SECRET: ${JWT_SECRET}
+      JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
+      JWT_EXPIRE_DAYS: ${JWT_EXPIRE_DAYS:-7}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
+      LLM_BACKEND: ${LLM_BACKEND:-llamacpp}
+      MODEL_PATH: ${MODEL_PATH:-/data/models/qwen2.5-3b-instruct-q4_k_m.gguf}
+      N_GPU_LAYERS: ${N_GPU_LAYERS:-0}
+      DATA_DIR: ${DATA_DIR:-/data}
+    volumes:
+      - ./backend:/app
+      - data_volume:/data
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - paisa-network
+
+  ai-worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: paisa-ai-worker
+    command: python -m app.ai.worker_main
+    environment:
+      DATABASE_URL: ${DATABASE_URL}
+      POSTGRES_DB: ${POSTGRES_DB:-paisa}
+      POSTGRES_USER: ${POSTGRES_USER:-paisa}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-paisa}
+      JWT_SECRET: ${JWT_SECRET}
+      JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
+      JWT_EXPIRE_DAYS: ${JWT_EXPIRE_DAYS:-7}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
+      LLM_BACKEND: ${LLM_BACKEND:-llamacpp}
+      MODEL_PATH: ${MODEL_PATH:-/data/models/qwen2.5-3b-instruct-q4_k_m.gguf}
+      N_GPU_LAYERS: ${N_GPU_LAYERS:-0}
+      DATA_DIR: ${DATA_DIR:-/data}
+    volumes:
+      - ./backend:/app
+      - data_volume:/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - paisa-network
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: paisa-frontend
+    command: npm run dev -- --host 0.0.0.0 --port 3000
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+    ports:
+      - "3000:3000"
+    networks:
+      - paisa-network
+
+volumes:
+  postgres_data:
+  data_volume:
+
+networks:
+  paisa-network:
+    driver: bridge
