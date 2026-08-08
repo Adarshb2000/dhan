@@ -25,3 +25,5 @@ coverage/
 .playwright-mcp/
 .codegraph
 .omo/
+# Worktrees (per-session feature isolation)
+.worktrees/
