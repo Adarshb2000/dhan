@@ -1,0 +1,131 @@
+import { useEffect, useState } from 'react'
+import { Link, useNavigate, useParams } from 'react-router-dom'
+import { deleteAccount, getAccount } from '../api/accounts.js'
+import AccountForm from '../components/accounts/AccountForm.jsx'
+import { accountTypeMeta } from '../components/accounts/accountTypes.js'
+import { formatDate, formatMoney } from '../utils/format.js'
+import '../components/accounts/Accounts.css'
+
+export default function AccountDetail() {
+  const { id } = useParams()
+  const navigate = useNavigate()
+  const [account, setAccount] = useState(null)
+  const [error, setError] = useState('')
+  const [showForm, setShowForm] = useState(false)
+  const [confirmingDelete, setConfirmingDelete] = useState(false)
+
+  async function load() {
+    setError('')
+    try {
+      setAccount(await getAccount(id))
+    } catch (err) {
+      setError(err.response?.data?.detail || 'Could not load account.')
+    }
+  }
+
+  useEffect(() => {
+    load()
+  }, [id])
+
+  async function handleDelete() {
+    setError('')
+    try {
+      await deleteAccount(id)
+      navigate('/accounts')
+    } catch (err) {
+      setError(err.response?.data?.detail || 'Could not delete account.')
+    }
+  }
+
+  if (error) {
+    return (
+      <div className="page-container">
+        <Link to="/accounts" className="back-link">
+          ← Back to accounts
+        </Link>
+        <div className="form-error">{error}</div>
+      </div>
+    )
+  }
+
+  if (!account) {
+    return (
+      <div className="page-container">
+        <p className="muted">Loading…</p>
+      </div>
+    )
+  }
+
+  const meta = accountTypeMeta(account.type)
+
+  return (
+    <div className="page-container">
+      <Link to="/accounts" className="back-link">
+        ← Back to accounts
+      </Link>
+
+      <div className={`account-hero glass account-hero--${account.type}`}>
+        <div className="account-hero__top">
+          <div className="account-hero__icon" aria-hidden="true">
+            {meta.glyph}
+          </div>
+          <div className="account-hero__balance">{formatMoney(account.balance, account.currency)}</div>
+        </div>
+        <div className="account-hero__name">{account.name}</div>
+        <div className="account-hero__meta">
+          {meta.label}
+          {account.bank_name ? ` · ${account.bank_name}` : ''}
+          {account.last_four_digits ? ` · ••••${account.last_four_digits}` : ''}
+        </div>
+      </div>
+
+      <div className="account-actions">
+        <button type="button" className="btn btn-ghost" onClick={() => setShowForm(true)}>
+          Edit
+        </button>
+        {confirmingDelete ? (
+          <button type="button" className="btn btn-danger" onClick={handleDelete}>
+            Confirm delete?
+          </button>
+        ) : (
+          <button type="button" className="btn btn-ghost" onClick={() => setConfirmingDelete(true)}>
+            Delete
+          </button>
+        )}
+      </div>
+
+      <h2 className="section-title">Recent transactions</h2>
+
+      {account.recent_transactions.length === 0 && <p className="muted">No transactions yet.</p>}
+
+      {account.recent_transactions.length > 0 && (
+        <div className="recent-list glass">
+          {account.recent_transactions.map((tx) => {
+            const isInflow = tx.destination_account_id === account.id
+            return (
+              <Link key={tx.id} to={`/transactions/${tx.id}`} className="recent-row">
+                <span className="recent-row__date">{formatDate(tx.date)}</span>
+                <span className="recent-row__desc">{tx.description}</span>
+                <span className={`recent-row__amount ${isInflow ? 'recent-row__amount--in' : 'recent-row__amount--out'}`}>
+                  {isInflow ? '+' : '−'}
+                  {formatMoney(tx.total_amount, tx.currency)}
+                </span>
+              </Link>
+            )
+          })}
+        </div>
+      )}
+
+      {showForm && (
+        <AccountForm
+          account={account}
+          onClose={() => setShowForm(false)}
+          onSaved={() => {
+            setShowForm(false)
+            load()
+          }}
+        />
+      )}
+    </div>
+  )
+}

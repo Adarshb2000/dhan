@@ -1,5 +1,128 @@
-import Placeholder from '../components/ui/Placeholder.jsx'
+import { useCallback, useEffect, useState } from 'react'
+import { listTransactions } from '../api/transactions.js'
+import { listAccounts } from '../api/accounts.js'
+import { listCategories } from '../api/categories.js'
+import { listTags } from '../api/tags.js'
+import SearchBar from '../components/transactions/SearchBar.jsx'
+import TransactionFilters from '../components/transactions/TransactionFilters.jsx'
+import TransactionList from '../components/transactions/TransactionList.jsx'
+import TransactionForm from '../components/transactions/TransactionForm.jsx'
+import '../components/transactions/Transactions.css'
+
+const PAGE_SIZE = 20
 
 export default function Transactions() {
-  return <Placeholder title="Transactions" description="Your ledger — expenses, income, transfers and splits." />
+  const [items, setItems] = useState(null)
+  const [page, setPage] = useState(1)
+  const [total, setTotal] = useState(0)
+  const [totalPages, setTotalPages] = useState(0)
+  const [search, setSearch] = useState('')
+  const [filters, setFilters] = useState({})
+  const [accounts, setAccounts] = useState([])
+  const [categories, setCategories] = useState([])
+  const [tags, setTags] = useState([])
+  const [error, setError] = useState('')
+  const [showForm, setShowForm] = useState(false)
+  const [reloadKey, setReloadKey] = useState(0)
+
+  useEffect(() => {
+    listAccounts().then(setAccounts).catch(() => {})
+    listCategories().then(setCategories).catch(() => {})
+    listTags().then(setTags).catch(() => {})
+  }, [])
+
+  const load = useCallback(async () => {
+    setError('')
+    try {
+      const data = await listTransactions({
+        page,
+        per_page: PAGE_SIZE,
+        search: search || undefined,
+        ...filters,
+      })
+      setItems(data.items)
+      setTotal(data.total)
+      setTotalPages(data.total_pages)
+    } catch (err) {
+      setError(err.response?.data?.detail || 'Could not load transactions.')
+    }
+  }, [page, search, filters])
+
+  useEffect(() => {
+    load()
+  }, [load, reloadKey])
+
+  function applyFilters(next) {
+    setFilters(next)
+    setPage(1)
+  }
+
+  function resetFilters() {
+    setFilters({})
+    setPage(1)
+  }
+
+  return (
+    <div className="page-container transactions-page">
+      <h1 className="section-title">Transactions</h1>
+
+      <SearchBar value={search} onChange={setSearch} />
+
+      <TransactionFilters
+        accounts={accounts}
+        categories={categories}
+        tags={tags}
+        filters={filters}
+        onApply={applyFilters}
+        onReset={resetFilters}
+      />
+
+      {error && <div className="form-error">{error}</div>}
+
+      {!items && !error && <p className="muted">Loading…</p>}
+
+      {items && <TransactionList transactions={items} />}
+
+      {items && totalPages > 1 && (
+        <div className="pagination">
+          <button
+            type="button"
+            className="btn btn-ghost"
+            disabled={page <= 1}
+            onClick={() => setPage((prev) => prev - 1)}
+          >
+            ← Prev
+          </button>
+          <span className="pagination__info">
+            Page {page} of {totalPages} · {total} total
+          </span>
+          <button
+            type="button"
+            className="btn btn-ghost"
+            disabled={page >= totalPages}
+            onClick={() => setPage((prev) => prev + 1)}
+          >
+            Next →
+          </button>
+        </div>
+      )}
+
+      <button type="button" className="fab" onClick={() => setShowForm(true)} aria-label="Add transaction">
+        +
+      </button>
+
+      {showForm && (
+        <TransactionForm
+          accounts={accounts}
+          categories={categories}
+          tags={tags}
+          onClose={() => setShowForm(false)}
+          onSaved={() => {
+            setShowForm(false)
+            setReloadKey((prev) => prev + 1)
+          }}
+        />
+      )}
+    </div>
+  )
 }

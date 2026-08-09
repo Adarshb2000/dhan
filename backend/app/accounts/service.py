@@ -1,0 +1,152 @@
+"""Account business logic. No FastAPI types here.
+
+Balance is computed on read, every time — never stored (Invariant 1).
+The aggregate SQL mirrors docs/plan/00-architecture.md §"Two Fixed
+Design Decisions": opening_balance + confirmed inflows − confirmed outflows.
+"""
+
+import uuid
+from decimal import Decimal
+
+from sqlalchemy import func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.accounts.schemas import AccountCreate, AccountUpdate
+from app.models import Account, Transaction
+
+ZERO = Decimal("0.00")
+
+
+class AccountError(Exception):
+    """Raised for account failures; router maps to HTTP responses."""
+
+
+class AccountNotFound(AccountError):
+    """Account does not exist or belongs to another user (mapped to 404)."""
+
+
+def _balance_stmt(account_ids: list[uuid.UUID]):
+    """One query computing balances for many accounts (no N+1).
+
+    Balance = opening_balance
+              + SUM(total_amount WHERE destination_account_id = a.id)
+              − SUM(total_amount WHERE source_account_id = a.id),
+    restricted to status = 'confirmed' on every leg.
+    """
+    confirmed_inflows = (
+        select(func.coalesce(func.sum(Transaction.total_amount), ZERO))
+        .where(
+            Transaction.destination_account_id == Account.id,
+            Transaction.status == "confirmed",
+        )
+        .correlate(Account)
+        .scalar_subquery()
+    )
+    confirmed_outflows = (
+        select(func.coalesce(func.sum(Transaction.total_amount), ZERO))
+        .where(
+            Transaction.source_account_id == Account.id,
+            Transaction.status == "confirmed",
+        )
+        .correlate(Account)
+        .scalar_subquery()
+    )
+    return select(Account.id, (Account.opening_balance + confirmed_inflows - confirmed_outflows).label("balance")).where(
+        Account.id.in_(account_ids)
+    )
+
+
+async def get_balances(session: AsyncSession, account_ids: list[uuid.UUID]) -> dict[uuid.UUID, Decimal]:
+    """Computed balances for many accounts in a single query."""
+    if not account_ids:
+        return {}
+    result = await session.execute(_balance_stmt(account_ids))
+    return {row.id: row.balance for row in result}
+
+
+async def get_account_balance(session: AsyncSession, account_id: uuid.UUID) -> Decimal:
+    """Balance for one account — delegates to the shared aggregate query."""
+    balances = await get_balances(session, [account_id])
+    return balances.get(account_id, ZERO)
+
+
+async def get_account(session: AsyncSession, user_id: uuid.UUID, account_id: uuid.UUID) -> Account:
+    """Fetch an account owned by user_id; other users' rows raise 404."""
+    result = await session.execute(
+        select(Account).where(Account.id == account_id, Account.user_id == user_id)
+    )
+    account = result.scalar_one_or_none()
+    if account is None:
+        raise AccountNotFound("Account not found")
+    return account
+
+
+async def list_accounts(
+    session: AsyncSession, user_id: uuid.UUID, include_inactive: bool = False
+) -> list[Account]:
+    stmt = select(Account).where(Account.user_id == user_id)
+    if not include_inactive:
+        stmt = stmt.where(Account.is_active.is_(True))
+    stmt = stmt.order_by(Account.created_at, Account.id)
+    result = await session.execute(stmt)
+    return list(result.scalars().all())
+
+
+async def create_account(session: AsyncSession, user_id: uuid.UUID, data: AccountCreate) -> Account:
+    account = Account(
+        user_id=user_id,
+        name=data.name,
+        type=data.type,
+        currency=data.currency,
+        last_four_digits=data.last_four_digits,
+        bank_name=data.bank_name,
+        opening_balance=data.opening_balance,
+        icon=data.icon,
+    )
+    session.add(account)
+    await session.commit()
+    await session.refresh(account)
+    return account
+
+
+async def update_account(
+    session: AsyncSession, user_id: uuid.UUID, account_id: uuid.UUID, data: AccountUpdate
+) -> Account:
+    account = await get_account(session, user_id, account_id)
+    # The Splits account is system-owned; its type is immutable.
+    if account.type == "splits" and data.type is not None:
+        raise AccountError("The Splits account type is immutable")
+    for field, value in data.model_dump(exclude_unset=True).items():
+        setattr(account, field, value)
+    await session.commit()
+    await session.refresh(account)
+    return account
+
+
+async def soft_delete_account(session: AsyncSession, user_id: uuid.UUID, account_id: uuid.UUID) -> None:
+    """Soft delete only (is_active = False) — never session.delete()."""
+    account = await get_account(session, user_id, account_id)
+    if account.type == "splits":
+        raise AccountError("The Splits account cannot be deleted")
+    account.is_active = False
+    await session.commit()
+
+
+async def get_recent_transactions(
+    session: AsyncSession, user_id: uuid.UUID, account_id: uuid.UUID, limit: int = 20
+) -> list[Transaction]:
+    """The most recent transactions touching either leg of the account."""
+    stmt = (
+        select(Transaction)
+        .where(
+            Transaction.user_id == user_id,
+            or_(
+                Transaction.source_account_id == account_id,
+                Transaction.destination_account_id == account_id,
+            ),
+        )
+        .order_by(Transaction.date.desc(), Transaction.created_at.desc())
+        .limit(limit)
+    )
+    result = await session.execute(stmt)
+    return list(result.scalars().all())

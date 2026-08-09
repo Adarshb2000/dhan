@@ -9,7 +9,11 @@ from sqlalchemy import text
 
 from app.config import settings
 from app.database import engine, async_session_maker
+from app.accounts.router import router as accounts_router
 from app.auth.router import router as auth_router
+from app.categories.router import router as categories_router
+from app.tags.router import router as tags_router
+from app.transactions.router import router as transactions_router
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +40,10 @@ app.add_middleware(
 )
 
 app.include_router(auth_router, prefix="/auth", tags=["auth"])
+app.include_router(accounts_router, prefix="/accounts", tags=["accounts"])
+app.include_router(transactions_router, prefix="/transactions", tags=["transactions"])
+app.include_router(categories_router, prefix="/categories", tags=["categories"])
+app.include_router(tags_router, prefix="/tags", tags=["tags"])
 
 
 @app.get("/health")

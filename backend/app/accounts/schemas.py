@@ -1,0 +1,81 @@
+"""Account request/response schemas.
+
+Balance is always COMPUTED on read (Invariant 1) — it appears only in
+response schemas, never in a column.
+"""
+
+import uuid
+from datetime import datetime
+from decimal import Decimal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+# Types a user may create. "splits" is system-only (created by the
+# registration seeder) and rejected at the schema boundary (422).
+USER_ACCOUNT_TYPES = frozenset({"bank", "credit_card", "wallet", "cash"})
+
+
+def _reject_system_type(value: str | None) -> str | None:
+    if value is not None and value not in USER_ACCOUNT_TYPES:
+        raise ValueError("type must be one of: bank, credit_card, wallet, cash")
+    return value
+
+
+class AccountCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    type: str
+    currency: str = Field(default="INR", min_length=3, max_length=3)
+    last_four_digits: str | None = Field(default=None, min_length=4, max_length=4)
+    bank_name: str | None = Field(default=None, max_length=100)
+    opening_balance: Decimal = Field(default=Decimal("0.00"))
+    icon: str | None = Field(default=None, max_length=50)
+
+    _type_not_system = field_validator("type")(_reject_system_type)
+
+
+class AccountUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+    type: str | None = None
+    currency: str | None = Field(default=None, min_length=3, max_length=3)
+    last_four_digits: str | None = Field(default=None, min_length=4, max_length=4)
+    bank_name: str | None = Field(default=None, max_length=100)
+    opening_balance: Decimal | None = None
+    icon: str | None = Field(default=None, max_length=50)
+
+    _type_not_system = field_validator("type")(_reject_system_type)
+
+
+class AccountOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    name: str
+    type: str
+    currency: str
+    last_four_digits: str | None
+    bank_name: str | None
+    opening_balance: Decimal
+    icon: str | None
+    is_active: bool
+    balance: Decimal
+
+
+class TransactionSummary(BaseModel):
+    """Lightweight transaction view for account detail — no components/tags."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    date: datetime
+    description: str
+    total_amount: Decimal
+    currency: str
+    type: str
+    source_account_id: uuid.UUID | None
+    destination_account_id: uuid.UUID | None
+    status: str
+    notes: str | None
+
+
+class AccountDetailOut(AccountOut):
+    recent_transactions: list[TransactionSummary]

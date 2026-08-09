@@ -1,0 +1,109 @@
+"""Account endpoints. Thin layer — logic lives in service.py."""
+
+import uuid
+from decimal import Decimal
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.accounts import service
+from app.accounts.schemas import (
+    AccountCreate,
+    AccountDetailOut,
+    AccountOut,
+    AccountUpdate,
+    TransactionSummary,
+)
+from app.database import get_db
+from app.dependencies import get_current_user
+from app.models import Account, User
+
+router = APIRouter()
+
+
+def _to_out(account: Account, balance: Decimal) -> AccountOut:
+    """Build the response — balance is computed, never read from a column."""
+    return AccountOut(
+        id=account.id,
+        name=account.name,
+        type=account.type,
+        currency=account.currency,
+        last_four_digits=account.last_four_digits,
+        bank_name=account.bank_name,
+        opening_balance=account.opening_balance,
+        icon=account.icon,
+        is_active=account.is_active,
+        balance=balance,
+    )
+
+
+@router.post("", status_code=status.HTTP_201_CREATED, response_model=AccountOut)
+async def create_account(
+    data: AccountCreate,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> AccountOut:
+    account = await service.create_account(session, current_user.id, data)
+    balance = await service.get_account_balance(session, account.id)
+    return _to_out(account, balance)
+
+
+@router.get("", response_model=list[AccountOut])
+async def list_accounts(
+    include_inactive: bool = False,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> list[AccountOut]:
+    accounts = await service.list_accounts(session, current_user.id, include_inactive)
+    balances = await service.get_balances(session, [a.id for a in accounts])
+    return [_to_out(account, balances[account.id]) for account in accounts]
+
+
+@router.get("/{account_id}", response_model=AccountDetailOut)
+async def get_account(
+    account_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> AccountDetailOut:
+    try:
+        account = await service.get_account(session, current_user.id, account_id)
+    except service.AccountNotFound as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    balance = await service.get_account_balance(session, account.id)
+    recent = await service.get_recent_transactions(session, current_user.id, account.id)
+    out = _to_out(account, balance)
+    return AccountDetailOut(
+        **out.model_dump(),
+        recent_transactions=[TransactionSummary.model_validate(tx) for tx in recent],
+    )
+
+
+@router.put("/{account_id}", response_model=AccountOut)
+async def update_account(
+    account_id: uuid.UUID,
+    data: AccountUpdate,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> AccountOut:
+    try:
+        account = await service.update_account(session, current_user.id, account_id, data)
+    except service.AccountNotFound as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except service.AccountError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    balance = await service.get_account_balance(session, account.id)
+    return _to_out(account, balance)
+
+
+@router.delete("/{account_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_account(
+    account_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> None:
+    try:
+        await service.soft_delete_account(session, current_user.id, account_id)
+    except service.AccountNotFound as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except service.AccountError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc

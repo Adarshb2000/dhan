@@ -1,0 +1,193 @@
+"""Transaction endpoints. Thin layer — logic lives in service.py."""
+
+import uuid
+from datetime import date
+from decimal import Decimal
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status as http_status
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.database import get_db
+from app.dependencies import get_current_user
+from app.models import User
+from app.tags.schemas import TagOut
+from app.transactions import service
+from app.transactions.filters import TransactionFilters
+from app.transactions.schemas import (
+    ComponentOut,
+    TransactionCreate,
+    TransactionDetailOut,
+    TransactionOut,
+    TransactionPage,
+    TransactionUpdate,
+    tx_out,
+)
+
+router = APIRouter()
+
+
+def _component_out(entry: dict) -> ComponentOut:
+    return ComponentOut(
+        id=entry["component"].id,
+        category_id=entry["component"].category_id,
+        amount=entry["component"].amount,
+        description=entry["component"].description,
+        category_name=entry["category_name"],
+        category_path=entry["category_path"],
+    )
+
+
+async def _account_names_for(
+    session: AsyncSession, tx
+) -> tuple[str | None, str | None]:
+    ids = [
+        aid
+        for aid in (tx.source_account_id, tx.destination_account_id)
+        if aid is not None
+    ]
+    names = await service.account_names(session, ids)
+    return names.get(tx.source_account_id), names.get(tx.destination_account_id)
+
+
+async def _detail_out(session: AsyncSession, tx) -> TransactionDetailOut:
+    """Detail response — components (largest first) + tags + leg names."""
+    components = await service.components_with_categories(session, tx.id)
+    tags = await service.tags_for_transaction(session, tx.id)
+    source_name, destination_name = await _account_names_for(session, tx)
+    base = tx_out(
+        tx,
+        category_name=components[0]["category_name"] if components else None,
+        source_account_name=source_name,
+        destination_account_name=destination_name,
+    )
+    return TransactionDetailOut(
+        **base.model_dump(),
+        components=[_component_out(entry) for entry in components],
+        tags=[TagOut.model_validate(tag) for tag in tags],
+    )
+
+
+@router.post("", status_code=http_status.HTTP_201_CREATED, response_model=TransactionDetailOut)
+async def create_transaction(
+    data: TransactionCreate,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> TransactionDetailOut:
+    try:
+        tx = await service.create_transaction(session, current_user.id, data)
+    except service.TransactionError as exc:
+        raise HTTPException(status_code=http_status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return await _detail_out(session, tx)
+
+
+@router.get("", response_model=TransactionPage)
+async def list_transactions(
+    page: int = Query(default=1, ge=1),
+    per_page: int = Query(default=50, ge=1, le=200),
+    date_from: date | None = None,
+    date_to: date | None = None,
+    amount_min: Decimal | None = None,
+    amount_max: Decimal | None = None,
+    account_id: uuid.UUID | None = None,
+    category_id: uuid.UUID | None = None,
+    type: Literal["expense", "income", "transfer"] | None = None,
+    status: Literal["confirmed", "pending_review", "discarded"] | None = None,
+    search: str | None = Query(default=None, max_length=200),
+    tag_ids: str | None = Query(default=None, description="Comma-separated tag ids"),
+    sort_by: Literal["date", "amount"] = "date",
+    sort_dir: Literal["asc", "desc"] = "desc",
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> TransactionPage:
+    parsed_tag_ids: list[uuid.UUID] = []
+    if tag_ids:
+        for raw in tag_ids.split(","):
+            try:
+                parsed_tag_ids.append(uuid.UUID(raw))
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=http_status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="tag_ids must be comma-separated UUIDs",
+                ) from exc
+
+    filters = TransactionFilters(
+        page=page,
+        per_page=per_page,
+        date_from=date_from,
+        date_to=date_to,
+        amount_min=amount_min,
+        amount_max=amount_max,
+        account_id=account_id,
+        category_id=category_id,
+        type=type,
+        status=status,
+        search=search,
+        tag_ids=parsed_tag_ids,
+        sort_by=sort_by,
+        sort_dir=sort_dir,
+    )
+    items, total = await service.list_transactions(session, current_user.id, filters)
+
+    primary_names = await service.primary_category_names(session, [tx.id for tx in items])
+    leg_ids = [
+        aid
+        for tx in items
+        for aid in (tx.source_account_id, tx.destination_account_id)
+        if aid is not None
+    ]
+    names = await service.account_names(session, leg_ids)
+    out_items = [
+        tx_out(
+            tx,
+            category_name=primary_names.get(tx.id),
+            source_account_name=names.get(tx.source_account_id),
+            destination_account_name=names.get(tx.destination_account_id),
+        )
+        for tx in items
+    ]
+    total_pages = (total + per_page - 1) // per_page
+    return TransactionPage(
+        items=out_items, page=page, per_page=per_page, total=total, total_pages=total_pages
+    )
+
+
+@router.get("/{transaction_id}", response_model=TransactionDetailOut)
+async def get_transaction(
+    transaction_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> TransactionDetailOut:
+    try:
+        tx = await service.get_owned(session, current_user.id, transaction_id)
+    except service.TransactionNotFound as exc:
+        raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return await _detail_out(session, tx)
+
+
+@router.put("/{transaction_id}", response_model=TransactionDetailOut)
+async def update_transaction(
+    transaction_id: uuid.UUID,
+    data: TransactionUpdate,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> TransactionDetailOut:
+    try:
+        tx = await service.update_transaction(session, current_user.id, transaction_id, data)
+    except service.TransactionNotFound as exc:
+        raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except service.TransactionError as exc:
+        raise HTTPException(status_code=http_status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return await _detail_out(session, tx)
+
+
+@router.delete("/{transaction_id}", status_code=http_status.HTTP_204_NO_CONTENT)
+async def delete_transaction(
+    transaction_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> None:
+    try:
+        await service.delete_transaction(session, current_user.id, transaction_id)
+    except service.TransactionNotFound as exc:
+        raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc

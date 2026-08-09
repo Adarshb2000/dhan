@@ -1,0 +1,158 @@
+import { useEffect, useState } from 'react'
+import { Link, useNavigate, useParams } from 'react-router-dom'
+import { deleteTransaction, getTransaction } from '../api/transactions.js'
+import { listAccounts } from '../api/accounts.js'
+import { listCategories } from '../api/categories.js'
+import { listTags } from '../api/tags.js'
+import TransactionForm from '../components/transactions/TransactionForm.jsx'
+import { formatDate, formatMoney } from '../utils/format.js'
+import '../components/transactions/Transactions.css'
+
+export default function TransactionDetail() {
+  const { id } = useParams()
+  const navigate = useNavigate()
+  const [tx, setTx] = useState(null)
+  const [accounts, setAccounts] = useState([])
+  const [categories, setCategories] = useState([])
+  const [tags, setTags] = useState([])
+  const [error, setError] = useState('')
+  const [showForm, setShowForm] = useState(false)
+  const [confirmingDelete, setConfirmingDelete] = useState(false)
+
+  async function load() {
+    setError('')
+    try {
+      setTx(await getTransaction(id))
+    } catch (err) {
+      setError(err.response?.data?.detail || 'Could not load transaction.')
+    }
+  }
+
+  useEffect(() => {
+    load()
+    listAccounts().then(setAccounts).catch(() => {})
+    listCategories().then(setCategories).catch(() => {})
+    listTags().then(setTags).catch(() => {})
+  }, [id])
+
+  async function handleDelete() {
+    setError('')
+    try {
+      await deleteTransaction(id)
+      navigate('/transactions')
+    } catch (err) {
+      setError(err.response?.data?.detail || 'Could not delete transaction.')
+    }
+  }
+
+  if (error) {
+    return (
+      <div className="page-container">
+        <Link to="/transactions" className="back-link">
+          ← Back to transactions
+        </Link>
+        <div className="form-error">{error}</div>
+      </div>
+    )
+  }
+
+  if (!tx) {
+    return (
+      <div className="page-container">
+        <p className="muted">Loading…</p>
+      </div>
+    )
+  }
+
+  const amountSign = tx.type === 'expense' ? '−' : tx.type === 'income' ? '+' : ''
+  const legs =
+    tx.type === 'transfer'
+      ? `${tx.source_account_name} → ${tx.destination_account_name}`
+      : tx.source_account_name || tx.destination_account_name
+
+  return (
+    <div className="page-container">
+      <Link to="/transactions" className="back-link">
+        ← Back to transactions
+      </Link>
+
+      <div className={`txn-detail__header glass txn-detail__amount--${tx.type}`}>
+        <div className="txn-detail__amount">
+          {amountSign}
+          {formatMoney(tx.total_amount, tx.currency)}
+        </div>
+        <div className="txn-detail__desc">{tx.description}</div>
+        <div className="txn-detail__meta">
+          {formatDate(tx.date)} · {legs}
+        </div>
+      </div>
+
+      <div className="txn-detail__actions">
+        <button type="button" className="btn btn-ghost" onClick={() => setShowForm(true)}>
+          Edit
+        </button>
+        {confirmingDelete ? (
+          <button type="button" className="btn btn-danger" onClick={handleDelete}>
+            Confirm delete?
+          </button>
+        ) : (
+          <button type="button" className="btn btn-ghost" onClick={() => setConfirmingDelete(true)}>
+            Delete
+          </button>
+        )}
+      </div>
+
+      {tx.components.length > 0 && (
+        <>
+          <h2 className="section-title">Components</h2>
+          <div className="components-list glass">
+            {tx.components.map((component) => (
+              <div key={component.id} className="component-row">
+                <div className="component-row__body">
+                  <div className="component-row__name">{component.category_name || 'Uncategorised'}</div>
+                  <div className="component-row__path">{component.category_path || ''}</div>
+                </div>
+                <div className="component-row__amount">{formatMoney(component.amount, tx.currency)}</div>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+
+      {tx.tags.length > 0 && (
+        <>
+          <h2 className="section-title">Tags</h2>
+          <div className="tag-list glass">
+            {tx.tags.map((tag) => (
+              <span key={tag.id} className="tag-option" style={{ padding: 'var(--space-2) var(--space-4)' }}>
+                <span className="tag-option__dot" style={{ backgroundColor: tag.color }} />
+                {tag.name}
+              </span>
+            ))}
+          </div>
+        </>
+      )}
+
+      {tx.notes && (
+        <>
+          <h2 className="section-title">Notes</h2>
+          <p className="txn-detail__notes">{tx.notes}</p>
+        </>
+      )}
+
+      {showForm && (
+        <TransactionForm
+          accounts={accounts}
+          categories={categories}
+          tags={tags}
+          transaction={tx}
+          onClose={() => setShowForm(false)}
+          onSaved={() => {
+            setShowForm(false)
+            load()
+          }}
+        />
+      )}
+    </div>
+  )
+}

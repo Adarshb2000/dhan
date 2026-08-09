@@ -5,7 +5,9 @@ import Login from './pages/Login.jsx'
 import Register from './pages/Register.jsx'
 import Dashboard from './pages/Dashboard.jsx'
 import Transactions from './pages/Transactions.jsx'
+import TransactionDetail from './pages/TransactionDetail.jsx'
 import Accounts from './pages/Accounts.jsx'
+import AccountDetail from './pages/AccountDetail.jsx'
 import Categories from './pages/Categories.jsx'
 import More from './pages/More.jsx'
 
@@ -50,7 +52,9 @@ export default function App() {
       >
         <Route path="/" element={<Dashboard />} />
         <Route path="/transactions" element={<Transactions />} />
+        <Route path="/transactions/:id" element={<TransactionDetail />} />
         <Route path="/accounts" element={<Accounts />} />
+        <Route path="/accounts/:id" element={<AccountDetail />} />
         <Route path="/categories" element={<Categories />} />
         <Route path="/more" element={<More />} />
       </Route>

@@ -66,6 +66,19 @@ Violating any of these is an automatic code-review rejection.
 ## 6. Known Doc Discrepancies (resolved)
 
 - `docs/plan/verification.md` Phase 1 row says "all 5 services healthy". **The correct count is 4 containers** (`postgres`, `backend`, `ai-worker`, `frontend`), per `PROJECT_SUMMARY.md` §2 and `docs/plan/00-architecture.md`. Treat 4 as authoritative.
+- `docs/plan/phase-2-accounts-transactions.md` names frontend pages `AccountsPage.jsx` / `TransactionsPage.jsx`. **Phase 1 already shipped `pages/Accounts.jsx` and `pages/Transactions.jsx`** and `App.jsx` routes to them. The existing shorter names are authoritative; detail pages are `AccountDetail.jsx` and `TransactionDetail.jsx`. Do not rename Phase 1 files.
+- Phase 2 plan asks the transaction detail view to show "split info", and its filters include `tag_ids`. **Splits are Phase 4** — Phase 2 emits no split fields at all. **Tags CRUD is Phase 3** — Phase 2 may only read the seeded tags and attach/detach `tag_ids` on transactions.
+- Phase 2 needs a leaf-category picker and leaf validation, but categories CRUD is Phase 3. **Read-only `GET /categories` (flat list of the seeded tree) is in Phase 2 scope**; every mutation, drag-and-drop reorder, and net-amount aggregation stays in Phase 3.
+
+---
+
+## 6a. Cross-Module Contracts (established once, reused by later phases)
+
+- `app/accounts/service.py::get_account_balance(session, account_id)` is the **single source of truth** for balance. Dashboard, budgets, splits, and casino call it; no module re-derives the formula. A bulk sibling (`get_balances(session, account_ids)`) exists so list endpoints stay single-query — never loop `get_account_balance` per row.
+- Balance formula (from `00-architecture.md` §1, authoritative): `opening_balance + SUM(t.total_amount WHERE t.destination_account_id = a.id) − SUM(t.total_amount WHERE t.source_account_id = a.id)`, counting only `status = 'confirmed'`.
+- Account-leg semantics by transaction type: `expense` → `source_account_id` only; `income` → `destination_account_id` only; `transfer` → both, and they must differ. These are enforced in the transactions service, not the router.
+- Money crosses the API as `Decimal` in Pydantic schemas (Pydantic v2 serializes it as a JSON string). Frontend parses with `Number(...)` at render time. No float arithmetic on money anywhere in the backend.
+- Every query is scoped by `current_user.id`. A resource owned by another user is a **404**, never a 403.
 
 ---
 
@@ -74,7 +87,7 @@ Violating any of these is an automatic code-review rejection.
 1. Architect session plans a phase and writes `NEXT_TASK.md`.
 2. Implementing agent executes `NEXT_TASK.md`, then **stages** its work (`git add`) — it does not commit.
 3. Architect session reviews the staged diff against this file and `NEXT_TASK.md`; on approval it writes the conventional commit, on rejection it unstages and rewrites `NEXT_TASK.md` with the failure notes.
-4. The repo is **not yet git-initialized** — run `git init` as part of Phase 1 before staging.
+4. The repo **is** git-initialized (Phase 1 did it). Work on the current branch; the architect writes every commit.
 
 ---
 
@@ -82,8 +95,8 @@ Violating any of these is an automatic code-review rejection.
 
 | Phase | Scope | Status |
 |-------|-------|--------|
-| 1 | Docker (4 containers), Postgres, async models + Alembic, JWT auth + seed, React shell + design system | **In progress** — see `NEXT_TASK.md` |
-| 2 | Accounts CRUD (compute-on-read balance), Transactions CRUD + filtering | Not started |
+| 1 | Docker (4 containers), Postgres, async models + Alembic, JWT auth + seed, React shell + design system | **Done** — commit `fcba0f5` |
+| 2 | Accounts CRUD (compute-on-read balance), Transactions CRUD + filtering | **In progress** — see `NEXT_TASK.md` |
 | 3 | Category tree (drag & drop), net-of-split aggregation, budgets, tags | Not started |
 | 4 | Splits, multi-currency (Frankfurter API), UI polish | Not started |
 | 5 | AI: SMS/email ingestion, `ai_tasks` worker loop, regex + LLM parsing | Not started |
