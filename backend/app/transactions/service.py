@@ -277,6 +277,46 @@ async def delete_transaction(session: AsyncSession, user_id: uuid.UUID, tx_id: u
     await session.commit()
 
 
+async def add_tags_to_transaction(
+    session: AsyncSession, user_id: uuid.UUID, tx_id: uuid.UUID, tag_ids: list[uuid.UUID]
+) -> Transaction:
+    """Attach tags to a transaction, merging into the existing set.
+
+    Idempotent: ids already linked are skipped (NEXT_TASK.md §D17). Tags
+    and the transaction must belong to the caller — a foreign tag or a
+    foreign transaction both surface as 404.
+    """
+    tx = await get_owned(session, user_id, tx_id)
+    if tag_ids:
+        tag_stmt = select(Tag.id).where(Tag.user_id == user_id, Tag.id.in_(tag_ids))
+        owned = set((await session.execute(tag_stmt)).scalars().all())
+        if len(owned) != len(set(tag_ids)):
+            raise TransactionNotFound("Tag not found")
+        link_stmt = select(TransactionTag.tag_id).where(
+            TransactionTag.transaction_id == tx_id
+        )
+        existing = set((await session.execute(link_stmt)).scalars().all())
+        for tag_id in set(tag_ids) - existing:
+            session.add(TransactionTag(transaction_id=tx_id, tag_id=tag_id))
+    await session.commit()
+    return tx
+
+
+async def remove_tag_from_transaction(
+    session: AsyncSession, user_id: uuid.UUID, tx_id: uuid.UUID, tag_id: uuid.UUID
+) -> None:
+    """Detach a tag; 404 when the link (or the transaction) doesn't exist."""
+    tx = await get_owned(session, user_id, tx_id)
+    link_stmt = select(TransactionTag).where(
+        TransactionTag.transaction_id == tx_id, TransactionTag.tag_id == tag_id
+    )
+    link = (await session.execute(link_stmt)).scalar_one_or_none()
+    if link is None:
+        raise TransactionNotFound("Tag link not found")
+    await session.delete(link)
+    await session.commit()
+
+
 async def list_transactions(
     session: AsyncSession, user_id: uuid.UUID, filters: TransactionFilters
 ) -> tuple[list[Transaction], int]:

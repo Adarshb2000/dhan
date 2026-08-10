@@ -27,3 +27,12 @@ export async function updateTransaction(transactionId, payload) {
 export async function deleteTransaction(transactionId) {
   await api.delete(`/transactions/${transactionId}`)
 }
+
+export async function addTransactionTags(transactionId, tagIds) {
+  const { data } = await api.post(`/transactions/${transactionId}/tags`, { tag_ids: tagIds })
+  return data
+}
+
+export async function removeTransactionTag(transactionId, tagId) {
+  await api.delete(`/transactions/${transactionId}/tags/${tagId}`)
+}

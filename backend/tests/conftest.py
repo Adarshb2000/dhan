@@ -23,6 +23,27 @@ TEST_DATABASE_URL = os.getenv(
     "postgresql+asyncpg://paisa:paisa@localhost:5432/paisa_test",
 )
 
+# The component_net_amounts view is created by raw SQL in the Alembic migration
+# (972529c8b3a5), which Base.metadata.create_all knows nothing about. Re-create
+# it here, verbatim, or every aggregation query fails with
+# 'relation "component_net_amounts" does not exist'.
+VIEW_DDL = """
+CREATE VIEW component_net_amounts AS
+SELECT
+  tc.id AS component_id,
+  tc.transaction_id,
+  tc.category_id,
+  tc.amount - COALESCE(s.owed_sum, 0) AS net_amount,
+  tc.amount AS gross_amount
+FROM transaction_components tc
+LEFT JOIN (
+  SELECT component_id, SUM(amount) AS owed_sum
+  FROM splits
+  WHERE type = 'owed_to_me'
+  GROUP BY component_id
+) s ON s.component_id = tc.id
+"""
+
 
 @pytest_asyncio.fixture
 async def test_engine():
@@ -39,6 +60,8 @@ async def test_engine():
         await conn.execute(text("DROP SCHEMA public CASCADE"))
         await conn.execute(text("CREATE SCHEMA public"))
         await conn.run_sync(Base.metadata.create_all)
+        # create_all does not know about the view — create it explicitly.
+        await conn.execute(text(VIEW_DDL))
     yield engine
     async with engine.begin() as conn:
         # Leave a clean schema behind. (drop_all() can't sort the

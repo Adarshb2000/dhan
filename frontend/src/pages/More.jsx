@@ -1,4 +1,4 @@
-import { useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext.jsx'
 
 export default function More() {
@@ -24,6 +24,16 @@ export default function More() {
             </p>
           </>
         )}
+
+        <nav className="more-links" style={{ marginTop: 'var(--space-6)', display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
+          <Link to="/budgets" className="btn btn-ghost btn-block">
+            Budgets
+          </Link>
+          <Link to="/tags" className="btn btn-ghost btn-block">
+            Tags
+          </Link>
+        </nav>
+
         <div style={{ marginTop: 'var(--space-6)' }}>
           <button type="button" className="btn btn-ghost btn-block" onClick={handleLogout}>
             Log out

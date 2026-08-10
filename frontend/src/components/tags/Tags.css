@@ -1,0 +1,168 @@
+/* Tags page + components. Tokens only — no new colour literals. */
+
+.form-error {
+  background: rgba(231, 76, 60, 0.12);
+  border: 1px solid rgba(231, 76, 60, 0.35);
+  color: var(--danger);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+  font-size: var(--font-size-sm);
+  animation: fade-in 0.2s ease both;
+}
+
+.form-field {
+  min-width: 0;
+}
+
+.muted {
+  color: var(--text-muted);
+  font-size: var(--font-size-sm);
+  padding: var(--space-2) 0;
+}
+
+.tags-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: var(--space-3);
+}
+
+@media (min-width: 420px) {
+  .tags-grid {
+    grid-template-columns: repeat(3, 1fr);
+  }
+}
+
+/* ---------- TagBadge ---------- */
+
+.tag-badge {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+}
+
+.tag-badge__main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--font-size-sm);
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+}
+
+.tag-badge__dot {
+  width: 12px;
+  height: 12px;
+  border-radius: var(--radius-full);
+  flex-shrink: 0;
+}
+
+.tag-badge__actions {
+  display: flex;
+  gap: var(--space-1);
+  flex-shrink: 0;
+}
+
+.tag-badge__action {
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-base);
+  color: var(--text-muted);
+}
+
+.tag-badge__action:hover {
+  color: var(--text-primary);
+  background: var(--bg-elevated);
+}
+
+.tag-badge__action--danger:hover {
+  color: var(--danger);
+}
+
+.tag-badge--confirming {
+  background: var(--bg-elevated);
+  border-color: var(--danger);
+}
+
+.tag-badge__prompt {
+  font-size: var(--font-size-sm);
+  color: var(--text-secondary);
+}
+
+.tag-badge__confirm {
+  font-size: var(--font-size-sm);
+  font-weight: 700;
+  color: var(--danger);
+}
+
+.tag-badge__cancel {
+  font-size: var(--font-size-sm);
+  color: var(--text-muted);
+}
+
+/* ---------- TagForm ---------- */
+
+.tag-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.tag-form__color-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.tag-form__color-row input[type='color'] {
+  width: 48px;
+  height: 44px;
+  padding: 4px;
+  flex-shrink: 0;
+}
+
+.tag-form__color-row input[type='text'] {
+  flex: 1;
+  text-transform: uppercase;
+}
+
+.tag-form__hint {
+  font-size: var(--font-size-xs);
+  color: var(--danger);
+  margin-top: var(--space-2);
+}
+
+.tag-form__presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.tag-form__swatch {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-full);
+  border: 2px solid transparent;
+  transition: transform 0.15s ease, border-color 0.15s ease;
+}
+
+.tag-form__swatch:hover {
+  transform: scale(1.1);
+}
+
+.tag-form__swatch--active {
+  border-color: var(--text-primary);
+}

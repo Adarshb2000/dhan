@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { listTransactions } from '../api/transactions.js'
 import { listAccounts } from '../api/accounts.js'
 import { listCategories } from '../api/categories.js'
@@ -12,12 +13,19 @@ import '../components/transactions/Transactions.css'
 const PAGE_SIZE = 20
 
 export default function Transactions() {
+  const [searchParams] = useSearchParams()
   const [items, setItems] = useState(null)
   const [page, setPage] = useState(1)
   const [total, setTotal] = useState(0)
   const [totalPages, setTotalPages] = useState(0)
   const [search, setSearch] = useState('')
-  const [filters, setFilters] = useState({})
+  // §E24: initialise from URL search params so the tags deep link
+  // (/transactions?tag_ids=<id>) actually filters on arrival.
+  const [filters, setFilters] = useState(() => {
+    const tagParam = searchParams.get('tag_ids')
+    if (!tagParam) return {}
+    return { tag_ids: tagParam.split(',').filter(Boolean) }
+  })
   const [accounts, setAccounts] = useState([])
   const [categories, setCategories] = useState([])
   const [tags, setTags] = useState([])

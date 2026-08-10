@@ -20,6 +20,7 @@ from app.transactions.schemas import (
     TransactionDetailOut,
     TransactionOut,
     TransactionPage,
+    TransactionTagIds,
     TransactionUpdate,
     tx_out,
 )
@@ -189,5 +190,34 @@ async def delete_transaction(
 ) -> None:
     try:
         await service.delete_transaction(session, current_user.id, transaction_id)
+    except service.TransactionNotFound as exc:
+        raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.post("/{transaction_id}/tags", response_model=TransactionDetailOut)
+async def add_transaction_tags(
+    transaction_id: uuid.UUID,
+    data: TransactionTagIds,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> TransactionDetailOut:
+    try:
+        tx = await service.add_tags_to_transaction(
+            session, current_user.id, transaction_id, data.tag_ids
+        )
+    except service.TransactionNotFound as exc:
+        raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return await _detail_out(session, tx)
+
+
+@router.delete("/{transaction_id}/tags/{tag_id}", status_code=http_status.HTTP_204_NO_CONTENT)
+async def remove_transaction_tag(
+    transaction_id: uuid.UUID,
+    tag_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> None:
+    try:
+        await service.remove_tag_from_transaction(session, current_user.id, transaction_id, tag_id)
     except service.TransactionNotFound as exc:
         raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc

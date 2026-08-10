@@ -11,6 +11,7 @@ from app.config import settings
 from app.database import engine, async_session_maker
 from app.accounts.router import router as accounts_router
 from app.auth.router import router as auth_router
+from app.budgets.router import router as budgets_router
 from app.categories.router import router as categories_router
 from app.tags.router import router as tags_router
 from app.transactions.router import router as transactions_router
@@ -44,6 +45,7 @@ app.include_router(accounts_router, prefix="/accounts", tags=["accounts"])
 app.include_router(transactions_router, prefix="/transactions", tags=["transactions"])
 app.include_router(categories_router, prefix="/categories", tags=["categories"])
 app.include_router(tags_router, prefix="/tags", tags=["tags"])
+app.include_router(budgets_router, prefix="/budgets", tags=["budgets"])
 
 
 @app.get("/health")

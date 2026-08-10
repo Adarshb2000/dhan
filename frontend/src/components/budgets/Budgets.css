@@ -1,0 +1,245 @@
+/* Budgets page + components. Tokens only — no new colour literals. */
+
+.form-error {
+  background: rgba(231, 76, 60, 0.12);
+  border: 1px solid rgba(231, 76, 60, 0.35);
+  color: var(--danger);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+  font-size: var(--font-size-sm);
+  animation: fade-in 0.2s ease both;
+}
+
+.form-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-3);
+}
+
+.form-field {
+  min-width: 0;
+}
+
+.muted {
+  color: var(--text-muted);
+  font-size: var(--font-size-sm);
+  padding: var(--space-2) 0;
+}
+
+.component-editor__label {
+  display: block;
+  font-size: var(--font-size-sm);
+  font-weight: 500;
+  color: var(--text-secondary);
+  margin-bottom: var(--space-2);
+}
+
+.budgets-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
+}
+
+.budgets-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--font-size-sm);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.budgets-toggle input {
+  width: auto;
+  accent-color: var(--accent-purple);
+}
+
+.budgets-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+/* ---------- BudgetCard ---------- */
+
+.budget-card {
+  padding: var(--space-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.budget-card--inactive {
+  opacity: 0.6;
+}
+
+.budget-card__top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.budget-card__heading {
+  min-width: 0;
+}
+
+.budget-card__name {
+  font-size: var(--font-size-lg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.budget-card__period {
+  font-size: var(--font-size-sm);
+  color: var(--text-secondary);
+}
+
+.budget-card__amounts {
+  font-size: var(--font-size-base);
+  font-variant-numeric: tabular-nums;
+}
+
+.budget-card__spent {
+  font-weight: 700;
+}
+
+.budget-card__of {
+  color: var(--text-muted);
+  font-size: var(--font-size-sm);
+}
+
+.budget-card__remaining {
+  display: block;
+  font-size: var(--font-size-sm);
+  margin-top: var(--space-1);
+}
+
+.budget-card__remaining--ok {
+  color: var(--success);
+}
+
+.budget-card__remaining--warning {
+  color: var(--warning);
+}
+
+.budget-card__remaining--over {
+  color: var(--danger);
+}
+
+.budget-card__paused {
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.budget-card__actions {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: var(--space-2);
+}
+
+.budget-card__actions .btn {
+  padding: var(--space-2) var(--space-2);
+  font-size: var(--font-size-sm);
+}
+
+/* ---------- BudgetProgress (ring) ---------- */
+
+.budget-progress {
+  position: relative;
+  width: 64px;
+  height: 64px;
+  flex-shrink: 0;
+}
+
+.budget-progress__ring {
+  width: 100%;
+  height: 100%;
+  transform: rotate(-90deg);
+}
+
+.budget-progress__track {
+  fill: none;
+  stroke: var(--bg-elevated);
+  stroke-width: 6;
+}
+
+.budget-progress__value {
+  fill: none;
+  stroke-width: 6;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 0.4s ease;
+}
+
+.budget-progress--ok .budget-progress__value {
+  stroke: var(--success);
+}
+
+.budget-progress--warning .budget-progress__value {
+  stroke: var(--warning);
+}
+
+.budget-progress--over .budget-progress__value {
+  stroke: var(--danger);
+}
+
+.budget-progress__label {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--font-size-xs);
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+/* ---------- BudgetForm ---------- */
+
+.budget-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.budget-form__hint {
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+  margin-top: var(--space-2);
+}
+
+.budget-form__categories {
+  max-height: 220px;
+  overflow-y: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: var(--space-2);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.budget-form__category {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--font-size-sm);
+  color: var(--text-secondary);
+  cursor: pointer;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-sm);
+}
+
+.budget-form__category:hover {
+  background: var(--bg-elevated);
+}
+
+.budget-form__category input {
+  width: auto;
+  accent-color: var(--accent-purple);
+}

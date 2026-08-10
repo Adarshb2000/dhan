@@ -9,6 +9,8 @@ import TransactionDetail from './pages/TransactionDetail.jsx'
 import Accounts from './pages/Accounts.jsx'
 import AccountDetail from './pages/AccountDetail.jsx'
 import Categories from './pages/Categories.jsx'
+import Budgets from './pages/Budgets.jsx'
+import Tags from './pages/Tags.jsx'
 import More from './pages/More.jsx'
 
 function RequireAuth({ children }) {
@@ -56,6 +58,8 @@ export default function App() {
         <Route path="/accounts" element={<Accounts />} />
         <Route path="/accounts/:id" element={<AccountDetail />} />
         <Route path="/categories" element={<Categories />} />
+        <Route path="/budgets" element={<Budgets />} />
+        <Route path="/tags" element={<Tags />} />
         <Route path="/more" element={<More />} />
       </Route>
 

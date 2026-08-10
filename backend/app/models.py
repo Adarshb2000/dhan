@@ -11,14 +11,17 @@ from datetime import date, datetime
 
 from sqlalchemy import (
     Boolean,
+    Column,
     Date,
     DateTime,
     Enum,
     ForeignKey,
     Index,
     Integer,
+    MetaData,
     Numeric,
     String,
+    Table,
     Text,
     UniqueConstraint,
     func,
@@ -27,6 +30,23 @@ from sqlalchemy.dialects.postgresql import JSONB, UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
+
+# The component_net_amounts view (Invariant 2: all spend aggregation reads this).
+# It lives on its OWN MetaData() — never Base.metadata — so that
+# Base.metadata.create_all (used by the test harness) does not try to create
+# the view as a table. The view itself is created by raw SQL in migration
+# 972529c8b3a5, and tests re-create it via the DDL in tests/conftest.py.
+view_metadata = MetaData()
+
+component_net_amounts = Table(
+    "component_net_amounts",
+    view_metadata,
+    Column("component_id", PGUUID(as_uuid=True), primary_key=True),
+    Column("transaction_id", PGUUID(as_uuid=True)),
+    Column("category_id", PGUUID(as_uuid=True)),
+    Column("net_amount", Numeric(15, 2)),
+    Column("gross_amount", Numeric(15, 2)),
+)
 
 
 def _uuid() -> uuid.UUID:

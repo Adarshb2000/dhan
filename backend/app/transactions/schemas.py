@@ -46,6 +46,10 @@ class TransactionUpdate(BaseModel):
     tag_ids: list[uuid.UUID] | None = None
 
 
+class TransactionTagIds(BaseModel):
+    tag_ids: list[uuid.UUID] = Field(default_factory=list)
+
+
 class ComponentOut(BaseModel):
     id: uuid.UUID
     category_id: uuid.UUID | None
