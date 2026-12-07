@@ -1,151 +1,102 @@
-# NEXT_TASK.md — Phase 8: Dashboard, Settings, PWA & Production Serving
+# NEXT_TASK.md — Phase 8.1: Local Model Stack, AI Pipeline Gaps, Walkthrough Fixes
 
-> Ephemeral. Overwritten on every handoff. Read `PROJECT_STATE.md` first.
-
-## FIX ROUND (2026-12-07)
-
-The reviewer **approved** Phase 8: 399 tests, clean build, 4 services. Fix all of the following, add tests for the backend items, re-stage, and do not commit.
-
-1. **Accidental approve/discard from a swipe on a Review card** (`SwipeActions.jsx`, `Review.jsx`).
-   - In `SwipeActions` `onPointerDown`, ignore drags that start on `input, select, textarea, [contenteditable]`.
-   - Disable swipe while the card is in edit or create mode.
-   - Swipe-discard opens the existing in-app `Modal` confirm. Never use `window.confirm`.
-2. **A far-future `to` date gives a 500** (`OverflowError` in `categories/service.py` `_day_start(date_to + 1 day)`). Return 422 when `to` or `from` is later than `date.max - 1 day`. Apply this to the dashboard range endpoints and the existing `/categories/tree/aggregated`. Test with `to=9999-12-31`.
-3. **nginx resolves the backend IP only once.** Add `resolver 127.0.0.11 valid=10s;` and `set $upstream http://backend:8000;`. Then use `rewrite ^/api/(.*)$ /$1 break;` with `proxy_pass $upstream;`. Preserve the query string and the prefix stripping.
-4. **nginx security headers.** Add `X-Content-Type-Options nosniff`, `Referrer-Policy strict-origin-when-cross-origin`, `X-Frame-Options DENY` and `Permissions-Policy "camera=(self), microphone=(), geolocation=()"`. The camera is needed by the Upload page. Put them in a snippet `include`d in **every** location that has its own `add_header`, or repeat them there, because a location-level `add_header` drops the server-level ones. Do not add a CSP.
-5. **`frontend/Dockerfile.dockerignore`:** exclude `**/.env*`, but keep `!**/.env.example` if any build step needs it. Also add a root `.dockerignore` excluding `.git`, `**/node_modules`, `**/.venv`, `**/.env*`, `**/__pycache__`, `.worktrees`, `data`, as a fallback for the legacy builder.
-6. **Currency change lock** (`auth/service.py`). Lock the user row (`SELECT ... FOR UPDATE`) before the no-transactions check. The Settings UI warns that existing budget amounts will be read in the new currency.
-7. **"Add transaction" from the quick-actions menu while already on `/transactions` does nothing.** React to the `new=1` search param in an effect, open the form, then clear the param.
+> Ephemeral. Overwritten on every handoff. Read `PROJECT_STATE.md` first (especially §3, §6a, and the updated §6b).
 
 ## Setup
 
-Phases 1–7 are committed on `main`. Work in `.worktrees/phase-8` on branch `phase-8`, created from `main`.
+Phases 1–8 are committed on `main`. Work in `.worktrees/phase-8-1` on branch `phase-8-1`, created from `main`. Create it with `git worktree add .worktrees/phase-8-1 -b phase-8-1 main` if it is missing.
 
-- Backend: `cd backend && python3.12 -m venv .venv && .venv/bin/pip install -q -r requirements.txt -r requirements-dev.txt`, then `.venv/bin/pytest -q` against the standalone Postgres on `localhost:5432` (`paisa_test`). Do not start, stop or remove Docker containers.
-- Frontend: `cd frontend && npm ci && npm run build`.
-- The only new npm dependency allowed is `recharts`. `PROJECT_STATE.md` §2 already sanctions it for Phase 8. No new Python dependencies.
+- **Backend:** `cd backend && python3.12 -m venv .venv && .venv/bin/pip install -q -r requirements.txt -r requirements-dev.txt`, then `.venv/bin/pytest -q` against the standalone Postgres on `localhost:5432` (`paisa_test`).
+- **Frontend:** `cd frontend && npm ci && npm run build`.
+- **Docker:** do not start, stop or remove containers, and do not run `docker compose up`. `docker compose config` and `docker compose --profile llm config` are fine.
+- **Dependencies:** no new Python or npm dependencies. Pillow is already present through pdfplumber; you may pin it in `requirements.txt` if you use it directly.
 
-## Current Goal
+## Context
 
-This is the end of V1. Deliver:
-- the dashboard (every figure net of splits, in the user's default currency, computed fresh)
-- a settings and profile page
-- a real PWA (installable; static assets cached)
-- app-wide polish (toasts, error boundaries, onboarding, directional transitions)
-- production serving behind nginx, **still exactly 4 containers**
-
-## Required Reading
-
-1. `PROJECT_STATE.md`, the whole file.
-2. `docs/plan/phase-8-dashboard-pwa.md`.
-3. `docs/plan/00-architecture.md` § Design System.
-4. Existing services you must reuse:
-   - `categories.service.aggregate_net_by_category`
-   - `accounts.service.get_balances` / `balances_in_default`
-   - `budgets.service.get_budget_progress` / `compute_period_bounds`
-   - `currency.service`
-5. Existing frontend:
-   - `api/client.js` (baseURL `/api`)
-   - `vite.config.js` (dev proxy strips `/api`)
-   - `public/sw.js`, `public/manifest.json`, `public/icons/`
-   - Phase 4 UI components (Skeleton, EmptyState, PullToRefresh, SwipeActions, haptics)
-   - `pages/Dashboard.jsx` (currently a placeholder)
+The architect ran the real stack with real models (≤3B) served by `llama-server`. Everything below comes from that run plus a Playwright walkthrough of the UI. Model output quality now matters, but the size cap is hard: **no model above ~3B, ever.**
 
 ## Rulings
 
-- **R1 — Fix: spend aggregation ignores currency (pre-existing bug, fix it here, at the single source).**
-  - `aggregate_net_by_category` sums `component_net_amounts.net_amount` across transactions of different currencies with no conversion, so a USD expense is counted as INR in categories, budgets and (now) the dashboard.
-  - Change it to sum `round(net_amount * transactions.exchange_rate, 2)` **per component**. That puts every figure in the user's default currency, using each transaction's frozen write-time rate. This matches the per-split rounding rule in §6a.
-  - Same-currency data (rate 1) is unchanged, so every existing test must still pass untouched.
-  - Add tests: a USD expense with a split shows the converted net in the category tree, a budget, and the dashboard.
-- **R2 — Dashboard endpoints** (`app/dashboard/{router,schemas,service}.py`). All figures are in the user's default currency and computed on read. Each endpoint uses a bounded number of queries (assert this with `before_cursor_execute` counting, as `test_budgets.py` does). Use only confirmed transactions.
-  - `GET /dashboard/summary?period=monthly|weekly|yearly`:
-    - `spent` = sum of `aggregate_net_by_category` over the period.
-    - `income` = sum of confirmed `income` `round(total_amount * exchange_rate, 2)`.
-    - `net` = income − spent.
-    - The same three figures for the previous period, plus `%` change. When the previous value is 0, change is `null`, never a division by zero.
-    - Period bounds: weekly = ISO week (Mon–Sun) containing today; monthly = calendar month; yearly = calendar year. Implement them as a small pure helper in the dashboard service and unit-test it. `compute_period_bounds` is budget-anchored and may be reused only if its semantics match.
-  - `GET /dashboard/spending-by-category?from=&to=&depth=1`: top-level (or `depth`-level) rollups from the one aggregation, using the existing path-prefix rollup approach. Never one query per node.
-  - `GET /dashboard/spending-trend?months=6`: monthly net spend for the last N months (1–24).
-    - Either add `aggregate_net_by_month(session, user_id, date_from, date_to)` to `categories.service` (same view, same rate rule, `GROUP BY date_trunc('month', ...)`, one query), or make one bounded call per month. The grouped function is preferred.
-    - Months with no spend appear as 0.
-  - `GET /dashboard/budget-progress`: every active budget via `get_budget_progress`. No re-derived math.
-  - `GET /dashboard/recent?limit=10`: latest confirmed transactions in the shape of the existing transactions list item.
-  - `GET /dashboard/account-balances`: via `get_balances` and `balances_in_default`. Nulls behave as in Phase 4.
-  - `GET /dashboard/top-merchants?from=&to=&limit=5`: confirmed expenses grouped by normalised `description` (trimmed, case-folded), ordered by count then converted net total, with both returned.
-- **R3 — Settings and profile** (extend `app/auth/` or add `app/settings/` with the same module shape; your choice, stated in your report):
-  - `PATCH /auth/me` updates `name` and `date_of_birth`. The date of birth feeds Phase 6 PDF password guessing, so validate it is a real past date.
-  - `default_currency` is editable **only while the user has no transactions**; otherwise 422.
-    - Every stored `exchange_rate`, the Splits account currency, and all split math are relative to the default currency, so changing it later would silently corrupt history.
-    - When it is changed (no transactions yet), the system Splits account's currency changes with it in the same DB transaction.
-  - `POST /auth/change-password` takes `{current_password, new_password}`. Wrong current password → 400. Minimum length matches registration.
-  - Data export is a disabled "coming soon" control in the UI only. No backend.
-- **R4 — PWA.**
-  - `manifest.json`: name, short_name, start_url `/`, display `standalone`, theme and background colours from the design tokens, icons 192/512 PNG (exist) plus a `maskable` entry. Add `apple-touch-icon` and the iOS meta tags in `index.html`.
-  - **Service worker:**
-    - Precache the built app shell and hashed static assets, **cache-first**. Generate the asset list at build time with a tiny Vite plugin or post-build script written by you; no workbox or other new dependency. Version the cache by build hash and delete old caches on activate.
-    - **API (`/api/*`) is network-only. Never write an API response to Cache Storage.** This deviates from the plan's "network-first for API" on purpose: authenticated financial data must not persist in Cache Storage after logout or across users on a shared device.
-    - Navigations are network-first, falling back to cached `index.html`.
-    - Logout also clears any caches the app itself created.
-  - **Offline banner:** `navigator.onLine` plus `online`/`offline` events, together with an axios interceptor that flags network errors.
-  - **Install prompt:** capture `beforeinstallprompt` and offer "Install app" in Settings/More when available. On iOS, show a one-time "Add to Home Screen" hint (dismissal stored in localStorage).
-- **R5 — Production serving, 4 containers.**
-  - Add `nginx.conf` at the repo root as the plan specifies.
-  - **Do not add an nginx container.** Make the `frontend` image multi-stage: build with node, then serve `dist/` from `nginx:alpine` using that config.
-  - The config:
-    - proxies `/api/` → `http://backend:8000/` (strips the prefix, like the dev proxy)
-    - SPA fallback to `index.html`
-    - gzip
-    - long-cache immutable headers for hashed assets, `no-cache` for `index.html` and `sw.js`
-    - `client_max_body_size` ≥ the backend attachment limit (Phase 5/6)
-    - an SSL server block present but commented, as a Let's Encrypt placeholder
-  - Keep the dev workflow: a `docker-compose.override.yml`, or a documented profile, that still runs `vite dev` with the bind mount. State in your report which one you chose.
-  - The default `docker compose up` produces the production-like frontend on port 3000.
-- **R6 — Frontend dashboard** (`pages/Dashboard.jsx` replaces the placeholder; `components/dashboard/*` + one CSS file). Use Recharts with the design-token colours; keep charts accessible (titles, `aria-label`s, readable on dark and light).
-  - Hero: spent this month as an animated number (respect reduced motion) with vs-last-period change.
-  - Horizontal account strip.
-  - 6-month trend area chart.
-  - Category donut with tap-for-details.
-  - Budget bars (reuse the existing colour bands).
-  - Recent transactions linking to their detail pages.
-  - Quick actions in the existing FAB menu: Add transaction, Upload receipt, Paste SMS (a small form that posts to `/ai/sms`).
-  - Skeletons while loading; EmptyState for a brand-new user.
-- **R7 — App-wide polish:**
-  - `ToastContext` + `Toast` component. Saved/deleted/error toasts on mutations app-wide (replace ad-hoc alerts and inline success text where present).
-  - React error boundary at the layout level, with a friendly page and "Reload".
-  - Directional page transitions: forward/back slide based on the BottomNav index or history direction. CSS only, reduced-motion respected.
-  - First-login onboarding tour (3–5 cards). Seen-state stored in localStorage keyed by user id; no schema change.
-  - Pull-to-refresh and swipe actions on any list page that still lacks them: Budgets, Tags, Splits, Review. Reuse the Phase 4 components.
-  - `pages/Settings.jsx` (route `/settings`, linked from More): profile, currency (disabled with an explanation once transactions exist), change password, theme toggle (existing ThemeContext), install app, export (disabled), logout.
+### A — Local model stack (compose profile `llm`)
 
-## Tests (backend)
+- **A1. Compose services.** Add two services to `docker-compose.yml`, both with `profiles: ["llm"]` and `restart: unless-stopped`:
+  - Image: `ghcr.io/ggml-org/llama.cpp:server@sha256:fd349ea1bebb5b2eb1e31987260d955261d6c9f2d72bf7768d7922e76f0dcb1a` (pinned by digest).
+  - `llm` command: `-hf ${LLM_HF_MODEL:-unsloth/Qwen3.5-2B-GGUF:Q4_K_M} --no-mmproj --jinja --chat-template-kwargs {"enable_thinking":false} -c 8192 --host 0.0.0.0 --port 8080`
+  - `ocr` command: `-hf ${OCR_HF_MODEL:-ggml-org/GLM-OCR-GGUF:Q8_0} --jinja -c 8192 --host 0.0.0.0 --port 8080`
+  - Environment: `HF_TOKEN: ${HUGGING_FACE_TOKEN:-}` and `LLAMA_CACHE: /models`. The token must never be written to any file.
+  - Named volume `llama_cache:/models`, shared by both.
+  - Healthcheck: `curl -fsS http://localhost:8080/health`. Curl exists in the image. Use a generous `start_period`, because the first start downloads about 2.5 GB.
+  - **No host `ports:`.** The servers are internal to the compose network.
+  - `ai-worker` gets `depends_on: {llm: {condition: service_healthy, required: false}, ocr: {condition: service_healthy, required: false}}`, so the default 4-service stack still starts.
+  - **Verify:** `docker compose config --services` lists exactly 4 services, and `docker compose --profile llm config --services` lists 6.
+- **A2. `vlm` OCR provider.** Add `app/ai/ocr/vlm_provider.py` and register `OCR_BACKEND=vlm` in the factory.
+  - New settings: `OCR_VLM_BASE_URL` (default `http://ocr:8080/v1`), `OCR_VLM_MODEL` (default `glm-ocr`), `OCR_VLM_PROMPT` (default `Text Recognition:`), `OCR_VLM_TIMEOUT` (default 300 s).
+  - `extract_text(image_path)` reads the file and sends one OpenAI-style `/chat/completions` request. The user message content is `[{"type":"image_url","image_url":{"url":"data:<mime>;base64,..."}}, {"type":"text","text":prompt}]`, with `temperature` 0 and `max_tokens` 2048.
+  - Detect the MIME type from magic bytes (JPEG/PNG); reuse the existing detection helper if there is one.
+  - Downscale images whose longest side exceeds 1600 px before encoding. Do it in `asyncio.to_thread`. This saves vision tokens on CPU.
+  - Any HTTP, timeout or shape error raises `OCRError`. Return the stripped content.
+  - Tests use `httpx.MockTransport`, injected through a constructor parameter, with no network. Cover: request shape, data URL, downscaling, error mapping, and empty content.
+- **A3. Config surface.** In `docker-compose.yml`, pass the new `OCR_VLM_*` variables to `ai-worker`.
+  - `.env.example` gains a documented "Local models (profile llm)" block: `LLM_BACKEND=openai_compat`, `OPENAI_COMPAT_BASE_URL=http://llm:8080/v1`, `OPENAI_COMPAT_MODEL=qwen3.5-2b`, `OCR_BACKEND=vlm`, `OCR_VLM_BASE_URL=http://ocr:8080/v1`, plus the run command `docker compose --profile llm up -d`.
+  - Code defaults stay unchanged.
+  - README (or the existing docs section on running): add one short section on the local model profile and the ≤3B rule.
 
-1. R1 currency fix: mixed-currency category totals, budgets and dashboard spend are all in the default currency. Every existing test passes unchanged.
-2. Summary: spent net of splits; income; net; previous-period comparison; null % when previous is 0; period-bounds helper unit tests (month and year boundaries, ISO week across a year end).
-3. Spending-by-category rollup matches the category tree endpoint for the same range.
-4. Trend: N months, zero-filled, one query (or bounded), correct month bucketing at UTC boundaries.
-5. Top merchants: normalisation, ordering, limit.
-6. Account balances and budget progress match their existing endpoints.
-7. Query-count bounds for each dashboard endpoint.
-8. Settings: profile update; DOB validation; currency change allowed with no transactions (Splits account currency follows) and 422 otherwise; change-password success, wrong current password, and that the new password logs in.
-9. Cross-user isolation on every new endpoint.
+### B — AI pipeline gaps found with real models
+
+- **B1. Categorise SMS and email transactions.** Today every SMS/email transaction gets `expenses/miscellaneous/other`; only receipts run `categorizer.py`. After a successful parse, before `create_transaction`, run one categorisation call with the merchant, the raw description and the transaction type:
+  - debit → the user's **expense** leaf paths
+  - credit → the user's **income** leaf paths. Check the seed. If there is an income fallback leaf (for example "other income"), use it; otherwise keep the current fallback.
+  - Reuse `categorizer.py` (extend it to take the candidate leaf list and fallback). Any path not in the candidate list, or any LLM error, means the fallback. Categorisation failure never fails the task.
+  - Regex-parsed SMS (no LLM in parsing) also gets categorised when a merchant is present.
+  - The `mock` provider must keep the existing tests deterministic.
+- **B2. Non-transaction emails.**
+  - Add `"is_transaction"` (boolean: "true only if this message reports money that already moved; promotions, offers, OTPs, statements-ready notices and loan offers are false") to `LLM_FIELDS_PROMPT`.
+  - When it is explicitly `false`, the task completes with `unlinked_reason="not_transaction"` and no transaction, and it is **auto-dismissed** (`parsed_result.dismissed = true` plus a timestamp, per the R5 JSONB rule). It never appears in `/review/pending` or `/review/count`.
+  - Map `not_transaction` to a human sentence in the review UI anyway, for completeness.
+  - A missing or non-boolean value means the current behaviour.
+- **B3. Receipt item sanity.**
+  - The 2B model misread item prices on one receipt: the items summed to 1530 against a 450 total. Merge and create then scale the items silently.
+  - Rule: if the sum of the item totals is outside `[0.5 × total, 1.5 × total]`, discard the items. Use a single component for the full total, categorised as the most common item category; with no items, run the categoriser on the store name.
+  - Record `parsed_result.items_discarded = true` with the original items kept for the review UI.
+  - Within the band, the existing balance/scale logic applies unchanged. Test both sides of the band and the boundaries.
+- **B4. Card digits on receipts.**
+  - `find_last_four` must match the common Indian receipt forms: `XXXX5678`, `XXXX XXXX XXXX 5678`, `**5678`, `xx5678`, `Card ending 5678`, `A/c no. XXXXXX1234`.
+  - It must not match bill numbers, GSTIN, phone numbers or amounts: require a mask or a card/account keyword.
+  - Add a test table.
+
+### C — UI walkthrough fixes
+
+- **C1. The Splits account is never a user-chosen leg.**
+  - Backend: `transactions.service` rejects a `type='splits'` account as `source_account_id` or `destination_account_id` with a 422 (`TransactionValidationError`).
+    - On create, always.
+    - On update, only when a leg **changes** to a splits account. Existing settlement transfers, which `splits.service.settle` builds directly and which carry the Splits leg, must keep their descriptive fields editable.
+  - The same rule applies to review `create`/`edit`, which go through the same service. Add tests: create, update, review create, and editing a settlement transfer's description still works.
+  - Frontend: exclude `type === 'splits'` accounts from every account picker. That covers the transaction form, review Create/Edit, and any other picker. Check the settle picker too.
+  - Review Create must not preselect the Splits account. Preselect nothing, or the first eligible account.
+- **C2. Currency API.**
+  - `api.frankfurter.app` now answers 301 to `api.frankfurter.dev/v1`.
+  - Change the default `CURRENCY_API_URL` to `https://api.frankfurter.dev/v1` in config, compose and `.env.example`. Keep the `from` query parameter; it was verified to work on v1, as does `base`.
+  - Create the client with `follow_redirects=True`. Update any test that asserts the URL.
+- **C3. FAB overlap.**
+  - At a 390 px viewport, the page-level FABs ("Add account" on `/accounts`, "Add transaction" on `/transactions`) sit exactly under the global quick-actions toggle, which intercepts every tap.
+  - Stack page FABs above the quick-actions toggle: a shared CSS offset token, so it works for every page FAB. Do not remove either control.
+  - Respect safe-area insets and the bottom nav height.
+- **C4. Paste-SMS toast.** "SMS queued. It will appear in Review once parsed." is wrong when the parse auto-confirms. Change it to "SMS sent for parsing." No polling.
+
+## Tests
+
+1. A2, B1–B4 and C1–C2 as specified above.
+2. Every existing test passes. Fix only tests whose expectations these rulings deliberately change (fallback category, URL), and say which ones in your report.
+3. `npm run build` is clean.
 
 ## Constraints
 
-- No schema change or migration. Invariants 1–4 hold. Exactly 4 compose services.
-- All spend figures come from the single aggregation source (after the R1 fix). No new spend SQL elsewhere.
-- No float money in the backend. The frontend does display formatting only.
-- No new npm deps except `recharts`; no new Python deps. Vanilla CSS with existing tokens. Reduced motion respected.
-- No casino (Phase 9 is deferred by the owner).
-- Do not touch `PROJECT_SUMMARY.md`, `docs/plan/**`, `PROJECT_STATE.md`, `NEXT_TASK.md`, `.claude/`, `.opencode/`.
-
-## Verification
-
-1. `pytest` green and `npm run build` clean.
-2. `docker compose config` validates and lists exactly 4 services. Do not run `up`.
-3. Run nginx config syntax check if feasible without Docker (skip and say so if not).
-4. Self-review the diff against the Rulings and Constraints.
+- No schema change or migration. Invariants 1–3 hold. Invariant 4 as amended in §6b: 4 default services plus the optional `llm` profile.
+- Every model call goes through `LLMProvider` or `OCRProvider` classes. No HTTP to a model outside a provider.
+- No float money. Async DB. Blocking work goes in `asyncio.to_thread`. User scoping everywhere.
+- No casino.
+- Do not touch `PROJECT_SUMMARY.md`, `docs/plan/**`, `PROJECT_STATE.md`, `NEXT_TASK.md`, `.claude/`, `.opencode/`, `opencode.json`.
 
 ## When Done
 
-`git add -A` in `.worktrees/phase-8`. **Do not commit.**
+Run `git add -A` in `.worktrees/phase-8-1`. **Do not commit.** Report: the files changed, which tests changed and why, and the output of both `docker compose config --services` commands.

@@ -130,9 +130,21 @@ Violating any of these is an automatic code-review rejection.
 
 ---
 
-## 6b. AI Scope Rule (owner decision, 2026-12-07)
+## 6b. AI Scope Rule (owner decisions, 2026-12-07)
 
-LLM and OCR **output quality** is out of scope until the owner revisits it. Phases 5–7 build everything around the models to production standard (queue, validation, failure handling, provider seams, matching, merge/unmerge, review UI) and test against `mock` providers. Heavy AI libraries (`llama-cpp-python`, `huggingface_hub`, `paddleocr`, `pdf2image`, `pillow-heif`) live in `backend/requirements-ai.txt`, are installed only in the Docker image, and are imported lazily inside provider classes so the dev venv and tests never need them.
+Heavy AI libraries (`llama-cpp-python`, `huggingface_hub`, `paddleocr`, `pdf2image`, `pillow-heif`) live in `backend/requirements-ai.txt`, are installed only in the Docker image, and are imported lazily inside provider classes, so the dev venv and tests never need them. Tests always use the `mock` providers.
+
+**Update (Phase 8.1): real models are now in scope for local end-to-end testing, under a hard size cap.**
+- **Model size cap: at most ~3B parameters per model.** The target is cheap hardware with CPU inference. Never 7B or larger.
+- **Serving:** llama.cpp's `llama-server` (official image `ghcr.io/ggml-org/llama.cpp:server`, pinned by digest), as two compose services `llm` and `ocr` under `profiles: ["llm"]`. A plain `docker compose up` still starts exactly 4 services. Ollama is never used.
+  - `llm`: `unsloth/Qwen3.5-2B-GGUF:Q4_K_M`, text only (`--no-mmproj`), thinking disabled through the chat template. The worker reaches it with `LLM_BACKEND=openai_compat`.
+  - `ocr`: `ggml-org/GLM-OCR-GGUF:Q8_0` plus its mmproj. The worker reaches it with `OCR_BACKEND=vlm` (prompt `Text Recognition:`).
+  - Models are downloaded by `llama-server -hf` into the `llama_cache` volume. `HF_TOKEN` comes from the host's `HUGGING_FACE_TOKEN` and is never written to a file.
+- **Measured on 2026-12-07 (Docker on Apple Silicon, CPU only):**
+  - GLM-OCR read a 19-line receipt photo verbatim in 13 s.
+  - Qwen3.5-2B extracted type, amount, date and last four digits correctly from 6 of 6 HDFC, ICICI, SBI, Axis and Kotak alert emails, at 3–12 s each.
+  - Receipt structure plus categorisation took about 50 s per receipt.
+- Output quality is tuned against these models; deterministic validation still treats every model reply as untrusted.
 
 ---
 
@@ -158,4 +170,5 @@ LLM and OCR **output quality** is out of scope until the owner revisits it. Phas
 | 6 | AI: receipts, PaddleOCR, PDF password inference, transaction matching | **Done** — branch `phase-6`, fast-forwarded to `main` (approved; one fix round: camera stream leak, malformed AI output, auto-merge race, unmerge status guard) |
 | 7 | AI review queue: approve/edit/discard, merge/unmerge | **Done** — branch `phase-7`, fast-forwarded to `main` (approved after one rejection round: review discard bypassed split locks; splits on unconfirmed parents counted in the Splits balance; orphaned receipts vanished) |
 | 8 | Dashboard analytics + PWA polish | **Done** — branch `phase-8`, fast-forwarded to `main` (approved; one fix round: review swipe safety, date overflow, nginx resolver/security headers, dockerignore). **V1 complete.** Not yet verified: `docker compose up --build`, `nginx -t`, real browser/PWA install, real llama.cpp/PaddleOCR images |
+| 8.1 | Local model stack (llama-server `llm`/`ocr` profile, `vlm` OCR provider), SMS/email categorisation pipeline, fail-safe non-transaction handling, receipt sanity checks, UI walkthrough fixes | **Done** — commit `89cde5c` (seven review rounds: card-regex ReDoS, OTP-footer dismissals losing real debits, history locking merchants into the fallback, person-name rule hitting brands). Verified end to end on the real stack with Qwen3.5-2B + GLM-OCR (CPU, Docker). **Known limits:** transfers to people are often mis-categorised by the 2B model (they land in Review as pending); there is no income category tree (needs a category type — its own phase); categories have no shopping leaf. |
 | 9 | Casino module (V2) | **Deferred; owner decision 2026-12-07: will be a separate service sharing paisa's login, not a module in this app (overrides Invariant 4 for the casino). No casino code in this repo.** Decided: leisure budget is user-chosen; Savings is a user-designated bank account. Open: winnings-cap formula, stake source. |
