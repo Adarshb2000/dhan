@@ -10,14 +10,25 @@ const MOVE_SLOP = 6
 // The row always snaps back on release. Pointer events only; touch-action:
 // pan-y leaves vertical scrolling to the browser. Visible Edit/Delete buttons
 // are the non-swipe fallback (always shown for fine pointers, and on focus).
-export default function SwipeActions({ onEdit, onDelete, children }) {
+export default function SwipeActions({
+  onEdit,
+  onDelete,
+  editLabel = 'Edit',
+  deleteLabel = 'Delete',
+  fallback = true,
+  disabled = false,
+  children,
+}) {
   const [dx, setDx] = useState(0)
   const [dragging, setDragging] = useState(false)
   const start = useRef(null)
   const moved = useRef(false)
 
   function onPointerDown(e) {
-    if (e.pointerType === 'mouse' || e.target.closest('button')) return
+    if (disabled || e.pointerType === 'mouse') return
+    // Never hijack gestures that start on a control or an editable field
+    // (text selection, slider/select drags, caret placement).
+    if (e.target.closest('button, input, select, textarea, [contenteditable]')) return
     start.current = { x: e.clientX, y: e.clientY, locked: false }
     moved.current = false
   }
@@ -70,8 +81,8 @@ export default function SwipeActions({ onEdit, onDelete, children }) {
   return (
     <div className={`swipe-row${dragging ? ' swipe-row--active' : ''}`}>
       <div className="swipe-row__bg" aria-hidden="true">
-        <span className="swipe-row__bg-edit">Edit</span>
-        <span className="swipe-row__bg-delete">Delete</span>
+        <span className="swipe-row__bg-edit">{onEdit ? editLabel : ''}</span>
+        <span className="swipe-row__bg-delete">{onDelete ? deleteLabel : ''}</span>
       </div>
       <div
         className={`swipe-row__content${dragging ? ' swipe-row__content--dragging' : ''}`}
@@ -83,18 +94,20 @@ export default function SwipeActions({ onEdit, onDelete, children }) {
         onClickCapture={onClickCapture}
       >
         <div className="swipe-row__main">{children}</div>
-        <div className="swipe-row__fallback">
-          {onEdit && (
-            <button type="button" className="swipe-row__btn" onClick={onEdit}>
-              Edit
-            </button>
-          )}
-          {onDelete && (
-            <button type="button" className="swipe-row__btn swipe-row__btn--danger" onClick={onDelete}>
-              Delete
-            </button>
-          )}
-        </div>
+        {fallback && (
+          <div className="swipe-row__fallback">
+            {onEdit && (
+              <button type="button" className="swipe-row__btn" onClick={onEdit}>
+                {editLabel}
+              </button>
+            )}
+            {onDelete && (
+              <button type="button" className="swipe-row__btn swipe-row__btn--danger" onClick={onDelete}>
+                {deleteLabel}
+              </button>
+            )}
+          </div>
+        )}
       </div>
     </div>
   )

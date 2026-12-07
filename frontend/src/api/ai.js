@@ -18,3 +18,13 @@ export async function getAiTask(taskId, { signal } = {}) {
   const { data } = await api.get(`/ai/tasks/${taskId}`, { signal })
   return data
 }
+
+// Paste-an-SMS quick action: queues the text for the AI worker.
+export async function enqueueSms({ sender, body }) {
+  const { data } = await api.post('/ai/sms', {
+    sender,
+    body,
+    received_at: new Date().toISOString(),
+  })
+  return data
+}

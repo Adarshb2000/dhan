@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { getSplitSummary } from '../api/splits.js'
 import { listAccounts } from '../api/accounts.js'
+import { useToast } from '../context/ToastContext.jsx'
 import { useAuth } from '../context/AuthContext.jsx'
 import PersonSummary from '../components/splits/PersonSummary.jsx'
 import Skeleton from '../components/ui/Skeleton.jsx'
@@ -11,6 +12,7 @@ import '../components/splits/Splits.css'
 
 export default function Splits() {
   const { user } = useAuth()
+  const toast = useToast()
   const defaultCurrency = user?.default_currency || 'INR'
   const [summary, setSummary] = useState(null)
   const [accounts, setAccounts] = useState([])
@@ -72,7 +74,10 @@ export default function Splits() {
                   person={person}
                   defaultCurrency={defaultCurrency}
                   accounts={accounts}
-                  onChanged={load}
+                  onChanged={async () => {
+                    await load()
+                    toast.success('Split settled')
+                  }}
                 />
               ))}
             </div>

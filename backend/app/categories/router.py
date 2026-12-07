@@ -56,6 +56,10 @@ async def get_aggregated_tree(
     One aggregation query for the whole tree; parent figures are a pure
     Python rollup over descendant leaves (NEXT_TASK.md §10, Invariant 2).
     """
+    try:
+        service.check_date_bounds(from_, to)
+    except service.CategoryValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     categories = await service.list_categories(session, current_user.id)
     totals = await service.aggregate_net_by_category(session, current_user.id, from_, to)
     return service.aggregate_tree(categories, totals)

@@ -349,6 +349,57 @@ async def delete_category(
     await session.commit()
 
 
+def _converted_net():
+    """Per-component net spend in the user's default currency.
+
+    Each component is converted with its transaction's frozen write-time
+    rate and rounded to 2 dp *per component* (same per-row rounding rule as
+    the Splits ledger, §6a). Same-currency rows have rate 1 and are unchanged.
+    """
+    return func.round(component_net_amounts.c.net_amount * Transaction.exchange_rate, 2)
+
+
+MAX_QUERY_DATE = date.max - timedelta(days=1)
+
+
+def check_date_bounds(*days: date | None) -> None:
+    """Dates later than date.max - 1 day overflow the inclusive-end
+    arithmetic (`to + 1 day`); callers map this to a 422."""
+    if any(d is not None and d > MAX_QUERY_DATE for d in days):
+        raise CategoryValidationError(f"dates must not be later than {MAX_QUERY_DATE.isoformat()}")
+
+
+def _day_start(day: date) -> datetime:
+    return datetime.combine(day, time.min, tzinfo=timezone.utc)
+
+
+def _net_spend_stmt(
+    columns: list,
+    user_id: uuid.UUID,
+    date_from: date | None,
+    date_to: date | None,
+):
+    """Shared base for every spend aggregation: view joined to transactions,
+    scoped to the user, confirmed expenses, inclusive date range (the upper
+    bound is the exclusive start of the next day, like
+    app/transactions/filters.py)."""
+    stmt = (
+        select(*columns)
+        .select_from(component_net_amounts)
+        .join(Transaction, Transaction.id == component_net_amounts.c.transaction_id)
+        .where(
+            Transaction.user_id == user_id,
+            Transaction.status == "confirmed",
+            Transaction.type == "expense",
+        )
+    )
+    if date_from is not None:
+        stmt = stmt.where(Transaction.date >= _day_start(date_from))
+    if date_to is not None:
+        stmt = stmt.where(Transaction.date < _day_start(date_to + timedelta(days=1)))
+    return stmt
+
+
 async def aggregate_net_by_category(
     session: AsyncSession,
     user_id: uuid.UUID,
@@ -360,39 +411,82 @@ async def aggregate_net_by_category(
     The single source of truth for "how much was spent": it reads
     component_net_amounts (Invariant 2), never transaction_components.
     Budgets and the dashboard call this; no other module writes its own
-    spend SQL. Dates are inclusive on both ends; the upper bound is the
-    exclusive start of the next day — the same boundary semantics as
-    app/transactions/filters.py.
+    spend SQL. Amounts are in the user's default currency (see
+    `_converted_net`). Dates are inclusive on both ends.
     """
-    stmt = (
-        select(
+    stmt = _net_spend_stmt(
+        [
             component_net_amounts.c.category_id,
-            func.coalesce(func.sum(component_net_amounts.c.net_amount), _ZERO),
-        )
-        .join(Transaction, Transaction.id == component_net_amounts.c.transaction_id)
-        .where(
-            Transaction.user_id == user_id,
-            Transaction.status == "confirmed",
-            Transaction.type == "expense",
-        )
-        .group_by(component_net_amounts.c.category_id)
-    )
-    if date_from is not None:
-        stmt = stmt.where(
-            Transaction.date >= datetime.combine(date_from, time.min, tzinfo=timezone.utc)
-        )
-    if date_to is not None:
-        stmt = stmt.where(
-            Transaction.date < datetime.combine(
-                date_to + timedelta(days=1), time.min, tzinfo=timezone.utc
-            )
-        )
+            func.coalesce(func.sum(_converted_net()), _ZERO),
+        ],
+        user_id,
+        date_from,
+        date_to,
+    ).group_by(component_net_amounts.c.category_id)
     result = await session.execute(stmt)
     return {
         category_id: Decimal(str(amount))
         for category_id, amount in result
         if category_id is not None
     }
+
+
+async def aggregate_net_by_month(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    date_from: date,
+    date_to: date,
+) -> dict[date, Decimal]:
+    """Net spend per calendar month (UTC), keyed by the month's first day.
+
+    Same view, filters and rate rule as aggregate_net_by_category; one query.
+    Months with no spend are absent — the caller zero-fills.
+    """
+    month = func.date_trunc("month", func.timezone("UTC", Transaction.date))
+    stmt = _net_spend_stmt(
+        [month.label("month"), func.coalesce(func.sum(_converted_net()), _ZERO)],
+        user_id,
+        date_from,
+        date_to,
+    ).group_by(month)
+    result = await session.execute(stmt)
+    return {m.date(): Decimal(str(amount)) for m, amount in result}
+
+
+async def aggregate_net_by_merchant(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    date_from: date | None,
+    date_to: date | None,
+    limit: int,
+) -> list[dict]:
+    """Top merchants: confirmed expenses grouped by normalised description
+    (trimmed, case-folded), ordered by transaction count then net total.
+    Same view and rate rule as the other aggregations; one query."""
+    key = func.lower(func.trim(Transaction.description))
+    count = func.count(func.distinct(Transaction.id))
+    total = func.coalesce(func.sum(_converted_net()), _ZERO)
+    stmt = (
+        _net_spend_stmt(
+            [
+                key.label("merchant"),
+                func.min(func.trim(Transaction.description)).label("name"),
+                count.label("count"),
+                total.label("total"),
+            ],
+            user_id,
+            date_from,
+            date_to,
+        )
+        .group_by(key)
+        .order_by(count.desc(), total.desc(), key)
+        .limit(limit)
+    )
+    result = await session.execute(stmt)
+    return [
+        {"merchant": row.merchant, "name": row.name, "count": row.count, "total": Decimal(str(row.total))}
+        for row in result
+    ]
 
 
 def category_node(category: Category) -> dict:

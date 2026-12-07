@@ -1,3 +1,4 @@
+import { useToast } from '../context/ToastContext.jsx'
 import { useCallback, useEffect, useState } from 'react'
 import { getAggregatedTree, createCategory, updateCategory, moveCategory, deleteCategory } from '../api/categories.js'
 import CategoryTree from '../components/categories/CategoryTree.jsx'
@@ -22,6 +23,7 @@ function daysAgoIso(days) {
 }
 
 export default function Categories() {
+  const toast = useToast()
   const [from, setFrom] = useState(() => daysAgoIso(30))
   const [to, setTo] = useState(() => todayIso())
   const [tree, setTree] = useState(null)
@@ -45,7 +47,7 @@ export default function Categories() {
   function handleReorder(categoryId, sortOrder) {
     updateCategory(categoryId, { sort_order: sortOrder })
       .then(load)
-      .catch((err) => setError(err.response?.data?.detail || 'Could not reorder.'))
+      .catch((err) => toast.fromError(err, 'Could not reorder.'))
   }
 
   function handleReparent(categoryId, parentId, sortOrder) {
@@ -53,24 +55,27 @@ export default function Categories() {
     if (sortOrder != null) payload.sort_order = sortOrder
     moveCategory(categoryId, payload)
       .then(load)
-      .catch((err) => setError(err.response?.data?.detail || 'Could not move category.'))
+      .catch((err) => toast.fromError(err, 'Could not move category.'))
   }
 
   async function handleSave(payload) {
-    if (form.mode === 'edit') {
+    const editing = form.mode === 'edit'
+    if (editing) {
       await updateCategory(form.category.id, payload)
     } else {
       await createCategory(payload)
     }
     setForm(null)
     await load()
+    toast.success(editing ? 'Category saved' : 'Category created')
   }
 
   function handleDelete(category) {
     if (!window.confirm(`Delete "${category.name}" and its children?`)) return
     deleteCategory(category.id)
       .then(load)
-      .catch((err) => setError(err.response?.data?.detail || 'Could not delete category.'))
+      .then(() => toast.success('Category deleted'))
+      .catch((err) => toast.fromError(err, 'Could not delete category.'))
   }
 
   return (

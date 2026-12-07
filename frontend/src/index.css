@@ -64,6 +64,54 @@
   /* Layout */
   --bottom-nav-height: 64px;
   --page-max-width: 480px;
+
+  /* Chart palette (categorical; readable on dark and light surfaces) */
+  --chart-1: #22d3ee;
+  --chart-2: #a78bfa;
+  --chart-3: #f472b6;
+  --chart-4: #fbbf24;
+  --chart-5: #34d399;
+  --chart-6: #60a5fa;
+  --chart-other: #8b8ba0;
+  --chart-grid: rgba(255, 255, 255, 0.08);
+  --glass-strong-bg: rgba(26, 26, 46, 0.75);
+}
+
+/* Light theme: token overrides only. Toggled from Settings via ThemeContext. */
+:root[data-theme='light'] {
+  --bg-deep: #f4f4fb;
+  --bg-base: #ffffff;
+  --bg-elevated: #ececf6;
+  --bg-glass: rgba(255, 255, 255, 0.8);
+  --glass-strong-bg: rgba(255, 255, 255, 0.92);
+
+  --text-primary: #14141f;
+  --text-secondary: #4a4a60;
+  --text-muted: #6b6b80;
+
+  --accent-cyan: #0891b2;
+  --accent-purple: #7c3aed;
+  --accent-gradient: linear-gradient(135deg, #0891b2 0%, #7c3aed 100%);
+
+  --success: #15803d;
+  --danger: #c0392b;
+  --warning: #b7791f;
+
+  --border-subtle: rgba(0, 0, 0, 0.1);
+  --border-strong: rgba(0, 0, 0, 0.18);
+
+  --shadow-sm: 0 2px 8px rgba(20, 20, 60, 0.08);
+  --shadow-md: 0 6px 20px rgba(20, 20, 60, 0.1);
+  --shadow-lg: 0 12px 40px rgba(20, 20, 60, 0.14);
+
+  --chart-1: #0891b2;
+  --chart-2: #7c3aed;
+  --chart-3: #db2777;
+  --chart-4: #b45309;
+  --chart-5: #059669;
+  --chart-6: #2563eb;
+  --chart-other: #6b7280;
+  --chart-grid: rgba(0, 0, 0, 0.1);
 }
 
 /* ---------- Reset & base ---------- */
@@ -159,7 +207,7 @@ h3 {
 }
 
 .glass-strong {
-  background: rgba(26, 26, 46, 0.75);
+  background: var(--glass-strong-bg);
   backdrop-filter: blur(20px);
   -webkit-backdrop-filter: blur(20px);
   border: 1px solid var(--border-strong);
@@ -190,8 +238,42 @@ h3 {
   max-width: var(--page-max-width);
   margin: 0 auto;
   padding: var(--space-6) var(--space-4) calc(var(--bottom-nav-height) + var(--space-8));
-  /* Page transition: CSS-only, reuses the slide-up token on every route mount. */
+  /* Page transition: CSS-only, reuses the slide-up token on every route mount.
+     Inside the app shell the directional .route-view animation replaces it. */
   animation: slide-up 0.35s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* ---------- Directional page transitions (forward/back) ---------- */
+.route-view {
+  overflow-x: clip;
+}
+
+.route-view .page-container {
+  animation: none;
+}
+
+/* `backwards` fill only: no lingering transform after the animation ends, so
+   position: fixed children (modals, FABs) are not trapped in a containing block. */
+.route-view--forward {
+  animation: route-in-forward 0.28s cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+
+.route-view--back {
+  animation: route-in-back 0.28s cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+
+@keyframes route-in-forward {
+  from {
+    opacity: 0;
+    transform: translateX(28px);
+  }
+}
+
+@keyframes route-in-back {
+  from {
+    opacity: 0;
+    transform: translateX(-28px);
+  }
 }
 
 .section-title {

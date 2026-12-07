@@ -5,6 +5,7 @@ import AccountForm from '../components/accounts/AccountForm.jsx'
 import SwipeActions from '../components/ui/SwipeActions.jsx'
 import Skeleton from '../components/ui/Skeleton.jsx'
 import EmptyState from '../components/ui/EmptyState.jsx'
+import { useToast } from '../context/ToastContext.jsx'
 import PullToRefresh from '../components/ui/PullToRefresh.jsx'
 import { useAuth } from '../context/AuthContext.jsx'
 import { formatMoney } from '../utils/money.js'
@@ -17,6 +18,8 @@ export default function Accounts() {
   const [error, setError] = useState('')
   const [showForm, setShowForm] = useState(false)
   const [editing, setEditing] = useState(null)
+
+  const toast = useToast()
 
   async function load() {
     setError('')
@@ -37,8 +40,9 @@ export default function Accounts() {
     try {
       await deleteAccount(account.id)
       await load()
+      toast.success('Account deleted')
     } catch (err) {
-      setError(err.response?.data?.detail || 'Could not delete account.')
+      toast.fromError(err, 'Could not delete account.')
     }
   }
 
@@ -112,6 +116,7 @@ export default function Accounts() {
             setEditing(null)
           }}
           onSaved={() => {
+            toast.success(editing ? 'Account saved' : 'Account added')
             setShowForm(false)
             setEditing(null)
             load()

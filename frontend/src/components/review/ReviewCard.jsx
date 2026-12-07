@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useAuth } from '../../context/AuthContext.jsx'
 import { formatDate } from '../../utils/format.js'
 import { formatMoney } from '../../utils/money.js'
@@ -111,9 +111,13 @@ function CreateForm({ item, accounts, onCreate, onCancel }) {
 // onAct(fn, opts): page-level wrapper that runs the API call, removes the item
 // (optimistically when opts.optimistic, rolling back on error), refreshes the
 // badge and re-throws failures so this card can show them inline.
-export default function ReviewCard({ item, accounts, categories, tags, error: serverError, onAct, onViewReceipt }) {
+export default function ReviewCard({ item, accounts, categories, tags, error: serverError, onAct, onViewReceipt, onModeChange }) {
   const { user } = useAuth()
   const [mode, setMode] = useState(null) // 'edit' | 'create'
+  useEffect(() => {
+    onModeChange?.(mode !== null)
+    return () => onModeChange?.(false)
+  }, [mode]) // eslint-disable-line react-hooks/exhaustive-deps
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const currency = item.currency || user?.default_currency || 'INR'

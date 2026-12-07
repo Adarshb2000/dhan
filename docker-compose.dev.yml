@@ -1,0 +1,16 @@
+# Dev override: replaces the production frontend (nginx) with the Vite dev
+# server and a bind mount for hot reload. Not named docker-compose.override.yml
+# on purpose — that file is auto-loaded and would make the default
+# `docker compose up` run the dev server instead of the production build.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up
+services:
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+      target: dev
+    command: npm run dev -- --host 0.0.0.0 --port 3000
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules

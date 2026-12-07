@@ -1,0 +1,15 @@
+# Root-context build: keep everything but the frontend and nginx.conf out.
+**/node_modules
+**/dist
+.git
+.worktrees
+**/.env*
+!**/.env.example
+**/.venv
+**/__pycache__
+data
+.claude
+.opencode
+backend
+docs
+**/.DS_Store

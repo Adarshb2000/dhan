@@ -11,13 +11,15 @@ import TransactionForm from '../components/transactions/TransactionForm.jsx'
 import Skeleton from '../components/ui/Skeleton.jsx'
 import PullToRefresh from '../components/ui/PullToRefresh.jsx'
 import { useAuth } from '../context/AuthContext.jsx'
+import { useToast } from '../context/ToastContext.jsx'
 import '../components/transactions/Transactions.css'
 
 const PAGE_SIZE = 20
 
 export default function Transactions() {
-  const [searchParams] = useSearchParams()
+  const [searchParams, setSearchParams] = useSearchParams()
   const { user } = useAuth()
+  const toast = useToast()
   const [items, setItems] = useState(null)
   const [page, setPage] = useState(1)
   const [total, setTotal] = useState(0)
@@ -37,6 +39,17 @@ export default function Transactions() {
   const [showForm, setShowForm] = useState(false)
   const [editing, setEditing] = useState(null)
   const [reloadKey, setReloadKey] = useState(0)
+
+  // "Add transaction" from the quick-actions menu: open the form, then clear
+  // the param so it can fire again (also works when already on this page).
+  useEffect(() => {
+    if (searchParams.get('new') === '1') {
+      setShowForm(true)
+      const next = new URLSearchParams(searchParams)
+      next.delete('new')
+      setSearchParams(next, { replace: true })
+    }
+  }, [searchParams, setSearchParams])
 
   useEffect(() => {
     listAccounts().then(setAccounts).catch(() => {})
@@ -81,8 +94,9 @@ export default function Transactions() {
     try {
       await deleteTransaction(tx.id)
       setReloadKey((prev) => prev + 1)
+      toast.success('Transaction deleted')
     } catch (err) {
-      setError(err.response?.data?.detail || 'Could not delete transaction.')
+      toast.fromError(err, 'Could not delete transaction.')
     }
   }
 
@@ -165,6 +179,7 @@ export default function Transactions() {
           onSaved={() => {
             setEditing(null)
             setReloadKey((prev) => prev + 1)
+            toast.success('Transaction saved')
           }}
         />
       )}
@@ -178,6 +193,7 @@ export default function Transactions() {
           onSaved={() => {
             setShowForm(false)
             setReloadKey((prev) => prev + 1)
+            toast.success('Transaction added')
           }}
         />
       )}

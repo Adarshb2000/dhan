@@ -45,6 +45,9 @@ export default function More() {
           <Link to="/splits" className="btn btn-ghost btn-block">
             Splits
           </Link>
+          <Link to="/settings" className="btn btn-ghost btn-block">
+            Settings
+          </Link>
         </nav>
 
         <div style={{ marginTop: 'var(--space-6)' }}>

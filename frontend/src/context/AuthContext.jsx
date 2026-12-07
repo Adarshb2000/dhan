@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useState } from 'react'
 import api, { setUnauthorizedHandler } from '../api/client.js'
+import { clearAppCaches } from '../utils/pwa.js'
 
 const TOKEN_KEY = 'paisa_token'
 const USER_KEY = 'paisa_user'
@@ -26,6 +27,7 @@ export function AuthProvider({ children }) {
   function clearSession() {
     localStorage.removeItem(TOKEN_KEY)
     localStorage.removeItem(USER_KEY)
+    clearAppCaches()
     setToken(null)
     setUser(null)
   }
@@ -56,6 +58,12 @@ export function AuthProvider({ children }) {
     clearSession()
   }
 
+  // Profile edits: keep the stored user in step with the server's response.
+  function updateUser(next) {
+    localStorage.setItem(USER_KEY, JSON.stringify(next))
+    setUser(next)
+  }
+
   function persistSession(data) {
     localStorage.setItem(TOKEN_KEY, data.access_token)
     localStorage.setItem(USER_KEY, JSON.stringify(data.user))
@@ -64,7 +72,7 @@ export function AuthProvider({ children }) {
   }
 
   const value = useMemo(
-    () => ({ token, user, loading, login, register, logout, isAuthenticated: Boolean(token) }),
+    () => ({ token, user, loading, login, register, logout, updateUser, isAuthenticated: Boolean(token) }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [token, user, loading],
   )

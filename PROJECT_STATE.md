@@ -125,6 +125,9 @@ Violating any of these is an automatic code-review rejection.
 
   - **Review contract** (Phase 7): `app/review/` is the only place a transaction's `status` changes after creation (`TransactionUpdate` has no `status`). Approve and discard require `pending_review`. Discard refuses any transaction with splits. Every action is one DB transaction and locks the transaction first, then the task. Review item kinds are `transaction`, `potential_match` and `unlinked` (derived reasons include `unmerged` and `target_deleted`). Dismissal is `parsed_result.dismissed`. A review status change on a merged target sets `status_after := new`. It sets `previous_status := new` only when `previous_status == status_after` (the merge did not own the status).
 
+  - **Dashboard and currency** (Phase 8): every spend figure is `round(net_amount * transactions.exchange_rate, 2)` per component, in the user's default currency. It comes from `categories.service` (`aggregate_net_by_category`, `aggregate_net_by_month`, `aggregate_net_by_merchant`, all built on `_net_spend_stmt`). Income is converted the same way. `users.default_currency` is changeable only while the user has no transactions; the change runs under a user-row lock and moves the Splits account currency with it.
+  - **Serving** (Phase 8): the `frontend` image is multi-stage. Default target is nginx serving `dist/` and proxying `/api/` to `backend:8000` (dynamic resolver, security headers snippet). Dev workflow: `docker compose -f docker-compose.yml -f docker-compose.dev.yml up`. The service worker never intercepts `/api/*`, non-GET or cross-origin requests. Logout clears `paisa-*` caches.
+
 ---
 
 ## 6b. AI Scope Rule (owner decision, 2026-12-07)
@@ -154,5 +157,5 @@ LLM and OCR **output quality** is out of scope until the owner revisits it. Phas
 | 5 | AI: SMS/email ingestion, `ai_tasks` worker loop, regex + LLM parsing | **Done** — branch `phase-5`, fast-forwarded to `main` (approved; two fix rounds: attachment hardening, idle-in-transaction, cross-worker task stealing → double booking) |
 | 6 | AI: receipts, PaddleOCR, PDF password inference, transaction matching | **Done** — branch `phase-6`, fast-forwarded to `main` (approved; one fix round: camera stream leak, malformed AI output, auto-merge race, unmerge status guard) |
 | 7 | AI review queue: approve/edit/discard, merge/unmerge | **Done** — branch `phase-7`, fast-forwarded to `main` (approved after one rejection round: review discard bypassed split locks; splits on unconfirmed parents counted in the Splits balance; orphaned receipts vanished) |
-| 8 | Dashboard analytics + PWA polish | **In progress** — branch `phase-8` |
+| 8 | Dashboard analytics + PWA polish | **Done** — branch `phase-8`, fast-forwarded to `main` (approved; one fix round: review swipe safety, date overflow, nginx resolver/security headers, dockerignore). **V1 complete.** Not yet verified: `docker compose up --build`, `nginx -t`, real browser/PWA install, real llama.cpp/PaddleOCR images |
 | 9 | Casino module (V2) | **Deferred by owner** until Phases 1–8 ship. Decided: leisure budget is user-chosen; Savings is a user-designated bank account. Open: winnings-cap formula, stake source. |

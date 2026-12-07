@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import Modal from '../components/ui/Modal.jsx'
 import * as reviewApi from '../api/review.js'
 import { listAccounts } from '../api/accounts.js'
 import { listCategories } from '../api/categories.js'
@@ -8,6 +9,9 @@ import ReceiptViewer from '../components/review/ReceiptViewer.jsx'
 import ReviewCard from '../components/review/ReviewCard.jsx'
 import EmptyState from '../components/ui/EmptyState.jsx'
 import Skeleton from '../components/ui/Skeleton.jsx'
+import PullToRefresh from '../components/ui/PullToRefresh.jsx'
+import SwipeActions from '../components/ui/SwipeActions.jsx'
+import { useToast } from '../context/ToastContext.jsx'
 import { useReviewCount } from '../context/ReviewCountContext.jsx'
 import { haptic } from '../utils/haptics.js'
 import '../components/review/Review.css'
@@ -26,6 +30,7 @@ function keyOf(item) {
 
 export default function Review() {
   const { count, refresh } = useReviewCount()
+  const toast = useToast()
   const [tab, setTab] = useState('pending')
   const [pending, setPending] = useState(null)
   const [autoMerged, setAutoMerged] = useState(null)
@@ -34,6 +39,8 @@ export default function Review() {
   const [categories, setCategories] = useState([])
   const [tags, setTags] = useState([])
   const [viewer, setViewer] = useState(null)
+  const [formOpen, setFormOpen] = useState({}) // item key -> edit/create form open (swipe disabled)
+  const [confirmDiscard, setConfirmDiscard] = useState(null)
   // Errors live here (not in the card) so they survive an optimistic removal that rolls back.
   const [errors, setErrors] = useState({})
 
@@ -86,22 +93,30 @@ export default function Review() {
           )
         }
         setErrors((e) => ({ ...e, [key]: err.response?.data?.detail || 'Action failed.' }))
+        toast.fromError(err, 'Action failed.')
         throw err
       }
       if (!opts.optimistic) setPending((list) => list.filter((i) => keyOf(i) !== keyOf(item)))
       if (opts.haptic) haptic()
+      toast.success('Review updated')
       refresh()
     },
-    [pending, refresh],
+    [pending, refresh, toast],
   )
 
   const undo = useCallback(
     async (item) => {
       await reviewApi.unmergeTask(item.task_id)
       setAutoMerged((list) => list.filter((i) => i.task_id !== item.task_id))
+      toast.success('Merge undone')
       refresh()
     },
-    [refresh],
+    [refresh, toast],
+  )
+
+  const refreshCurrent = useCallback(
+    () => Promise.all([tab === 'pending' ? loadPending() : loadAutoMerged(), refresh()]),
+    [tab, loadPending, loadAutoMerged, refresh],
   )
 
   const openViewer = useCallback((taskId, transaction) => setViewer({ taskId, transaction }), [])
@@ -110,6 +125,7 @@ export default function Review() {
     <div className="page-container">
       <h1 className="section-title">Review</h1>
 
+      <PullToRefresh onRefresh={refreshCurrent}>
       <div className="review-tabs" role="tablist">
         <button
           type="button"
@@ -141,18 +157,36 @@ export default function Review() {
           )}
           {pending && pending.length > 0 && (
             <div className="review-list">
-              {pending.map((item) => (
-                <ReviewCard
-                  key={keyOf(item)}
-                  item={item}
-                  accounts={accounts}
-                  categories={categories}
-                  tags={tags}
-                  error={errors[keyOf(item)]}
-                  onAct={act}
-                  onViewReceipt={openViewer}
-                />
-              ))}
+              {pending.map((item) => {
+                const card = (
+                  <ReviewCard
+                    item={item}
+                    accounts={accounts}
+                    categories={categories}
+                    tags={tags}
+                    error={errors[keyOf(item)]}
+                    onAct={act}
+                    onViewReceipt={openViewer}
+                    onModeChange={(open) => setFormOpen((f) => (Boolean(f[keyOf(item)]) === open ? f : { ...f, [keyOf(item)]: open }))}
+                  />
+                )
+                // Swipe right approves, left discards (AI transactions only;
+                // the card's own buttons stay as the non-gesture path).
+                if (item.kind !== 'transaction') return <div key={keyOf(item)}>{card}</div>
+                return (
+                  <SwipeActions
+                    key={keyOf(item)}
+                    fallback={false}
+                    disabled={Boolean(formOpen[keyOf(item)])}
+                    editLabel="Approve"
+                    deleteLabel="Discard"
+                    onEdit={() => act(item, (api) => api.approve(item.id), { optimistic: true, haptic: true }).catch(() => {})}
+                    onDelete={() => setConfirmDiscard(item)}
+                  >
+                    {card}
+                  </SwipeActions>
+                )
+              })}
             </div>
           )}
         </>
@@ -172,6 +206,32 @@ export default function Review() {
             </div>
           )}
         </>
+      )}
+
+      </PullToRefresh>
+
+      {confirmDiscard && (
+        <Modal title="Discard transaction?" onClose={() => setConfirmDiscard(null)}>
+          <p>
+            Discard &quot;{confirmDiscard.description || 'this transaction'}&quot;? It will not count towards your spending.
+          </p>
+          <div style={{ display: 'flex', gap: 'var(--space-3)', marginTop: 'var(--space-4)' }}>
+            <button type="button" className="btn btn-ghost btn-block" onClick={() => setConfirmDiscard(null)}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary btn-block"
+              onClick={() => {
+                const target = confirmDiscard
+                setConfirmDiscard(null)
+                act(target, (api) => api.discard(target.id), { optimistic: true }).catch(() => {})
+              }}
+            >
+              Discard
+            </button>
+          </div>
+        </Modal>
       )}
 
       {viewer && (

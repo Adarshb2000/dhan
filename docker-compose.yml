@@ -91,17 +91,19 @@ services:
     networks:
       - paisa-network
 
+  # Production-like by default: nginx serves the built app on :3000 and
+  # proxies /api/ to the backend. For hot-reload development run
+  #   docker compose -f docker-compose.yml -f docker-compose.dev.yml up
   frontend:
     build:
-      context: ./frontend
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: frontend/Dockerfile
+      target: production
     container_name: paisa-frontend
-    command: npm run dev -- --host 0.0.0.0 --port 3000
-    volumes:
-      - ./frontend:/app
-      - /app/node_modules
     ports:
       - "3000:3000"
+    depends_on:
+      - backend
     networks:
       - paisa-network
 

@@ -3,11 +3,17 @@ import { listBudgets, createBudget, updateBudget, deleteBudget } from '../api/bu
 import { listCategories } from '../api/categories.js'
 import BudgetCard from '../components/budgets/BudgetCard.jsx'
 import BudgetForm from '../components/budgets/BudgetForm.jsx'
+import SwipeActions from '../components/ui/SwipeActions.jsx'
+import PullToRefresh from '../components/ui/PullToRefresh.jsx'
+import { useAuth } from '../context/AuthContext.jsx'
+import { useToast } from '../context/ToastContext.jsx'
 import Skeleton from '../components/ui/Skeleton.jsx'
 import EmptyState from '../components/ui/EmptyState.jsx'
 import '../components/budgets/Budgets.css'
 
 export default function Budgets() {
+  const { user } = useAuth()
+  const toast = useToast()
   const [budgets, setBudgets] = useState(null)
   const [categories, setCategories] = useState([])
   const [includeInactive, setIncludeInactive] = useState(false)
@@ -34,26 +40,30 @@ export default function Budgets() {
   }, [load, reloadKey])
 
   async function handleSave(payload) {
-    if (form?.budget) {
+    const editing = Boolean(form?.budget)
+    if (editing) {
       await updateBudget(form.budget.id, payload)
     } else {
       await createBudget(payload)
     }
     setForm(null)
     await load()
+    toast.success(editing ? 'Budget saved' : 'Budget created')
   }
 
   function handleDelete(budget) {
     if (!window.confirm(`Delete budget "${budget.name}"?`)) return
     deleteBudget(budget.id)
       .then(load)
-      .catch((err) => setError(err.response?.data?.detail || 'Could not delete budget.'))
+      .then(() => toast.success('Budget deleted'))
+      .catch((err) => toast.fromError(err, 'Could not delete budget.'))
   }
 
   function handleToggleActive(budget) {
     updateBudget(budget.id, { is_active: !budget.is_active })
       .then(load)
-      .catch((err) => setError(err.response?.data?.detail || 'Could not update budget.'))
+      .then(() => toast.success(budget.is_active ? 'Budget paused' : 'Budget resumed'))
+      .catch((err) => toast.fromError(err, 'Could not update budget.'))
   }
 
   return (
@@ -76,30 +86,39 @@ export default function Budgets() {
 
       {error && <div className="form-error">{error}</div>}
 
-      {!budgets && !error && <Skeleton count={3} height={110} />}
+      <PullToRefresh onRefresh={load}>
+        {!budgets && !error && <Skeleton count={3} height={110} />}
 
-      {budgets && budgets.length === 0 && (
-        <EmptyState
-          title="No budgets yet"
-          hint="Create one to track spending by category."
-          actionLabel="New budget"
-          onAction={() => setForm({ budget: null })}
-        />
-      )}
+        {budgets && budgets.length === 0 && (
+          <EmptyState
+            title="No budgets yet"
+            hint="Create one to track spending by category."
+            actionLabel="New budget"
+            onAction={() => setForm({ budget: null })}
+          />
+        )}
 
-      {budgets && budgets.length > 0 && (
-        <div className="budgets-list">
-          {budgets.map((budget) => (
-            <BudgetCard
-              key={budget.id}
-              budget={budget}
-              onEdit={() => setForm({ budget })}
-              onDelete={handleDelete}
-              onToggleActive={handleToggleActive}
-            />
-          ))}
-        </div>
-      )}
+        {budgets && budgets.length > 0 && (
+          <div className="budgets-list">
+            {budgets.map((budget) => (
+              <SwipeActions
+                key={budget.id}
+                fallback={false}
+                onEdit={() => setForm({ budget })}
+                onDelete={() => handleDelete(budget)}
+              >
+                <BudgetCard
+                  budget={budget}
+                  currency={user?.default_currency || 'INR'}
+                  onEdit={() => setForm({ budget })}
+                  onDelete={handleDelete}
+                  onToggleActive={handleToggleActive}
+                />
+              </SwipeActions>
+            ))}
+          </div>
+        )}
+      </PullToRefresh>
 
       {form && (
         <BudgetForm

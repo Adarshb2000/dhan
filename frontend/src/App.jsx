@@ -15,6 +15,7 @@ import Splits from './pages/Splits.jsx'
 import Upload from './pages/Upload.jsx'
 import Review from './pages/Review.jsx'
 import More from './pages/More.jsx'
+import Settings from './pages/Settings.jsx'
 
 function RequireAuth({ children }) {
   const { isAuthenticated } = useAuth()
@@ -67,6 +68,7 @@ export default function App() {
         <Route path="/upload" element={<Upload />} />
         <Route path="/review" element={<Review />} />
         <Route path="/more" element={<More />} />
+        <Route path="/settings" element={<Settings />} />
       </Route>
 
       <Route path="*" element={<Navigate to="/" replace />} />

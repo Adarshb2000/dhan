@@ -1,3 +1,4 @@
+import { useToast } from '../context/ToastContext.jsx'
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { deleteTransaction, getTransaction } from '../api/transactions.js'
@@ -16,6 +17,7 @@ export default function TransactionDetail() {
   const { id } = useParams()
   const navigate = useNavigate()
   const { user } = useAuth()
+  const toast = useToast()
   const [tx, setTx] = useState(null)
   const [accounts, setAccounts] = useState([])
   const [categories, setCategories] = useState([])
@@ -44,9 +46,10 @@ export default function TransactionDetail() {
     setError('')
     try {
       await deleteTransaction(id)
+      toast.success('Transaction deleted')
       navigate('/transactions')
     } catch (err) {
-      setError(err.response?.data?.detail || 'Could not delete transaction.')
+      toast.fromError(err, 'Could not delete transaction.')
     }
   }
 
@@ -166,6 +169,7 @@ export default function TransactionDetail() {
           onClose={() => setShowForm(false)}
           onSaved={() => {
             setShowForm(false)
+            toast.success('Transaction saved')
             load()
           }}
         />

@@ -1,14 +1,22 @@
-FROM node:20-alpine
+# Build context is the REPO ROOT (see docker-compose.yml) so nginx.conf,
+# which lives at the root, can be copied into the image.
 
+# --- dev: Vite dev server with HMR (used by docker-compose.dev.yml) ----------
+FROM node:20-alpine AS dev
 WORKDIR /app
-
-# Install dependencies first for better caching
-COPY package*.json ./
-RUN npm install
-
-# Copy application code
-COPY . .
-
+COPY frontend/package*.json ./
+RUN npm ci
+COPY frontend/ .
 EXPOSE 3000
-
 CMD ["npm", "run", "dev", "--", "--host", "0.0.0.0", "--port", "3000"]
+
+# --- build: static production bundle -----------------------------------------
+FROM dev AS build
+RUN npm run build
+
+# --- production (default target): nginx serves dist/ and proxies /api -------
+FROM nginx:alpine AS production
+COPY nginx.conf /etc/nginx/conf.d/default.conf
+COPY nginx-security-headers.conf /etc/nginx/snippets/security-headers.conf
+COPY --from=build /app/dist /usr/share/nginx/html
+EXPOSE 3000
