@@ -1,139 +1,155 @@
-# NEXT_TASK.md — Phase 9.1: Investments core (brokerage accounts, holdings, prices, portfolio)
+# NEXT_TASK.md — Phase 9.2: Document passwords, statements by email, broker transfers, dividends
 
-> Ephemeral. Overwritten on every handoff. Read `PROJECT_STATE.md` first.
+> Ephemeral. Overwritten on every handoff. Read `PROJECT_STATE.md` first. Phase 9.1 (`07a3784`) added `brokerage` accounts, holdings, `holding_imports`, prices and the Portfolio page. Read `backend/app/investments/` before starting.
 
 ## Setup
 
-Work in `.worktrees/phase-9-1` on branch `phase-9-1`, created from `main` with `git worktree add .worktrees/phase-9-1 -b phase-9-1 main`.
+Work in `.worktrees/phase-9-2` on branch `phase-9-2`, created from `main` with `git worktree add .worktrees/phase-9-2 -b phase-9-2 main`.
 
-- **Backend:** reuse or create `backend/.venv` (python3.12); `.venv/bin/pytest -q` against the standalone Postgres on `localhost:5432` (`paisa_test`). Before EVERY pytest invocation wait until `pgrep -f pytest` shows no other process.
+- **Backend:** `backend/.venv`; `.venv/bin/pytest -q` against `localhost:5432` (`paisa_test`). Before EVERY pytest invocation wait until `pgrep -f 'bin/[p]ytest'` is empty.
 - **Frontend:** `npm ci && npm run build`.
-- **Docker:** do not run Docker. One new dependency is allowed: `openpyxl` (pinned) in `backend/requirements.txt`.
+- **Docker:** do not run Docker.
+- **Dependencies:** no new runtime dependencies. `cryptography` is already installed via `python-jose[cryptography]`, and `pdfplumber` and `pypdf` are present. `reportlab` may be added to `requirements-dev.txt` only, for building test PDFs.
 
-## Context and owner decisions (2026-12-07)
+## Owner decisions (2026-12-07)
 
-- Investments are a new **account type**, not a category kind. Each broker is its own account (a Zerodha account, a Groww account). Holdings attach only to `brokerage` accounts.
-- The portfolio is built from **holdings snapshots** (what is held now: ISIN, quantity, average cost). It is not built from a trade history. Prices are fetched daily and separately, so a snapshot stays valid until the next trade.
-- Prices are end of day from free sources only:
-  - AMFI `NAVAll.txt` for mutual funds;
-  - the NSE daily CM bhavcopy for listed securities.
-- Few insights: value, invested amount, gain.
-- Phase 9.2 (not this task) adds:
-  - encrypted document passwords;
-  - PDF statements and CAS arriving by email;
-  - bank debits to a broker as transfers;
-  - dividends.
-
-  Do not build any of that here, but do not block it.
+- Encrypted statements (password usually the PAN, in uppercase) are opened with stored secrets when they exist. Otherwise the user is asked in Review, with an optional "Remember".
+- Remembered secrets are stored Fernet-encrypted in the DB. The key comes from the env var `SECRETS_KEY`.
+- Prices and data must stay free.
+- Build on obvious assumptions about statement formats: there are no real samples. Every parsed statement goes to review, never auto-applied.
 
 ## Rulings
 
-- **I1. Account type.**
-  - Add `brokerage` to the `account_type` enum (Alembic, `ALTER TYPE ... ADD VALUE` inside an autocommit block; a downgrade cannot drop an enum value, so document it as a no-op).
-  - A brokerage account is an ordinary account for transactions: its transaction balance is its **cash** (money added minus money withdrawn).
-  - Frontend: account create/edit offers "Brokerage". Existing pickers allow brokerage accounts as transaction legs (cash moves in and out of the broker), except where Splits rules already apply.
-- **I2. Tables** (one DDL migration; every query scoped by `user_id`):
-  - **`holdings`:**
-    - columns: `id`, `user_id`, `account_id` (FK accounts, cascade), `isin` (String 12), `symbol`, `name`, `asset_class` enum (`equity`, `mutual_fund`, `etf`, `bond`, `other`), `quantity` Numeric(20,6), `avg_cost` Numeric(18,4) nullable, `as_of` date, `import_id` FK nullable, timestamps;
-    - unique (`account_id`, `isin`).
-  - **`holding_imports`:**
-    - columns: `id`, `user_id`, `account_id`, `source` (`zerodha_xlsx`, `groww_xlsx`, `generic_csv`, …), `filename`, `as_of`, `status` (`pending_review`, `applied`, `discarded`), `rows` JSONB (the parsed rows), `warnings` JSONB, `created_at`, `applied_at`.
-  - **`security_prices`:**
-    - columns: `isin`, `price_date`, `close` Numeric(18,4), `source` (`amfi`, `nse`, `manual`), `fetched_at`;
-    - primary key (`isin`, `price_date`);
-    - global, not per user (public market data).
-  - Money stays Decimal everywhere. No floats.
-- **I3. Guard.** Holdings and holding imports can only reference an account of type `brokerage` owned by the user. A violation is 422. Changing a brokerage account's type while it has holdings is 422.
-- **I4. File import.**
-  - `POST /investments/imports` takes multipart: `account_id`, `file` (XLSX or CSV, ≤5 MB), optional `as_of` (default today).
-  - Parsing:
-    - Use openpyxl `read_only=True, data_only=True`, and stdlib `csv`.
-    - Scan every sheet.
-    - The header row is the first row containing a cell that normalises to `isin`.
-    - Map columns by synonyms, case- and space-insensitive:
-      - name: `symbol`, `instrument`, `stock name`, `scheme name`, `name`;
-      - quantity: `quantity available`, `quantity`, `qty`, `units`;
-      - average cost: `average price`, `avg. cost`, `avg cost`, `average cost`, `avg price`.
-    - Read rows until a blank ISIN.
-    - Zerodha Console holdings has `Equity` and `Mutual Funds` sheets with metadata rows above the header; handle both.
-  - Validation:
-    - The ISIN must match `^IN[A-Z0-9]{9}[0-9]$` (non-IN ISINs allowed by `^[A-Z]{2}[A-Z0-9]{9}[0-9]$`; record a warning).
-    - The quantity must be > 0; zero rows are skipped.
-    - Duplicate ISINs within a file are summed, with a weighted average cost.
-  - `asset_class`:
-    - `INF…` ISINs are `mutual_fund`, unless the sheet or name says ETF/BeES;
-    - `INE…` and others are `equity`;
-    - a name containing `ETF` or `BEES` is `etf`.
-  - Never trust or evaluate formulas. Reject macro-enabled or encrypted files with a clear 422.
-  - The import is created as `pending_review` with a diff against the current holdings: added, changed (quantity or average cost), and removed (held now but absent in the snapshot).
-- **I5. Apply.**
-  - `POST /investments/imports/{id}/apply` replaces that account's holdings with the snapshot in one transaction: upsert present ISINs and delete absent ones. It also sets `as_of` and `import_id`.
-  - `POST /investments/imports/{id}/discard`.
-  - Applying an import older than the current holdings' `as_of` is 409, unless `?force=true`.
-- **I6. Prices.**
-  - `app/investments/prices.py` has three functions:
-    - `fetch_amfi()` parses `NAVAll.txt` (semicolon-separated; ISIN columns "ISIN Div Payout/ISIN Growth" and "ISIN Div Reinvestment"; NAV; date `DD-Mon-YYYY`);
-    - `fetch_nse(day)` downloads the UDiFF CM bhavcopy zip (`https://nsearchives.nseindia.com/content/cm/BhavCopy_NSE_CM_0_0_0_{YYYYMMDD}_F_0000.csv.zip`), reads columns `ISIN` and `ClsPric`, and uses rows with `SctySrs` in `EQ`/`BE`/`ETF`-like series (keep every ISIN; the last write wins);
-    - `refresh_prices(session)` only upserts ISINs that some user holds.
-  - Configuration:
-    - URLs come from settings (`AMFI_NAV_URL`, `NSE_BHAVCOPY_URL_TEMPLATE`).
-    - Use httpx with a 30 s timeout, `follow_redirects`, and a plain browser-like `User-Agent` plus `Accept` headers (no personal data).
-  - NSE falls back day by day up to 7 days back (holidays and weekends).
-  - A source failure is logged and leaves the old prices in place; it never raises out of the scheduler.
-  - Zip safety: open in memory, read only the single expected `.csv` member, cap uncompressed size at 50 MB.
-- **I7. Schedule.** The `ai-worker` loop calls `refresh_prices` at most once per calendar day (IST), after 20:00 IST, and also once at startup if today's or yesterday's prices are missing. It records the last run in a DB row (a small `job_runs` table, or a key in an existing settings table if one exists) so restarts don't refetch. `POST /investments/prices/refresh` (authenticated, rate-limited to once per 10 minutes per user) triggers it manually.
-- **I8. Valuation.** `app/investments/service.py::portfolio(session, user_id, account_id=None)` returns, per holding:
-  - `quantity`, `avg_cost`, `invested = quantity × avg_cost` (null if `avg_cost` is null);
-  - the latest `close` and its `price_date`, plus `value = quantity × close`;
-  - `gain` and `gain_pct`;
-  - `stale` (price older than 5 days, or none).
+- **S1. Secrets store.**
+  - **Table** `user_secrets`:
+    - columns: `id`, `user_id` (FK, cascade), `kind` enum (`pan`, `pdf_password`), `label` (String 60), `ciphertext` (LargeBinary), `hint` (String 12), `created_at`, `last_used_at`;
+    - unique (`user_id`, `kind`, `label`).
+  - **Module** `app/secrets/` (crypto, service, router, schemas):
+    - Encryption: `MultiFernet` built from `SECRETS_KEY` (comma-separated Fernet keys; the first encrypts, all decrypt).
+    - With no key, or an invalid one, `secrets_enabled()` is False. Storing returns 409 "Remembering passwords is disabled: SECRETS_KEY is not set". Asking each time still works.
+    - Plaintext never appears in logs, responses, exception messages or task `parsed_result`.
+    - The `pan` value is normalised to uppercase and validated against `^[A-Z]{5}[0-9]{4}[A-Z]$` (422 otherwise).
+    - `hint` is the masked value: the last 4 characters, prefixed with `••••`.
+    - A decrypt failure (for example after key rotation without the old key) is logged by class only and the secret is skipped.
+  - **API:**
+    - `GET /secrets` returns `id`, `kind`, `label`, `hint`, `created_at` and `last_used_at`.
+    - `POST /secrets` takes `{kind, label, value}`.
+    - `DELETE /secrets/{id}`.
+    - There is no endpoint that returns a value.
+    - Rate-limit POST the same way other write endpoints are limited, if such a helper exists.
+  - **Config:** `.env.example` gets `SECRETS_KEY=` (empty) plus a comment with the generation command: `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`.
+  - **README:** keep the key out of DB backups; a lost key means stored secrets are unrecoverable (re-enter them).
+- **S2. Password candidates.**
+  - Extend the existing PDF password candidate list in `receipt_processor.py` so that **after** the current name/DOB guesses come:
+    1. the user's stored `pan`;
+    2. each stored `pdf_password`.
+  - Update `last_used_at` on the one that opened the file.
+  - Receipts and statements both use it.
+  - Decrypted secrets live only in local variables for the duration of the attempt.
+- **S3. Investment emails.**
+  - **Detection:** in the email task, before transaction parsing, an email is an investment document if the sender domain ends with one of `zerodha.com`, `zerodha.net`, `groww.in`, `cdslindia.com`, `cdslstatement.com`, `nsdl.co.in`, `nsdl.com`, `camsonline.com`, `kfintech.com`, `upstox.com`, `angelone.in`.
+    - Make the list configurable: settings `INVESTMENT_SENDER_DOMAINS`, with the defaults above.
+    - Match on the domain suffix at a dot boundary.
+  - **Classification by subject and attachment:**
+    - **Holdings statement:** subject matches `statement|holding|CAS|consolidated account` and there is a PDF attachment. Go to S4.
+    - **Contract note:** subject matches `contract note`. Complete the task as `unlinked`, reason `investment_document` ("An investment document; holdings update from statements"). Never create a transaction.
+    - **Anything else from those senders** (funds added, payout, alerts, marketing) goes through the normal pipeline. The fail-safe still applies, so "funds added" credits or debits on the broker's side are not double-booked with the bank's message. Because the account matching uses card or account numbers, a broker email normally ends `no_account_match`. That is acceptable.
+- **S4. Statement import.**
+  - **Opening:** for each PDF attachment, try the S2 candidates.
+    - **If it opens:** parse it per S5 and create one or more `holding_imports` with `source` `email_statement` or `email_cas`, status `pending_review`, and `filename`. Complete the task as `unlinked`, reason `holdings_statement` ("Holdings statement ready to review in Portfolio").
+    - **If it can't be opened:** create a `holding_import` with the new status `needs_password`, store the attachment path (new nullable column `file_path`; the file stays where email attachments are already stored), and complete the task with reason `pdf_locked`.
+  - **Schema** (migration with DDL):
+    - add `needs_password` to the import status;
+    - add `file_path` and `email_subject` (nullable);
+    - make `account_id` nullable for imports only, since a CAS section may not match an account. Applying requires an account.
+  - **`POST /investments/imports/{id}/unlock`** takes `{password, remember: bool}`:
+    - It tries the password. On failure it returns 422 "Wrong password", with a per-user rate limit (10 per hour).
+    - On success it parses and turns that import into the parsed import or imports (it keeps the id for the first section and creates siblings for further sections).
+    - If `remember` is set, it stores the password as `pdf_password`, labelled from the sender domain, or as `pan` if it matches the PAN pattern.
+    - The password is never persisted otherwise.
+  - **`POST /investments/imports/{id}/apply`** accepts an optional `account_id`, required when the import has none. That account must be an active brokerage account of the user (422 otherwise).
+  - **`GET /investments/imports?status=`** lists the user's imports (newest first, limit 50) for the Portfolio page.
+- **S5. PDF holdings parser** (`app/investments/statement_parser.py`), no LLM:
+  - Read with pdfplumber, page by page.
+  - **Sections:**
+    - A new section starts at a line containing a demat identifier: `DP ID`, `Client ID`, `BO ID`, a 16-digit CDSL BO ID, or `IN` + 14 characters for NSDL.
+    - Mutual-fund folio blocks start at `Folio No`.
+    - Each section records `identifier`, its last 4 digits, and a broker name if the line or the next 3 lines contain one of: zerodha, groww, nextbillion, upstox, angel, icici, hdfc, kotak.
+    - A statement without section markers is a single section.
+  - **Rows:**
+    - Prefer `page.extract_tables()`. A table counts if its header row has an ISIN-like column and a quantity-like column (`Qty`, `Quantity`, `Units`, `Balance`, `Free Bal`, `Curr. Bal`, `Current Bal`, `Closing Bal`, `Holding`). Map the columns with the 9.1 synonyms plus these.
+    - **Fallback** to text lines: a line containing an ISIN (`\b[A-Z]{2}[A-Z0-9]{9}[0-9]\b`) takes as quantity the first number token after the ISIN that is not a date and not a currency amount with `₹`/`Rs`.
+      - If the line has 2 or more numbers and a column header line was seen, use the header position.
+      - Otherwise record a warning, `quantity_guessed`.
+      - The name is the text before the ISIN, trimmed.
+    - Use linear regexes only. Cap at 2,000 rows and 50 pages.
+  - **Dates:** `as_of` comes from `as on|as of|as at|statement (?:date|period).*?(?:to|-)` followed by a date (the existing date parser). If there is none, use the email date.
+  - **Account matching per section:** `account_id` is the user's active brokerage account whose `last_four_digits` equals the section's last 4 digits. Failing that, use the single active brokerage account whose name contains the section's broker name (case-insensitive). Otherwise null.
+  - **Output** has the same row shape as the 9.1 file import (`isin`, `name`, `symbol`, `quantity`, `avg_cost` = null unless a cost column exists, `asset_class`), plus warnings. Duplicates are merged per section.
+  - **No rows found:** the import is still created as `pending_review` with 0 rows and the warning `no_holdings_found`. Applying an empty import requires `force=true` (it would delete every holding).
+- **S6. Bank debits to a broker as transfers.**
+  - **Rule** (`merchant_rules.py`): `broker_for(text)` returns a broker key for counterparty text matching a token-bounded word.
 
-  It also returns totals per account and overall, and `snapshot_as_of` per account. Holdings are assumed to be INR. Totals convert into the user's default currency via the existing currency service, with a graceful fallback (if the default is INR, no conversion). Quantise only at the output: value 2dp, gain_pct 2dp.
-- **I9. Accounts integration.**
-  - `GET /accounts` gains `holdings_value` (null for non-brokerage) alongside the existing cash balance. The account card shows "Cash ₹x · Holdings ₹y". Do not change how cash balances are computed (Invariant: computed on read).
-  - Dashboard: add an "Investments" tile showing total value and gain, only if the user has a brokerage account. Spend figures are untouched.
-- **I10. Frontend.**
-  - A new `Portfolio` page in the nav (route `/portfolio`) shows:
-    - total value, invested and gain (absolute and %);
-    - an account filter;
-    - a holdings table: name/symbol, quantity, avg cost, price (with date), value, gain; with a stale badge;
-    - the "Snapshot from <date>" text per account, with a hint when older than 14 days;
-    - an "Import holdings" button: pick a brokerage account, upload the file, then a diff preview (added, changed, removed) with Apply/Discard;
-    - "Refresh prices".
-  - An empty state explains how to download the holdings file from Zerodha Console (Portfolio → Holdings → Download) or Groww.
-  - It must be mobile-first and follow the existing CSS tokens.
+    | Key | Matching words |
+    |---|---|
+    | zerodha | `zerodha`, `zerodha broking` |
+    | groww | `groww`, `nextbillion` |
+    | upstox | `upstox`, `rksv` |
+    | angelone | `angel one`, `angel broking` |
+    | (none) | `indian clearing corporation`, `iccl`, `nse clearing` |
+
+    The last row means a mutual-fund or SIP settlement with no broker key. It is mapped to the single active brokerage account if there is exactly one.
+  - **AI path:**
+    - A debit (or credit) parsed from a bank message whose counterparty matches, when the user has exactly one matching active brokerage account (by the key in the account name, or the clearing-house rule above), creates a **transfer** with status `pending_review`:
+      - bank to brokerage for a debit;
+      - brokerage to bank for a credit (a payout);
+      - no components, as with existing transfers;
+      - `parsed_result.category_source = "broker_transfer"`.
+    - With no or ambiguous match, the existing behaviour is unchanged.
+  - Make sure transfers created here pass the existing transfer validation and appear in Review like other pending transactions.
+- **S7. Dividends.**
+  - Seed and add a data migration for the income leaf `income/dividends` ("Dividends"): idempotent, for every user, `is_default`. Freeze the SQL in the revision.
+  - Add an income rule ordered **before** interest: `dividend`, `div` followed by `pay`/`pd`/`cr`, `interim div`, `final div`, and `ACH C-` lines containing `div`. The test-count assertions change accordingly (54 becomes 55).
+- **S8. Frontend.**
+  - **Settings, new "Document passwords" section (or page linked from More):**
+    - lists secrets with label, hint and last used, plus Delete;
+    - an "Add PAN" form and an "Add PDF password" form, using password inputs with autocomplete off;
+    - a banner when the server reports `secrets_enabled=false` (add that boolean to an existing settings or me endpoint, or to `GET /secrets`).
+  - **Portfolio, "Statements to review" list** (from `GET /investments/imports`):
+    - `pending_review` imports show the source, subject and section identifier, plus an account picker when `account_id` is null. They open the existing diff, then Apply or Discard.
+    - `needs_password` imports show a password field, a "Remember for future statements" checkbox and Unlock.
+  - **Review:** the reasons `holdings_statement`, `investment_document` and `pdf_locked` link to Portfolio.
+  - **Transaction list:** broker transfers display like existing transfers.
 
 ## Tests
 
-- I1/I3: the enum value exists; the guards return 422.
-- I4:
-  - a generated Zerodha-style XLSX (metadata rows, two sheets, ETF row) parses;
-  - CSV parses;
-  - synonym headers are recognised;
-  - a bad ISIN gets a warning;
-  - duplicates are merged;
-  - formulas and encrypted or garbage files return 422;
-  - the size cap is enforced.
-- I5: the diff is correct; apply replaces the holdings; discard; the stale-import 409; user scoping (another user's import or account is 404).
-- I6/I7:
-  - the AMFI and NSE parsers work on small fixture texts and zips;
-  - the fallback over holidays;
-  - a failure keeps the old prices;
-  - only held ISINs are stored;
-  - the once-per-day gate;
-  - the zip cap.
-  - No network in tests: stub httpx like the currency tests do.
-- I8: Decimal math; a null `avg_cost`; stale; totals; a non-INR default currency.
-- I9: `holdings_value` on accounts; the cash balance is unchanged.
+- **S1:** round-trip; key rotation (old key decrypts, new key encrypts); no key returns 409; bad PAN returns 422; the value never appears in any response or log (use caplog); user scoping.
+- **S2:** a stored PAN opens an AES-encrypted test PDF; ordering; `last_used_at`.
+- **S3:** domain suffix matching (`evilzerodha.com` must NOT match); a contract note is unlinked and no transaction is created; a statement goes to import; other broker mail goes through the normal path.
+- **S4:**
+  - unlock with the wrong password returns 422 and is rate-limited;
+  - remember stores a secret, and no remember stores nothing;
+  - a locked file gets `needs_password`;
+  - apply with a null account requires `account_id` and rejects non-brokerage accounts;
+  - list scoping.
+- **S5** (build fixture PDFs with reportlab in the tests):
+  - a Zerodha-style holdings statement table;
+  - a CDSL-style CAS with two demat sections (Zerodha and Groww) plus an MF folio section;
+  - section-to-account matching by last 4 digits and by name;
+  - the text fallback with `quantity_guessed`;
+  - no rows found;
+  - the page and row caps.
+- **S6:** a ZERODHA BROKING UPI debit becomes a pending transfer to the Zerodha brokerage account; no brokerage account gives an unchanged expense; two matching accounts give an unchanged expense; a payout credit becomes a transfer the other way; ICCL with a single brokerage account.
+- **S7:** a dividend SMS gets `income/dividends`; the migration is idempotent; counts.
 - The full suite passes. `npm run build` is clean.
 
 ## Constraints
 
-- Invariants 1–3 hold. No float money. User scoping everywhere.
-- No secrets in code or logs.
+- Invariants 1–3 hold. No float money. User scoping everywhere. Linear regexes.
+- No secret values in logs, errors, `parsed_result`, test output or fixtures, other than obviously fake ones such as `ABCDE1234F`.
 - Do not touch `PROJECT_SUMMARY.md`, `docs/plan/**`, `PROJECT_STATE.md`, `NEXT_TASK.md`, `.claude/`, `.opencode/`, `opencode.json`.
-- README: a short "Investments" section (how to import; where prices come from; that prices are end of day and free sources may lag).
+- README: document `SECRETS_KEY`, the investment emails, and statement review.
 
 ## When Done
 
-Run `git add -A` in the worktree. Do not commit. Report the files changed, the tests added or changed and why, the full pytest summary line, and the build result.
+Run `git add -A` in the worktree. Do not commit. Report the files changed, the tests and why, the full pytest summary line, the build result and the judgement calls.
