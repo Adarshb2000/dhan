@@ -17,7 +17,7 @@ export default function SmsPasteModal({ onClose }) {
     setBusy(true)
     try {
       await enqueueSms({ sender: sender.trim() || 'SMS', body: body.trim() })
-      toast.success('SMS queued. It will appear in Review once parsed.')
+      toast.success('SMS sent for parsing.')
       refresh()
       onClose()
     } catch (err) {

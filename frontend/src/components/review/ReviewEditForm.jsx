@@ -101,7 +101,9 @@ export default function ReviewEditForm({ transaction, accounts, categories, tags
         <label htmlFor={`re-acct-${transaction.id}`}>{income ? 'Deposited to' : 'Paid from'}</label>
         <select id={`re-acct-${transaction.id}`} value={accountId} onChange={(e) => setAccountId(e.target.value)}>
           <option value="">Select account</option>
-          {accounts.map((a) => (
+          {accounts
+            .filter((a) => a.type !== 'splits' || a.id === transaction[legKey])
+            .map((a) => (
             <option key={a.id} value={a.id}>
               {a.name}
             </option>

@@ -13,6 +13,7 @@ import re
 import shutil
 import tempfile
 import uuid
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date as Date, datetime, timezone
@@ -23,7 +24,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai import transaction_matcher as matcher
-from app.ai.categorizer import DEFAULT_CATEGORY_PATH, categorize_items, load_leaf_paths
+from app.ai.categorizer import DEFAULT_CATEGORY_PATH, categorize_items, load_leaf_paths, store_default_category
 from app.ai.llm.base import LLMInvalidJSON, LLMProvider
 from app.ai.ocr.base import OCRProvider
 from app.ai.parsing import PROMPT_BODY_LIMIT, clean_currency, clean_text, parse_amount, parse_iso_date
@@ -266,14 +267,61 @@ async def extract_structure(llm: LLMProvider, text: str) -> ReceiptData:
     return validate_structure(raw)
 
 
+ITEM_SUM_LOW = Decimal("0.5")
+ITEM_SUM_HIGH = Decimal("1.5")
+
+
+def items_plausible(items: list[ReceiptItem], total: Decimal) -> bool:
+    """Item totals must add up to within [0.5, 1.5] x the receipt total (inclusive)."""
+    items_sum = sum((i.total for i in items), Decimal("0"))
+    return total * ITEM_SUM_LOW <= items_sum <= total * ITEM_SUM_HIGH
+
+
 # ------------------------------------------------------------------ account hint
 
-_CARD_RE = re.compile(r"(?:[xX*]{2,}[\s-]*|(?:card|a/c|acct|account)[^\d\n]{0,25})(\d{4})\b", re.IGNORECASE)
+# A mask (XXXX5678, XXXX XXXX XXXX 5678, **5678, xx5678) or a card/account keyword
+# followed by an ending/number marker (Card ending 5678, Card No: 4111 1111 1111 1234,
+# A/c no. 1234). A bare 4-digit run (bill no., amount, year, part of a phone or GSTIN)
+# never matches. Separators are horizontal only (never a newline), and the digits must
+# not continue as an amount, a date or a longer number.
+#
+# No nested quantifier may be ambiguous (receipts carry long ****** rules): mask runs and
+# digit groups are separated by NON-EMPTY separators made of characters that are not part
+# of a run, so every input has exactly one way to match, and a mask run can only start
+# where the previous character is not a mask character.
+_NOT_CONTINUED = r"(?![\d/-]|[.,]\d)"
+_MASKCH = "[xX*\u2022]"
+_SEP = r"[ \t-]"
+_CARD_RE = re.compile(
+    rf"(?<![A-Za-z0-9xX*\u2022])((?:{_MASKCH}{{2,}}{_SEP}+){{0,4}}{_MASKCH}{{2,}})({_SEP}*)(\d{{4}}){_NOT_CONTINUED}"
+    r"|\b(?:card|a/c|acct|account)[ \t]*"
+    r"(?:no\.?|number|#|ending(?:[ \t]+(?:in|with))?|last[ \t]*(?:4|four)(?:[ \t]*digits)?)"
+    rf"(?:[ \t]*[:\-])?[ \t]*((?:\d{{4}}{_SEP}+){{0,4}}\d{{4}}){_NOT_CONTINUED}",
+    re.IGNORECASE,
+)
+_PHONE_CONTEXT = re.compile(r"(?:mob(?:ile)?|ph(?:one)?|tel|contact)\W*$", re.IGNORECASE)
+_CARD_KEYWORD = re.compile(r"\b(?:card|a/c|acct|account)\b", re.IGNORECASE)
+_MASK_RUN = re.compile(_MASKCH + "{2,}")
+
+
+MAX_LINE = 2000  # a card line is short; anything longer is a rule or noise
 
 
 def find_last_four(text: str) -> str | None:
-    match = _CARD_RE.search(text)
-    return match.group(1) if match else None
+    # Per line (the patterns never cross a newline) and bounded, so work stays linear.
+    for line in text[:OCR_TEXT_LIMIT].split("\n"):
+        line = line[:MAX_LINE]
+        for match in _CARD_RE.finditer(line):
+            if _PHONE_CONTEXT.search(line[: match.start()]):
+                continue  # a phone number, not a card
+            if match.group(4) is None:  # mask branch
+                last_run = _MASK_RUN.findall(match.group(1))[-1]
+                # "XX 2024" is a year; whitespace after the mask needs a 4+ char mask or a card keyword
+                if match.group(2) and len(last_run) < 4 and not _CARD_KEYWORD.search(line):
+                    continue
+                return match.group(3)
+            return re.sub(r"\D", "", match.group(4))[-4:]
+    return None
 
 
 # ------------------------------------------------------------------ orchestration
@@ -362,8 +410,25 @@ async def process_receipt(
     fallback_id = leaf_paths.get(DEFAULT_CATEGORY_PATH)
     if fallback_id is None:
         fallback_id = await _default_category_id(session, task.user_id)  # raises: user lost the fallback leaf
-    items = data.items or [ReceiptItem(name=data.store_name or "Receipt purchase", total=data.total)]
-    paths = await categorize_items(llm, [i.name for i in items], leaf_paths)
+    whole = ReceiptItem(name=data.store_name or "Receipt purchase", total=data.total)
+    items = data.items or [whole]
+    context = " | ".join(
+        part for part in (f"Store: {data.store_name}" if data.store_name else "", " ".join(text.split())[:150]) if part
+    )
+    # The store's own history, then keyword rules, is a hint for the model and the answer
+    # for any item the model could not place (it mapped to the fallback).
+    store_default = await store_default_category(session, task.user_id, leaf_paths, data.store_name)
+    paths = await categorize_items(
+        llm, [i.name for i in items], leaf_paths, context=context or None, default_path=store_default
+    )
+    if store_default:
+        paths = [store_default if p == DEFAULT_CATEGORY_PATH else p for p in paths]
+    if data.items and not items_plausible(data.items, data.total):
+        # Misread prices (the small model's usual failure): one component for the full
+        # total, in the most common item category. The original items stay for review.
+        result["items_discarded"] = True
+        result["items_original"] = [{"description": i.name, "amount": str(i.total)} for i in data.items]
+        items, paths = [whole], [Counter(paths).most_common(1)[0][0]]
     result["items"] = [
         {
             "description": i.name,

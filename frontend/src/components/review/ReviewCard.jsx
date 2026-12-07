@@ -36,7 +36,9 @@ function TargetSummary({ tx }) {
   )
 }
 
-function CreateForm({ item, accounts, onCreate, onCancel }) {
+function CreateForm({ item, accounts: allAccounts, onCreate, onCancel }) {
+  // The Splits account is never a user-chosen leg: not offered, never preselected.
+  const accounts = allAccounts.filter((a) => a.type !== 'splits')
   const needsAmount = !item.amount
   const needsType = item.source !== 'receipt' && item.parsed?.type !== 'debit' && item.parsed?.type !== 'credit'
   const [accountId, setAccountId] = useState(item.account_id || accounts[0]?.id || '')

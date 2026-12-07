@@ -63,6 +63,10 @@
 
   /* Layout */
   --bottom-nav-height: 64px;
+  /* Global quick-actions toggle sits here; page-level FABs stack above it. */
+  --fab-size: 56px;
+  --fab-offset-bottom: calc(var(--bottom-nav-height) + env(safe-area-inset-bottom) + var(--space-4));
+  --fab-stack-bottom: calc(var(--fab-offset-bottom) + var(--fab-size) + var(--space-3));
   --page-max-width: 480px;
 
   /* Chart palette (categorical; readable on dark and light surfaces) */

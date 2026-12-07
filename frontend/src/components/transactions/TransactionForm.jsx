@@ -217,10 +217,17 @@ export default function TransactionForm({ accounts, categories, tags, transactio
   const sourceLabel = type === 'income' ? 'Deposited to' : 'Paid from'
   const sourceAccount = type === 'income' ? destinationAccountId : sourceAccountId
   const setSourceAccount = type === 'income' ? setDestinationAccountId : setSourceAccountId
-  const availableDestinationAccounts = accounts.filter(
-    (account) =>
-      account.id !== sourceAccountId && (!legAccount || account.currency === legAccount.currency)
-  )
+  // The system Splits account is never a user-chosen leg. An existing settlement
+  // transfer keeps its own Splits leg, and only in the picker for that very leg.
+  const notSplitsExcept = (existingId) => (a) => a.type !== 'splits' || a.id === existingId
+  const existingSourceLeg = type === 'income' ? transaction?.destination_account_id : transaction?.source_account_id
+  const pickable = accounts.filter(notSplitsExcept(existingSourceLeg))
+  const availableDestinationAccounts = accounts
+    .filter(notSplitsExcept(transaction?.destination_account_id))
+    .filter(
+      (account) =>
+        account.id !== sourceAccountId && (!legAccount || account.currency === legAccount.currency)
+    )
 
   async function refreshCreated() {
     setCreated(await getTransaction(created.id))
@@ -322,7 +329,7 @@ export default function TransactionForm({ accounts, categories, tags, transactio
               <label htmlFor="txn-account">{type === 'transfer' ? 'From account' : sourceLabel}</label>
               <select id="txn-account" disabled={locked} value={sourceAccount} onChange={(e) => setSourceAccount(e.target.value)}>
                 <option value="">Select account</option>
-                {accounts.map((account) => (
+                {pickable.map((account) => (
                   <option key={account.id} value={account.id}>
                     {account.name}
                   </option>

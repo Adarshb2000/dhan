@@ -47,6 +47,11 @@ services:
       OPENAI_COMPAT_MODEL: ${OPENAI_COMPAT_MODEL:-}
       MAX_ATTACHMENT_BYTES: ${MAX_ATTACHMENT_BYTES:-10485760}
       OCR_BACKEND: ${OCR_BACKEND:-paddle}
+      OCR_VLM_BASE_URL: ${OCR_VLM_BASE_URL:-http://ocr:8080/v1}
+      OCR_VLM_MODEL: ${OCR_VLM_MODEL:-glm-ocr}
+      OCR_VLM_PROMPT: ${OCR_VLM_PROMPT:-Text Recognition:}
+      OCR_VLM_TIMEOUT: ${OCR_VLM_TIMEOUT:-300}
+      CURRENCY_API_URL: ${CURRENCY_API_URL:-https://api.frankfurter.dev/v1}
       DATA_DIR: ${DATA_DIR:-/data}
     volumes:
       - ./backend:/app
@@ -84,6 +89,11 @@ services:
       OPENAI_COMPAT_MODEL: ${OPENAI_COMPAT_MODEL:-}
       MAX_ATTACHMENT_BYTES: ${MAX_ATTACHMENT_BYTES:-10485760}
       OCR_BACKEND: ${OCR_BACKEND:-paddle}
+      OCR_VLM_BASE_URL: ${OCR_VLM_BASE_URL:-http://ocr:8080/v1}
+      OCR_VLM_MODEL: ${OCR_VLM_MODEL:-glm-ocr}
+      OCR_VLM_PROMPT: ${OCR_VLM_PROMPT:-Text Recognition:}
+      OCR_VLM_TIMEOUT: ${OCR_VLM_TIMEOUT:-300}
+      CURRENCY_API_URL: ${CURRENCY_API_URL:-https://api.frankfurter.dev/v1}
       DATA_DIR: ${DATA_DIR:-/data}
     volumes:
       - ./backend:/app
@@ -91,6 +101,61 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      llm:
+        condition: service_healthy
+        required: false
+      ocr:
+        condition: service_healthy
+        required: false
+    networks:
+      - paisa-network
+
+  # Optional local models (profile "llm"): docker compose --profile llm up -d
+  # Models of at most ~3B parameters, CPU inference. Internal to the compose
+  # network (no host ports). HF_TOKEN comes from the host environment only.
+  llm:
+    image: ghcr.io/ggml-org/llama.cpp:server@sha256:fd349ea1bebb5b2eb1e31987260d955261d6c9f2d72bf7768d7922e76f0dcb1a
+    container_name: paisa-llm
+    profiles: ["llm"]
+    restart: unless-stopped
+    command: >
+      -hf ${LLM_HF_MODEL:-unsloth/Qwen3.5-2B-GGUF:Q4_K_M}
+      --no-mmproj --jinja
+      --chat-template-kwargs '{"enable_thinking":false}'
+      -c 8192 --host 0.0.0.0 --port 8080
+    environment:
+      HF_TOKEN: ${HUGGING_FACE_TOKEN:-}
+      LLAMA_CACHE: /models
+    volumes:
+      - llama_cache:/models
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 600s
+    networks:
+      - paisa-network
+
+  ocr:
+    image: ghcr.io/ggml-org/llama.cpp:server@sha256:fd349ea1bebb5b2eb1e31987260d955261d6c9f2d72bf7768d7922e76f0dcb1a
+    container_name: paisa-ocr
+    profiles: ["llm"]
+    restart: unless-stopped
+    command: >
+      -hf ${OCR_HF_MODEL:-ggml-org/GLM-OCR-GGUF:Q8_0}
+      --jinja -c 8192 --host 0.0.0.0 --port 8080
+    environment:
+      HF_TOKEN: ${HUGGING_FACE_TOKEN:-}
+      LLAMA_CACHE: /models
+    volumes:
+      - llama_cache:/models
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 600s
     networks:
       - paisa-network
 
@@ -114,6 +179,7 @@ services:
 volumes:
   postgres_data:
   data_volume:
+  llama_cache:
 
 networks:
   paisa-network:

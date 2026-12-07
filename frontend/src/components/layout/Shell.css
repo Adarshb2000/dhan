@@ -32,7 +32,7 @@
 .quick-actions {
   position: fixed;
   right: var(--space-4);
-  bottom: calc(var(--bottom-nav-height) + env(safe-area-inset-bottom) + var(--space-4));
+  bottom: var(--fab-offset-bottom);
   z-index: 90;
   display: flex;
   flex-direction: column;
@@ -63,8 +63,8 @@
 }
 
 .quick-actions__toggle {
-  width: 56px;
-  height: 56px;
+  width: var(--fab-size);
+  height: var(--fab-size);
   border-radius: var(--radius-full);
   display: flex;
   align-items: center;

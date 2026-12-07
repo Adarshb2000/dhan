@@ -21,14 +21,14 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.ai.categorizer import DEFAULT_CATEGORY_PATH
+from app.ai.categorizer import DEFAULT_CATEGORY_PATH, categorize_message, load_leaf_paths
 from app.ai.email_parser import is_receipt_attachment, parse_email
 from app.ai.llm.base import LLMProvider
 from app.ai.ocr.base import OCRProvider
 from app.ai.parsing import ParsedTxn
 from app.ai.receipt_processor import detect_file_type, process_receipt
 from app.ai.schemas import EmailIn, SmsIn
-from app.ai.sms_parser import parse_sms
+from app.ai.sms_parser import parse_sms, regex_parse
 from app.config import settings
 from app.models import Account, AITask, Category, Receipt, User
 from app.transactions import service as tx_service
@@ -422,6 +422,46 @@ async def process_task(
     return result, confidence, linked
 
 
+# A strict OTP statement ("482913 is your OTP", "OTP: 482913"); bounded whitespace, linear.
+# A helpline number next to a "never share OTP" footer is NOT an OTP statement.
+_OTP_PHRASE = r"(?:otp|one[\s-]?time[\s-]?password|verification[ \t]{1,5}code)"
+_OTP_SHAPE = re.compile(
+    rf"\b\d{{4,8}}[ \t]{{1,5}}is[ \t]{{1,5}}(?:your[ \t]{{1,5}})?{_OTP_PHRASE}\b"
+    rf"|\b{_OTP_PHRASE}[ \t]{{0,3}}(?:is|:)[ \t]{{0,3}}\d{{4,8}}\b",
+    re.IGNORECASE,
+)
+# A completed money movement. Bank alerts that merely warn "never share OTP" carry these.
+# Not "transaction of" / "txn of" alone: card OTP mails say "OTP for the online transaction of Rs".
+_MONEY_MOVED = re.compile(
+    r"\b(?:debited|deducted|charged|debit|credited|spent|sent|paid|withdrawn|transferred|received|"
+    r"purchase|used|placed|payment of|thank you for using)\b",
+    re.IGNORECASE,
+)
+
+
+# A currency amount ("Rs 1,499", "INR 500", "\u20b9 99"): a message with one is never dismissed
+# without the model's say-so, because a real transaction alert may mention an OTP.
+_AMOUNT = re.compile(r"(?:\b(?:rs\.?|inr)|\u20b9)[ \t]{0,5}\d[\d,]*(?:\.\d+)?", re.IGNORECASE)
+
+
+def is_otp_message(text: str) -> bool:
+    """True only for a real, amount-free OTP / verification message: an OTP statement, no
+    word saying money already moved, and no currency amount. Anything else goes through
+    the normal pipeline (and the model-false fail-safe)."""
+    return (
+        _OTP_SHAPE.search(text) is not None
+        and _MONEY_MOVED.search(text) is None
+        and _AMOUNT.search(text) is None
+    )
+
+
+def _dismiss(result: dict) -> None:
+    """Auto-dismiss: the task completes as not_transaction and never reaches Review."""
+    result["unlinked_reason"] = "not_transaction"
+    result["dismissed"] = True
+    result["dismissed_at"] = datetime.now(timezone.utc).isoformat()
+
+
 async def _process_message(
     session: AsyncSession, task: AITask, llm: LLMProvider
 ) -> tuple[dict, float, uuid.UUID | None]:
@@ -429,21 +469,44 @@ async def _process_message(
 
     if task.type == "sms":
         received_at = _aware(datetime.fromisoformat(payload["received_at"]))
-        parsed: ParsedTxn = await parse_sms(payload["sender"], payload["body"], received_at, llm)
         fallback_description = f"SMS: {payload['sender']}"[:500]
+        raw_description = payload["body"]
     elif task.type == "email":
         received_at = _aware(task.created_at)
-        parsed = await parse_email(
-            payload.get("subject", ""), payload.get("body", ""), payload.get("attachments", []), llm
-        )
         fallback_description = (payload.get("subject") or f"Email: {payload.get('from', '')}")[:500]
+        raw_description = f"{payload.get('subject', '')}\n{payload.get('body', '')}"
     else:  # pragma: no cover — enum prevents this
         raise ValueError(f"Unknown task type {task.type!r}")
 
+    known_alert = task.type == "sms" and regex_parse(raw_description) is not None  # never an OTP
+    if not known_alert and is_otp_message(raw_description):
+        # Deterministic: an OTP / verification message means no money has moved. No LLM call.
+        parsed = ParsedTxn(is_transaction=False, source="rule")
+        if task.type == "email":
+            attachments = payload.get("attachments", [])
+            parsed.attachments = attachments
+            parsed.has_receipt_attachment = any(is_receipt_attachment(a) for a in attachments)
+        result = parsed.to_dict()
+        _dismiss(result)
+        return result, 0.0, None
+
+    if task.type == "sms":
+        parsed = await parse_sms(payload["sender"], payload["body"], received_at, llm)
+    else:
+        parsed = await parse_email(
+            payload.get("subject", ""), payload.get("body", ""), payload.get("attachments", []), llm
+        )
+
     result = parsed.to_dict()
     confidence = parsed.confidence
+    model_says_no = parsed.is_transaction is False
 
     def unlinked(reason: str) -> tuple[dict, float, None]:
+        if model_says_no and reason in ("missing_amount", "no_account_match", "ambiguous_account_match"):
+            # Fail safe: the model's "not a transaction" only dismisses when there is nothing
+            # to book (no amount, or no account to book it on). Otherwise the user decides.
+            _dismiss(result)
+            return result, confidence, None
         result["unlinked_reason"] = reason
         return result, confidence, None
 
@@ -461,10 +524,22 @@ async def _process_message(
 
     user = (await session.execute(select(User).where(User.id == task.user_id))).scalar_one()
     category_id = await _default_category_id(session, task.user_id)
+    result["category_source"] = "fallback"
+    if parsed.merchant or parsed.source == "llm" or task.type == "email":
+        leaf_paths = await load_leaf_paths(session, task.user_id)
+        path, source = await categorize_message(
+            session, llm, task.user_id, leaf_paths, parsed.type, parsed.merchant, raw_description
+        )
+        category_id = leaf_paths.get(path, category_id)
+        result["category_source"] = source if path in leaf_paths else "fallback"
     if parsed.date is not None:
         when = datetime(parsed.date.year, parsed.date.month, parsed.date.day, tzinfo=timezone.utc)
     else:
         when = received_at
+    status = _status_for(confidence)
+    if model_says_no:
+        status = "pending_review"  # never auto-confirm what the model doubted
+        result["model_said_not_transaction"] = True
     is_debit = parsed.type == "debit"
     data = TransactionCreate(
         date=when,
@@ -481,7 +556,7 @@ async def _process_message(
         task.user_id,
         data,
         user.default_currency,
-        status=_status_for(confidence),
+        status=status,
         ai_source=task.type,
         ai_confidence=Decimal(str(confidence)),
         ai_task_id=task.id,

@@ -39,7 +39,7 @@ async def fetch_latest_rates(base: str) -> dict[str, Decimal]:
     """All rates for ``base`` from the API, as Decimals. Raises RateFetchError."""
     url = f"{settings.currency_api_url.rstrip('/')}/latest"
     try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        async with httpx.AsyncClient(timeout=5.0, follow_redirects=True) as client:
             resp = await client.get(url, params={"from": base})
             resp.raise_for_status()
             payload = json.loads(resp.text, parse_float=Decimal)

@@ -88,7 +88,8 @@ _BALANCE = re.compile(
     re.IGNORECASE,
 )
 _MONTHS = ("%d-%m-%y", "%d-%m-%Y", "%d/%m/%y", "%d/%m/%Y", "%Y-%m-%d",
-           "%d-%b-%y", "%d-%b-%Y", "%d%b%y", "%d%b%Y")
+           "%d-%b-%y", "%d-%b-%Y", "%d%b%y", "%d%b%Y",
+           "%d %b %y", "%d %b %Y", "%d %B %Y", "%b %d, %Y", "%b %d %Y", "%B %d, %Y", "%B %d %Y")
 
 
 def parse_sms_date(text: str | None) -> date | None:
@@ -128,6 +129,8 @@ def _regex_parse(body: str) -> ParsedTxn | None:
     return None
 
 
+regex_parse = _regex_parse  # public: the service asks "is this a known bank alert?" before OTP checks
+
 _SYSTEM = "You extract structured transaction data from bank SMS messages."
 
 
@@ -139,4 +142,4 @@ async def parse_sms(sender: str, body: str, received_at: datetime, llm: LLMProvi
         f"{LLM_FIELDS_PROMPT}\n\nSender: {sender}\nReceived: {received_at.isoformat()}\n"
         f"Message: {body[:PROMPT_BODY_LIMIT]}"
     )
-    return await extract_with_llm(llm, prompt, _SYSTEM)
+    return await extract_with_llm(llm, prompt, _SYSTEM, raw_text=body)

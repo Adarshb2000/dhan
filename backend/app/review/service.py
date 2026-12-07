@@ -34,6 +34,7 @@ REASON_TEXT = {
     "missing_type": "Could not tell whether this was a debit or a credit.",
     "no_account": "No account could be identified for this receipt.",
     "pdf_locked": "The PDF is password protected and could not be opened.",
+    "not_transaction": "This message does not report a transaction.",
     "no_text": "No text could be read from the file.",
     "unmerged": "This receipt was unmerged from its transaction.",
     "target_deleted": "The matched transaction was deleted.",

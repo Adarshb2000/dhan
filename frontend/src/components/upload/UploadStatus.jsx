@@ -8,6 +8,7 @@ const MAX_ERRORS = 5
 const UNLINKED_TEXT = {
   pdf_locked: 'The PDF is password protected and no known password worked.',
   no_account: 'Receipt read, but no account could be determined. It needs a manual review.',
+  not_transaction: 'This message does not report a transaction, so nothing was created.',
   no_text: 'No text could be read from this file.',
   missing_amount: 'No total amount could be found on the receipt.',
   currency_mismatch: 'The receipt currency does not match the account currency.',

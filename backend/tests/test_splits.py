@@ -672,15 +672,16 @@ async def test_account_reads_commit_rates_and_tolerate_missing_rate(monkeypatch,
     from app.models import CurrencyRate
 
     h = user_auth["headers"]
-    await setup_account(client, h, name="Chase", currency="USD")
-    await setup_account(client, h, name="Euro", currency="EUR")
-
+    # Patch BEFORE creating accounts: creation also resolves rates, and the real
+    # API now answers (redirects are followed), which would cache a live rate.
     async def fake_fetch(base):
         if base == "EUR":
             raise RateFetchError("down")
         return {"INR": Decimal("80.00")}
 
     monkeypatch.setattr("app.currency.service.fetch_latest_rates", fake_fetch)
+    await setup_account(client, h, name="Chase", currency="USD")
+    await setup_account(client, h, name="Euro", currency="EUR")
     resp = await client.get("/accounts", headers=h)
     assert resp.status_code == 200, resp.text
     by_name = {a["name"]: a for a in resp.json()}

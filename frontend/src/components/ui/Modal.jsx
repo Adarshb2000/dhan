@@ -1,4 +1,5 @@
 import { useEffect } from 'react'
+import { createPortal } from 'react-dom'
 import './Modal.css'
 
 export default function Modal({ title, onClose, children }) {
@@ -10,7 +11,9 @@ export default function Modal({ title, onClose, children }) {
     return () => document.removeEventListener('keydown', onKeyDown)
   }, [onClose])
 
-  return (
+  // Portal to <body>: a modal opened inside an animated/glass card would otherwise be
+  // trapped in that card's stacking context and painted under later siblings.
+  return createPortal(
     <div className="modal-overlay" onClick={onClose}>
       <div
         className="modal glass-strong animate-scale-in"
@@ -27,6 +30,7 @@ export default function Modal({ title, onClose, children }) {
         </div>
         <div className="modal__body">{children}</div>
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }

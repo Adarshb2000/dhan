@@ -173,6 +173,7 @@ async def test_regex_sms_creates_confirmed_expense_and_drops_balance(maker, sess
     task_id = await add_task(maker, uid(user_auth))
     llm = MockProvider()
     assert await run_once(maker, "w1", llm) is True
+    # regex parse, and "swiggy" is a built-in rule: no LLM call at all (F2)
     assert llm.calls == []
 
     task = await reload_task(maker, task_id)
@@ -192,7 +193,7 @@ async def test_regex_sms_creates_confirmed_expense_and_drops_balance(maker, sess
 
     comp = (await session.execute(select(TransactionComponent))).scalar_one()
     cat = (await session.execute(select(Category).where(Category.id == comp.category_id))).scalar_one()
-    assert cat.path == "expenses/miscellaneous/other" and comp.amount == Decimal("250.00")
+    assert cat.path == "expenses/food-and-dining/order-in-delivery" and comp.amount == Decimal("250.00")
     assert await get_account_balance(session, uuid.UUID(acct["id"])) == Decimal("750.00")
 
 
@@ -209,7 +210,7 @@ async def test_llm_fallback_is_pending_review_and_balance_unchanged(maker, sessi
     task_id = await add_task(maker, uid(user_auth), body=UNKNOWN_SMS)
     llm = MockProvider()
     await run_once(maker, "w1", llm)
-    assert len(llm.calls) == 1
+    assert len(llm.calls) == 2  # extraction + the categoriser (B1)
     task = await reload_task(maker, task_id)
     assert task.status == "completed" and Decimal(str(task.confidence)) == Decimal("0.95")
     (tx,) = await all_txns(maker)

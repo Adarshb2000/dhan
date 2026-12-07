@@ -13,4 +13,13 @@ def get_ocr_provider(settings) -> OCRProvider:
         from app.ai.ocr.mock_provider import MockOCRProvider
 
         return MockOCRProvider()
-    raise ValueError(f"Unknown OCR_BACKEND {settings.ocr_backend!r}; expected paddle or mock")
+    if backend == "vlm":
+        from app.ai.ocr.vlm_provider import VLMOCRProvider
+
+        return VLMOCRProvider(
+            settings.ocr_vlm_base_url,
+            settings.ocr_vlm_model,
+            settings.ocr_vlm_prompt,
+            float(settings.ocr_vlm_timeout),
+        )
+    raise ValueError(f"Unknown OCR_BACKEND {settings.ocr_backend!r}; expected paddle, vlm or mock")

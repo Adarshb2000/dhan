@@ -56,7 +56,7 @@ async def parse_email(
 ) -> ParsedTxn:
     text = strip_html(body)[:PROMPT_BODY_LIMIT]
     prompt = f"{LLM_FIELDS_PROMPT}\n\nSubject: {subject}\nBody: {text}"
-    parsed = await extract_with_llm(llm, prompt, _SYSTEM)
+    parsed = await extract_with_llm(llm, prompt, _SYSTEM, raw_text=f"{subject}\n{text}", subject=subject)
     parsed.attachments = attachments
     parsed.has_receipt_attachment = any(is_receipt_attachment(a) for a in attachments)
     return parsed

@@ -238,10 +238,10 @@
 
 .fab {
   position: fixed;
-  right: var(--space-5);
-  bottom: calc(var(--bottom-nav-height) + var(--space-5));
-  width: 56px;
-  height: 56px;
+  right: var(--space-4);
+  bottom: var(--fab-stack-bottom);
+  width: var(--fab-size);
+  height: var(--fab-size);
   border-radius: var(--radius-full);
   background: var(--accent-gradient);
   color: var(--text-primary);

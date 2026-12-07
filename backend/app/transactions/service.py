@@ -111,8 +111,14 @@ async def _validate_accounts(
     user_id: uuid.UUID,
     source_account_id: uuid.UUID | None,
     destination_account_id: uuid.UUID | None,
+    *,
+    no_splits_for: frozenset[uuid.UUID] = frozenset(),
 ) -> dict[uuid.UUID, Account]:
     """Leg accounts must belong to the caller and be active.
+
+    ``no_splits_for`` names the legs a user is choosing (all of them on create,
+    only changed ones on update): the system Splits account is never a
+    user-chosen leg (422). Only ``splits.service.settle`` books against it.
 
     Returns the found accounts keyed by id so callers can enforce R4
     (currency follows the leg account) without a second query.
@@ -130,6 +136,11 @@ async def _validate_accounts(
             raise TransactionError("Account not found or belongs to another user")
         if not account.is_active:
             raise TransactionError("Account is not active")
+        if account.type == "splits" and account_id in no_splits_for:
+            raise TransactionValidationError(
+                "The Splits account cannot be used as a transaction account; "
+                "it is managed through splits and settlements"
+            )
     return found
 
 
@@ -254,7 +265,13 @@ async def create_transaction(
         _check_component_sum(data.total_amount, data.components)
     await _validate_categories(session, user_id, data.components)
     accounts = await _validate_accounts(
-        session, user_id, data.source_account_id, data.destination_account_id
+        session,
+        user_id,
+        data.source_account_id,
+        data.destination_account_id,
+        no_splits_for=frozenset(
+            a for a in (data.source_account_id, data.destination_account_id) if a is not None
+        ),
     )
     _check_leg_currency(
         data.type, data.currency, accounts, data.source_account_id, data.destination_account_id
@@ -444,6 +461,14 @@ async def update_transaction(
             user_id,
             updates.get("source_account_id", tx.source_account_id),
             updates.get("destination_account_id", tx.destination_account_id),
+            # A changed leg, or (when the type changes) any leg: re-typing a
+            # settlement transfer must not smuggle its Splits leg into a new shape.
+            no_splits_for=frozenset(
+                effective
+                for field in ("source_account_id", "destination_account_id")
+                if (effective := updates.get(field, getattr(tx, field))) is not None
+                and (effective != getattr(tx, field) or ("type" in updates and updates["type"] != tx.type))
+            ),
         )
         _check_leg_currency(
             effective_type,

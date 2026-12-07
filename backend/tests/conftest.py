@@ -12,14 +12,29 @@ import uuid
 # Must precede any app import: Settings requires JWT_SECRET and there may be no .env.
 os.environ.setdefault("JWT_SECRET", "test-secret")
 
+import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
+from app.currency import service as _currency_service
 from app.database import Base, get_db
 from app.main import app
+
+REAL_FETCH_LATEST_RATES = _currency_service.fetch_latest_rates
+
+
+@pytest.fixture(autouse=True)
+def _no_network_rates(monkeypatch):
+    """No test may reach the FX API. Tests that need rates monkeypatch
+    ``app.currency.service.fetch_latest_rates`` themselves (that overrides this)."""
+
+    async def unreachable(base):
+        raise _currency_service.RateFetchError("network disabled in tests")
+
+    monkeypatch.setattr(_currency_service, "fetch_latest_rates", unreachable)
 
 TEST_DATABASE_URL = os.getenv(
     "TEST_DATABASE_URL",
