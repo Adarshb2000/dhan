@@ -24,6 +24,14 @@ class Settings(BaseSettings):
     model_path: str = Field(default="/data/models/qwen2.5-3b-instruct-q4_k_m.gguf", alias="MODEL_PATH")
     n_gpu_layers: int = Field(default=0, alias="N_GPU_LAYERS")
     ai_worker_poll_interval: float = Field(default=15, alias="AI_WORKER_POLL_INTERVAL")
+    openai_compat_base_url: str = Field(default="https://openrouter.ai/api/v1", alias="OPENAI_COMPAT_BASE_URL")
+    openai_compat_api_key: str = Field(default="", alias="OPENAI_COMPAT_API_KEY")
+    openai_compat_model: str = Field(default="", alias="OPENAI_COMPAT_MODEL")
+    # True (default; compose runs one worker): startup/idle recovery requeues ALL
+    # 'processing' tasks. False: only tasks claimed by this worker id.
+    ai_worker_single_instance: bool = Field(default=True, alias="AI_WORKER_SINGLE_INSTANCE")
+    # Total decoded size of one email request's attachments (default 10 MiB).
+    max_attachment_bytes: int = Field(default=10 * 1024 * 1024, alias="MAX_ATTACHMENT_BYTES")
 
     # Currency (Frankfurter — unauthenticated, no key)
     currency_api_url: str = Field(default="https://api.frankfurter.app", alias="CURRENCY_API_URL")

@@ -235,8 +235,20 @@ async def create_transaction(
     user_id: uuid.UUID,
     data: TransactionCreate,
     default_currency: str,
+    *,
+    status: str = "confirmed",
+    ai_source: str = "manual",
+    ai_confidence: Decimal | float | None = None,
+    ai_task_id: uuid.UUID | None = None,
+    commit: bool = True,
 ) -> Transaction:
-    """Create a transaction + its components + tag links in one DB transaction."""
+    """Create a transaction + its components + tag links in one DB transaction.
+
+    The keyword-only provenance parameters are for in-process callers (the AI
+    worker); they are deliberately NOT part of TransactionCreate, so the public
+    API cannot set them. ``commit=False`` flushes only, letting the caller
+    commit the transaction atomically with its own bookkeeping.
+    """
     _validate_legs(data.type, data.source_account_id, data.destination_account_id, data.components)
     if data.type != "transfer":
         _check_component_sum(data.total_amount, data.components)
@@ -263,8 +275,10 @@ async def create_transaction(
         source_account_id=data.source_account_id,
         destination_account_id=data.destination_account_id,
         notes=data.notes,
-        status="confirmed",
-        ai_source="manual",
+        status=status,
+        ai_source=ai_source,
+        ai_confidence=ai_confidence,
+        ai_task_id=ai_task_id,
     )
     session.add(tx)
     await session.flush()  # get tx.id for the children
@@ -279,7 +293,10 @@ async def create_transaction(
         )
     for tag_id in data.tag_ids:
         session.add(TransactionTag(transaction_id=tx.id, tag_id=tag_id))
-    await session.commit()
+    if commit:
+        await session.commit()
+    else:
+        await session.flush()
     await session.refresh(tx)
     return tx
 

@@ -5,14 +5,19 @@ WORKDIR /app
 # Install system dependencies
 RUN apt-get update && apt-get install -y --no-install-recommends \
     gcc \
+    g++ \
+    cmake \
     libpq-dev \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy requirements first for better caching
-COPY requirements.txt .
+COPY requirements.txt requirements-ai.txt ./
 
 # Install Python dependencies
 RUN pip install --no-cache-dir -r requirements.txt
+
+# Heavy AI libraries (llama-cpp-python compiles from source: slow, needs g++/cmake)
+RUN pip install --no-cache-dir -r requirements-ai.txt
 
 # Copy application code
 COPY . .

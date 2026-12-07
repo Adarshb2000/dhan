@@ -9,6 +9,9 @@ involved; this is a throwaway test database.
 import os
 import uuid
 
+# Must precede any app import: Settings requires JWT_SECRET and there may be no .env.
+os.environ.setdefault("JWT_SECRET", "test-secret")
+
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text

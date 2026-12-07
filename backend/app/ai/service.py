@@ -1,0 +1,340 @@
+"""AI task service: enqueue (backend side) and process_task (worker side).
+
+Attachment metadata (R9) is stored inside ``raw_input`` JSON under
+``attachments`` ([{filename, path, size, content_type}]) at enqueue time, so
+the worker can find the files; the worker echoes it into ``parsed_result``.
+"""
+
+import asyncio
+import base64
+import binascii
+import errno
+import json
+import re
+import shutil
+import uuid
+from datetime import datetime, timezone
+from decimal import ROUND_HALF_UP, Decimal
+from pathlib import Path
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.ai.email_parser import parse_email
+from app.ai.llm.base import LLMProvider
+from app.ai.parsing import ParsedTxn
+from app.ai.schemas import EmailIn, SmsIn
+from app.ai.sms_parser import parse_sms
+from app.config import settings
+from app.models import Account, AITask, Category, User
+from app.transactions import service as tx_service
+from app.transactions.schemas import ComponentCreate, TransactionCreate
+
+CONFIRM_THRESHOLD = Decimal("0.97")
+DEFAULT_CATEGORY_PATH = "expenses/miscellaneous/other"  # Miscellaneous > Other
+TWO_DP = Decimal("0.01")
+
+
+class AIError(Exception):
+    """Base for ai module failures; router maps subclasses to HTTP codes."""
+
+
+class AITaskNotFound(AIError):
+    """Task missing or owned by another user (404)."""
+
+
+class AttachmentTooLarge(AIError):
+    """Decoded attachments exceed MAX_ATTACHMENT_BYTES (413)."""
+
+
+class InvalidAttachment(AIError):
+    """Attachment is not valid base64, or cannot be stored as given (422)."""
+
+
+class StorageFull(AIError):
+    """The data volume is out of space (507)."""
+
+
+MAX_NAME_LEN = 150
+
+
+# --------------------------------------------------------------------------- enqueue
+
+
+def safe_filename(name: str) -> str:
+    """Basename with anything outside [A-Za-z0-9._-] replaced; never empty/dots-only."""
+    base = re.split(r"[\\/]", name.replace("\x00", ""))[-1]
+    cleaned = re.sub(r"[^A-Za-z0-9._-]", "_", base)
+    if not cleaned.strip("."):
+        return "attachment"
+    if len(cleaned) > MAX_NAME_LEN:  # truncate the stem, keep the extension
+        stem, dot, ext = cleaned.rpartition(".")
+        if dot and 0 < len(ext) <= 20 and stem:
+            cleaned = stem[: MAX_NAME_LEN - len(ext) - 1] + "." + ext
+        else:
+            cleaned = cleaned[:MAX_NAME_LEN]
+        if not cleaned.strip("."):  # truncation can leave only dots
+            return "attachment"
+    return cleaned
+
+
+def _sniff_content_type(filename: str, content: bytes) -> str:
+    if content.startswith(b"%PDF"):
+        return "application/pdf"
+    if content.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if content.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if content[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    if content[:4] == b"RIFF" and content[8:12] == b"WEBP":
+        return "image/webp"
+    import mimetypes
+
+    return mimetypes.guess_type(filename)[0] or "application/octet-stream"
+
+
+def _decode_attachments(items) -> list[tuple[str, bytes]]:
+    limit = settings.max_attachment_bytes
+    # Cheap pre-check on the encoded size before allocating decoded bytes.
+    encoded = sum(len(i.content_base64) - i.content_base64.count("\n") - i.content_base64.count("\r") for i in items)
+    if encoded * 3 // 4 > limit + 3 * len(items):
+        raise AttachmentTooLarge(f"Attachments exceed {limit} bytes")
+    decoded: list[tuple[str, bytes]] = []
+    total = 0
+    for item in items:
+        try:
+            # MIME-wrapped base64 (RFC 2045) has line breaks; strip only CR/LF.
+            content = base64.b64decode(
+                item.content_base64.replace("\r", "").replace("\n", ""), validate=True
+            )
+        except (binascii.Error, ValueError) as exc:
+            raise InvalidAttachment(f"Attachment '{safe_filename(item.filename)}' is not valid base64") from exc
+        total += len(content)
+        if total > limit:
+            raise AttachmentTooLarge(f"Attachments exceed {limit} bytes")
+        decoded.append((item.filename, content))
+    return decoded
+
+
+def _write_files(directory: Path, files: list[tuple[str, bytes]]) -> list[dict]:
+    """Blocking. Run via asyncio.to_thread. Returns attachment metadata."""
+    directory.mkdir(parents=True, exist_ok=True)
+    root = directory.resolve()
+    saved: list[dict] = []
+    used: set[str] = set()
+    for original, content in files:
+        name = safe_filename(original)
+        stem, dot, ext = name.partition(".")
+        candidate, n = name, 1
+        while candidate in used:  # same name twice in one email
+            n += 1
+            candidate = f"{stem}_{n}{dot}{ext}"
+        used.add(candidate)
+        target = (root / candidate).resolve()
+        if target.parent != root:  # defence in depth; safe_filename already prevents this
+            raise InvalidAttachment("Invalid attachment filename")
+        target.write_bytes(content)
+        saved.append(
+            {
+                "filename": candidate,
+                "path": str(target),
+                "size": len(content),
+                "content_type": _sniff_content_type(candidate, content),
+            }
+        )
+    return saved
+
+
+async def _insert_task(session: AsyncSession, task: AITask) -> AITask:
+    session.add(task)
+    await session.commit()
+    await session.refresh(task)
+    return task
+
+
+async def enqueue_sms(session: AsyncSession, user_id: uuid.UUID, data: SmsIn) -> AITask:
+    raw = {"sender": data.sender, "body": data.body, "received_at": data.received_at.isoformat()}
+    return await _insert_task(
+        session, AITask(user_id=user_id, type="sms", status="queued", raw_input=json.dumps(raw))
+    )
+
+
+async def enqueue_email(session: AsyncSession, user_id: uuid.UUID, data: EmailIn) -> AITask:
+    decoded = _decode_attachments(data.attachments)
+    task_id = uuid.uuid4()
+    attachments: list[dict] = []
+    directory = Path(settings.data_dir) / "receipts" / str(task_id)
+    try:
+        if decoded:
+            attachments = await asyncio.to_thread(_write_files, directory, decoded)
+        raw = {
+            "from": data.from_,
+            "subject": data.subject,
+            "body": data.body,
+            "attachments": attachments,
+        }
+        return await _insert_task(
+            session,
+            AITask(id=task_id, user_id=user_id, type="email", status="queued", raw_input=json.dumps(raw)),
+        )
+    except Exception as exc:
+        await session.rollback()
+        if decoded:  # never leave an orphan directory behind
+            await asyncio.to_thread(shutil.rmtree, directory, True)
+        if isinstance(exc, OSError):
+            if exc.errno == errno.ENOSPC:
+                raise StorageFull("Out of storage space") from exc
+            raise InvalidAttachment(f"Attachment could not be stored: {exc.strerror or exc}") from exc
+        raise
+
+
+async def list_tasks(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    status: str | None,
+    task_type: str | None,
+    limit: int,
+    offset: int,
+) -> list[AITask]:
+    stmt = select(AITask).where(AITask.user_id == user_id)
+    if status:
+        stmt = stmt.where(AITask.status == status)
+    if task_type:
+        stmt = stmt.where(AITask.type == task_type)
+    stmt = stmt.order_by(AITask.created_at.desc(), AITask.id.desc()).limit(limit).offset(offset)
+    return list((await session.execute(stmt)).scalars().all())
+
+
+async def get_task(session: AsyncSession, user_id: uuid.UUID, task_id: uuid.UUID) -> AITask:
+    task = (
+        await session.execute(select(AITask).where(AITask.id == task_id, AITask.user_id == user_id))
+    ).scalar_one_or_none()
+    if task is None:
+        raise AITaskNotFound("Task not found")
+    return task
+
+
+# --------------------------------------------------------------------------- process
+
+
+def _aware(value: datetime) -> datetime:
+    return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+
+
+def _status_for(confidence: float) -> str:
+    return "confirmed" if Decimal(str(confidence)) >= CONFIRM_THRESHOLD else "pending_review"
+
+
+async def _match_account(session: AsyncSession, user_id: uuid.UUID, last_four: str | None):
+    """Returns (account | None, unlinked_reason | None)."""
+    if not last_four:
+        return None, "no_account_match"
+    accounts = (
+        await session.execute(
+            select(Account).where(
+                Account.user_id == user_id,
+                Account.type != "splits",
+                Account.is_active.is_(True),
+                Account.last_four_digits == last_four,
+            )
+        )
+    ).scalars().all()
+    if not accounts:
+        return None, "no_account_match"
+    if len(accounts) > 1:
+        return None, "ambiguous_account_match"
+    return accounts[0], None
+
+
+async def _default_category_id(session: AsyncSession, user_id: uuid.UUID) -> uuid.UUID:
+    category_id = (
+        await session.execute(
+            select(Category.id).where(
+                Category.user_id == user_id,
+                Category.path == DEFAULT_CATEGORY_PATH,
+                Category.is_leaf.is_(True),
+            )
+        )
+    ).scalar_one_or_none()
+    if category_id is None:
+        raise RuntimeError(f"Default category '{DEFAULT_CATEGORY_PATH}' not found for user")
+    return category_id
+
+
+async def process_task(
+    session: AsyncSession, task: AITask, llm: LLMProvider
+) -> tuple[dict, float, uuid.UUID | None]:
+    """Parse the task input and, when unambiguous, create the transaction.
+
+    Does NOT commit: a created transaction is only flushed, so the caller's
+    ``complete()`` commits it atomically with the task row (and a failure
+    anywhere rolls the whole thing back). Returns (parsed_result, confidence,
+    linked_transaction_id).
+    """
+    if task.type == "receipt":
+        raise NotImplementedError("Phase 6: receipt processing is not implemented")
+    payload = json.loads(task.raw_input or "{}")
+
+    if task.type == "sms":
+        received_at = _aware(datetime.fromisoformat(payload["received_at"]))
+        parsed: ParsedTxn = await parse_sms(payload["sender"], payload["body"], received_at, llm)
+        fallback_description = f"SMS: {payload['sender']}"[:500]
+    elif task.type == "email":
+        received_at = _aware(task.created_at)
+        parsed = await parse_email(
+            payload.get("subject", ""), payload.get("body", ""), payload.get("attachments", []), llm
+        )
+        fallback_description = (payload.get("subject") or f"Email: {payload.get('from', '')}")[:500]
+    else:  # pragma: no cover — enum prevents this
+        raise ValueError(f"Unknown task type {task.type!r}")
+
+    result = parsed.to_dict()
+    confidence = parsed.confidence
+
+    def unlinked(reason: str) -> tuple[dict, float, None]:
+        result["unlinked_reason"] = reason
+        return result, confidence, None
+
+    amount = parsed.amount.quantize(TWO_DP, ROUND_HALF_UP) if parsed.amount is not None else None
+    if amount is None or amount <= 0:
+        return unlinked("missing_amount")
+    if parsed.type is None:
+        return unlinked("missing_type")
+    account, reason = await _match_account(session, task.user_id, parsed.last_four)
+    if account is None:
+        return unlinked(reason)
+    currency = parsed.currency or account.currency
+    if currency != account.currency:
+        return unlinked("currency_mismatch")
+
+    user = (await session.execute(select(User).where(User.id == task.user_id))).scalar_one()
+    category_id = await _default_category_id(session, task.user_id)
+    if parsed.date is not None:
+        when = datetime(parsed.date.year, parsed.date.month, parsed.date.day, tzinfo=timezone.utc)
+    else:
+        when = received_at
+    is_debit = parsed.type == "debit"
+    data = TransactionCreate(
+        date=when,
+        description=(parsed.merchant or fallback_description)[:500],
+        total_amount=amount,
+        currency=currency,
+        type="expense" if is_debit else "income",
+        source_account_id=account.id if is_debit else None,
+        destination_account_id=None if is_debit else account.id,
+        components=[ComponentCreate(category_id=category_id, amount=amount)],
+    )
+    tx = await tx_service.create_transaction(
+        session,
+        task.user_id,
+        data,
+        user.default_currency,
+        status=_status_for(confidence),
+        ai_source=task.type,
+        ai_confidence=Decimal(str(confidence)),
+        ai_task_id=task.id,
+        commit=False,
+    )
+    result["account_id"] = str(account.id)
+    return result, confidence, tx.id

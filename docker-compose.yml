@@ -38,6 +38,12 @@ services:
       LLM_BACKEND: ${LLM_BACKEND:-llamacpp}
       MODEL_PATH: ${MODEL_PATH:-/data/models/qwen2.5-3b-instruct-q4_k_m.gguf}
       N_GPU_LAYERS: ${N_GPU_LAYERS:-0}
+      AI_WORKER_POLL_INTERVAL: ${AI_WORKER_POLL_INTERVAL:-15}
+      AI_WORKER_SINGLE_INSTANCE: ${AI_WORKER_SINGLE_INSTANCE:-true}
+      OPENAI_COMPAT_BASE_URL: ${OPENAI_COMPAT_BASE_URL:-https://openrouter.ai/api/v1}
+      OPENAI_COMPAT_API_KEY: ${OPENAI_COMPAT_API_KEY:-}
+      OPENAI_COMPAT_MODEL: ${OPENAI_COMPAT_MODEL:-}
+      MAX_ATTACHMENT_BYTES: ${MAX_ATTACHMENT_BYTES:-10485760}
       DATA_DIR: ${DATA_DIR:-/data}
     volumes:
       - ./backend:/app
@@ -68,6 +74,11 @@ services:
       LLM_BACKEND: ${LLM_BACKEND:-llamacpp}
       MODEL_PATH: ${MODEL_PATH:-/data/models/qwen2.5-3b-instruct-q4_k_m.gguf}
       N_GPU_LAYERS: ${N_GPU_LAYERS:-0}
+      AI_WORKER_POLL_INTERVAL: ${AI_WORKER_POLL_INTERVAL:-15}
+      OPENAI_COMPAT_BASE_URL: ${OPENAI_COMPAT_BASE_URL:-https://openrouter.ai/api/v1}
+      OPENAI_COMPAT_API_KEY: ${OPENAI_COMPAT_API_KEY:-}
+      OPENAI_COMPAT_MODEL: ${OPENAI_COMPAT_MODEL:-}
+      MAX_ATTACHMENT_BYTES: ${MAX_ATTACHMENT_BYTES:-10485760}
       DATA_DIR: ${DATA_DIR:-/data}
     volumes:
       - ./backend:/app

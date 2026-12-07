@@ -10,6 +10,8 @@ from sqlalchemy import text
 from app.config import settings
 from app.database import engine, async_session_maker
 from app.accounts.router import router as accounts_router
+from app.ai.limits import EmailBodyLimitMiddleware
+from app.ai.router import router as ai_router
 from app.auth.router import router as auth_router
 from app.budgets.router import router as budgets_router
 from app.categories.router import router as categories_router
@@ -33,6 +35,8 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Paisa API", version="0.1.0", lifespan=lifespan)
 
+app.add_middleware(EmailBodyLimitMiddleware)
+
 # CORS — allow the frontend origin(s) from settings
 app.add_middleware(
     CORSMiddleware,
@@ -50,6 +54,7 @@ app.include_router(tags_router, prefix="/tags", tags=["tags"])
 app.include_router(budgets_router, prefix="/budgets", tags=["budgets"])
 app.include_router(currency_router, prefix="/currency", tags=["currency"])
 app.include_router(splits_router, tags=["splits"])
+app.include_router(ai_router, prefix="/ai", tags=["ai"])
 
 
 @app.get("/health")

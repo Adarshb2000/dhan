@@ -1,0 +1,4 @@
+# Heavy AI libraries. Installed ONLY in the Docker image (after requirements.txt);
+# imported lazily inside provider classes so the dev venv and tests never need them.
+llama-cpp-python==0.3.2
+huggingface_hub==0.26.2

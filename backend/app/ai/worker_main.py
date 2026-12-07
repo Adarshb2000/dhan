@@ -1,64 +1,100 @@
-"""ai-worker entry point — idle polling loop.
-
-Phase 1 skeleton: polls ai_tasks for status='queued', logs "no tasks" when empty,
-sleeps, repeats. No processing logic until Phase 5.
+"""ai-worker entry point: claim -> process -> complete/fail loop.
 
 Run as: python -m app.ai.worker_main
+
+Importing this module has no side effects (logging, signal handlers, provider
+construction and DB access all happen inside main()).
 """
 
 import asyncio
 import logging
 import signal
 
-from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.ai import queue
+from app.ai.llm import get_llm_provider
+from app.ai.llm.base import LLMProvider, SerializedLLM
+from app.ai.service import process_task
 from app.config import settings
-from app.database import async_session_maker
-from app.models import AITask
 
 logger = logging.getLogger("ai-worker")
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 
-# Default poll interval in seconds; overridable via AI_WORKER_POLL_INTERVAL env.
-POLL_INTERVAL = float(getattr(settings, "ai_worker_poll_interval", 15) or 15)
-_shutdown = asyncio.Event()
+POLL_INTERVAL = float(settings.ai_worker_poll_interval or 15)
 
 
-async def poll_once() -> None:
-    """Query queued ai_tasks; log count. No processing in Phase 1."""
-    try:
-        async with async_session_maker() as session:
-            count = (
-                await session.execute(
-                    select(func.count()).select_from(AITask).where(AITask.status == "queued")
-                )
-            ).scalar_one()
-        if count == 0:
-            logger.info("no tasks")
-        else:
-            logger.info("%d queued task(s) found (processing arrives in Phase 5)", count)
-    except Exception:  # noqa: BLE001 — worker must keep looping through transient DB errors
-        logger.exception("poll iteration failed")
+async def run_once(
+    session_maker: async_sessionmaker[AsyncSession], worker_id: str, llm: LLMProvider
+) -> bool:
+    """Claim and process at most one task. Returns False if the queue was empty."""
+    async with session_maker() as session:
+        task = await queue.claim_next(session, worker_id)
+        if task is None:
+            return False
+        task_id, task_type = task.id, task.type
+        try:
+            parsed_result, confidence, linked_id = await process_task(session, task, llm)
+            await queue.complete(session, task_id, worker_id, parsed_result, confidence, linked_id)
+            logger.info("task %s (%s) completed, linked transaction %s", task_id, task_type, linked_id)
+        except Exception as exc:  # noqa: BLE001 — any processing error fails the task, not the worker
+            # Discard everything the processing session wrote (no half-written
+            # transaction can commit), then record the failure in a fresh one.
+            logger.exception("task %s (%s) failed", task_id, task_type)
+            try:
+                await session.rollback()
+            except Exception:  # noqa: BLE001 — a dead connection must not block recording the failure
+                logger.exception("rollback failed for task %s; recording failure in a fresh session", task_id)
+            try:
+                async with session_maker() as fresh:
+                    await queue.fail(fresh, task_id, worker_id, f"{exc.__class__.__name__}: {exc}")
+            except queue.TaskLost:
+                logger.warning("task %s was taken over by another worker; not marking it failed", task_id)
+    return True
 
 
 async def main() -> None:
-    logger.info("ai-worker started (poll interval %.0fs)", POLL_INTERVAL)
-    # Wire SIGTERM/SIGINT to a graceful shutdown event.
+    from app.database import async_session_maker
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    shutdown = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         try:
-            loop.add_signal_handler(sig, _shutdown.set)
+            loop.add_signal_handler(sig, shutdown.set)
         except NotImplementedError:
-            signal.signal(sig, lambda *_: _shutdown.set())
+            signal.signal(sig, lambda *_: shutdown.set())
 
-    while not _shutdown.is_set():
-        await poll_once()
+    worker_id = queue.make_worker_id()
+    llm = SerializedLLM(get_llm_provider(settings))  # built once; max 1 LLM call in flight
+    logger.info("ai-worker %s started (poll interval %.0fs, model %s)", worker_id, POLL_INTERVAL, llm.get_model_info())
+    if not await llm.is_healthy():
+        logger.warning("LLM provider reported unhealthy at startup; regex-parsed SMS still work")
+
+    async with async_session_maker() as session:
+        recovered = await queue.recover_stale_tasks(session, worker_id, settings.ai_worker_single_instance)
+    if recovered:
+        logger.info("requeued %d task(s) left processing by a previous run of %s", recovered, worker_id)
+
+    while not shutdown.is_set():
         try:
-            await asyncio.wait_for(_shutdown.wait(), timeout=POLL_INTERVAL)
+            worked = await run_once(async_session_maker, worker_id, llm)
+        except Exception:  # noqa: BLE001 — keep looping through transient DB errors
+            logger.exception("worker iteration failed")
+            worked = False
+        if worked:
+            continue  # drain the queue without sleeping
+        try:  # idle: only OUR OWN stuck claims (never another worker's in-flight task)
+            async with async_session_maker() as session:
+                recovered = await queue.recover_own_tasks(session, worker_id)
+            if recovered:
+                logger.warning("requeued %d stuck processing task(s)", recovered)
+        except Exception:  # noqa: BLE001
+            logger.exception("idle recovery failed")
+        try:
+            await asyncio.wait_for(shutdown.wait(), timeout=POLL_INTERVAL)
         except asyncio.TimeoutError:
-            continue
-
-    logger.info("ai-worker shutting down gracefully")
+            pass
+    logger.info("ai-worker shutting down")
 
 
 if __name__ == "__main__":
