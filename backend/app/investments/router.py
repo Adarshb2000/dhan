@@ -5,14 +5,14 @@ import logging
 import uuid
 from datetime import date
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.database import get_db
 from app.dependencies import get_current_user
 from app.investments import parsing, prices, service
-from app.investments.schemas import ImportOut, PortfolioOut, PriceRefreshOut
+from app.investments.schemas import ApplyIn, ImportOut, ImportSummary, PortfolioOut, PriceRefreshOut, UnlockIn
 from app.models import User
 
 router = APIRouter()
@@ -57,6 +57,33 @@ async def create_import(
         raise _http(exc) from exc
 
 
+@router.get("/imports", response_model=list[ImportSummary])
+async def list_imports(
+    status_filter: str | None = Query(default=None, alias="status"),
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> list[dict]:
+    try:
+        return await service.list_imports(session, current_user.id, status_filter)
+    except service.InvestmentError as exc:
+        raise _http(exc) from exc
+
+
+@router.post("/imports/{import_id}/unlock", response_model=ImportOut)
+async def unlock_import(
+    import_id: uuid.UUID,
+    data: UnlockIn,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> dict:
+    try:
+        imp, remembered = await service.unlock_import(session, current_user.id, import_id, data.password, data.remember)
+        return await service.import_view(session, imp, remembered)
+    except service.InvestmentError as exc:
+        await session.rollback()
+        raise _http(exc) from exc
+
+
 @router.get("/imports/{import_id}", response_model=ImportOut)
 async def get_import(
     import_id: uuid.UUID,
@@ -73,12 +100,15 @@ async def get_import(
 @router.post("/imports/{import_id}/apply", response_model=ImportOut)
 async def apply_import(
     import_id: uuid.UUID,
+    data: ApplyIn | None = None,
     force: bool = False,
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_db),
 ) -> dict:
     try:
-        imp = await service.apply_import(session, current_user.id, import_id, force)
+        imp = await service.apply_import(
+            session, current_user.id, import_id, force, data.account_id if data else None
+        )
         return await service.import_view(session, imp)
     except service.InvestmentError as exc:
         await session.rollback()

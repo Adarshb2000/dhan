@@ -17,10 +17,12 @@ export async function uploadHoldings({ accountId, file, asOf }) {
   return data
 }
 
-export async function applyImport(importId, { force = false } = {}) {
-  const { data } = await api.post(`/investments/imports/${importId}/apply`, null, {
-    params: force ? { force: true } : {},
-  })
+export async function applyImport(importId, { force = false, accountId } = {}) {
+  const { data } = await api.post(
+    `/investments/imports/${importId}/apply`,
+    accountId ? { account_id: accountId } : null,
+    { params: force ? { force: true } : {} },
+  )
   return data
 }
 
@@ -33,4 +35,19 @@ export async function refreshPrices() {
   const res = await api.post('/investments/prices/refresh', null, { timeout: 120000 })
   // 202: the server is still fetching; it finishes in the background.
   return { ...res.data, running: res.status === 202 }
+}
+
+export async function listImports(status) {
+  const { data } = await api.get('/investments/imports', { params: status ? { status } : {} })
+  return data
+}
+
+export async function unlockImport(importId, { password, remember }) {
+  const { data } = await api.post(`/investments/imports/${importId}/unlock`, { password, remember })
+  return data
+}
+
+export async function getImport(importId) {
+  const { data } = await api.get(`/investments/imports/${importId}`)
+  return data
 }

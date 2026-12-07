@@ -4,7 +4,7 @@ import uuid
 from datetime import date, datetime
 from decimal import Decimal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class ImportRow(BaseModel):
@@ -23,6 +23,7 @@ class DiffChange(BaseModel):
     new_quantity: Decimal
     old_avg_cost: Decimal | None
     new_avg_cost: Decimal | None
+    avg_cost_kept: bool = False  # the import had no cost; the stored one stays
 
 
 class DiffRemoved(BaseModel):
@@ -38,9 +39,9 @@ class ImportDiff(BaseModel):
     removed: list[DiffRemoved]
 
 
-class ImportOut(BaseModel):
+class ImportSummary(BaseModel):
     id: uuid.UUID
-    account_id: uuid.UUID
+    account_id: uuid.UUID | None  # null: a statement section that matched no account
     source: str
     filename: str
     as_of: date
@@ -49,7 +50,22 @@ class ImportOut(BaseModel):
     applied_at: datetime | None
     row_count: int
     warnings: list[str]
+    email_subject: str | None = None
+    section_label: str | None = None
+
+
+class ImportOut(ImportSummary):
     diff: ImportDiff
+    remembered: bool | None = None  # unlock only: whether the password was stored
+
+
+class ApplyIn(BaseModel):
+    account_id: uuid.UUID | None = None
+
+
+class UnlockIn(BaseModel):
+    password: str = Field(repr=False)  # no length constraint: a validation error would echo the input
+    remember: bool = False
 
 
 class HoldingOut(BaseModel):

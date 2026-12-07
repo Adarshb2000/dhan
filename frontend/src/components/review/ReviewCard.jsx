@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { useAuth } from '../../context/AuthContext.jsx'
 import { formatDate } from '../../utils/format.js'
 import { formatMoney } from '../../utils/money.js'
@@ -136,6 +137,11 @@ export default function ReviewCard({ item, accounts, categories, tags, error: se
   }
 
   const receiptTaskId = item.receipt_task_id
+  // A locked investment PDF links to Portfolio; a locked receipt stays an ordinary unlinked item.
+  const linksToPortfolio =
+    item.reason === 'holdings_statement' ||
+    item.reason === 'investment_document' ||
+    (item.reason === 'pdf_locked' && Boolean(item.parsed?.investment_document))
 
   return (
     <article className="review-card glass animate-fade-in">
@@ -144,7 +150,11 @@ export default function ReviewCard({ item, accounts, categories, tags, error: se
         <Confidence confidence={item.confidence} />
         {item.kind === 'unlinked' && item.reason && (
           <span className="review-card__notice">
-            {item.reason === 'no_income_category' ? 'Needs an income category' : 'Needs an account'}
+            {item.reason === 'no_income_category'
+              ? 'Needs an income category'
+              : linksToPortfolio
+                ? 'Investment document'
+                : 'Needs an account'}
           </span>
         )}
       </div>
@@ -204,9 +214,11 @@ export default function ReviewCard({ item, accounts, categories, tags, error: se
               >
                 Approve
               </button>
-              <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => setMode('edit')}>
-                Edit
-              </button>
+              {item.transaction?.type !== 'transfer' && (
+                <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => setMode('edit')}>
+                  Edit
+                </button>
+              )}
               <button
                 type="button"
                 className="btn btn-ghost"
@@ -232,7 +244,12 @@ export default function ReviewCard({ item, accounts, categories, tags, error: se
               </button>
             </>
           )}
-          {item.kind === 'unlinked' && (
+          {item.kind === 'unlinked' && linksToPortfolio && (
+            <Link to="/portfolio" className="btn btn-primary">
+              Open Portfolio
+            </Link>
+          )}
+          {item.kind === 'unlinked' && !linksToPortfolio && (
             <button type="button" className="btn btn-primary" disabled={busy} onClick={() => setMode('create')}>
               Create
             </button>

@@ -5,19 +5,26 @@ Every query on user data is scoped by user_id. Money is Decimal throughout and
 is quantised only at the output.
 """
 
+import asyncio
+import logging
 import uuid
 from datetime import date, datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.currency.service import RateUnavailable, get_rate
-from app.investments import parsing
+from app.config import settings
+from app.investments import parsing, statement_parser
 from app.models import Account, Holding, HoldingImport, JobRun, SecurityPrice
+from app.secrets import crypto as secrets_crypto
+from app.secrets import service as secrets_service
 
+logger = logging.getLogger(__name__)
 IST = ZoneInfo("Asia/Kolkata")
 HOLDINGS_CURRENCY = "INR"
 STALE_AFTER_DAYS = 5
@@ -94,6 +101,9 @@ def compute_diff(current: list[Holding], rows: list[dict]) -> dict:
             added.append(row)
             continue
         new_qty, new_cost = Decimal(row["quantity"]), _dec(row["avg_cost"])
+        kept = new_cost is None and held.avg_cost is not None  # a row without a cost keeps the stored one
+        if kept:
+            new_cost = held.avg_cost
         if held.quantity != new_qty or held.avg_cost != new_cost:
             changed.append(
                 {
@@ -103,6 +113,7 @@ def compute_diff(current: list[Holding], rows: list[dict]) -> dict:
                     "new_quantity": new_qty,
                     "old_avg_cost": held.avg_cost,
                     "new_avg_cost": new_cost,
+                    "avg_cost_kept": kept,
                 }
             )
     removed = [
@@ -113,8 +124,16 @@ def compute_diff(current: list[Holding], rows: list[dict]) -> dict:
     return {"added": added, "changed": changed, "removed": removed}
 
 
-async def import_view(session: AsyncSession, imp: HoldingImport) -> dict:
-    current = await _current_holdings(session, imp.user_id, imp.account_id)
+async def import_view(session: AsyncSession, imp: HoldingImport, remembered: bool | None = None) -> dict:
+    current = await _current_holdings(session, imp.user_id, imp.account_id) if imp.account_id else []
+    return {
+        **_summary(imp),
+        "remembered": remembered,
+        "diff": compute_diff(current, imp.rows),
+    }
+
+
+def _summary(imp: HoldingImport) -> dict:
     return {
         "id": imp.id,
         "account_id": imp.account_id,
@@ -126,8 +145,21 @@ async def import_view(session: AsyncSession, imp: HoldingImport) -> dict:
         "applied_at": imp.applied_at,
         "row_count": len(imp.rows),
         "warnings": imp.warnings,
-        "diff": compute_diff(current, imp.rows),
+        "email_subject": imp.email_subject,
+        "section_label": imp.section_label,
     }
+
+
+async def list_imports(
+    session: AsyncSession, user_id: uuid.UUID, status: str | None = None, limit: int = 50
+) -> list[dict]:
+    stmt = select(HoldingImport).where(HoldingImport.user_id == user_id)
+    if status:
+        if status not in ("pending_review", "applied", "discarded", "needs_password"):
+            raise ValidationError("Unknown status")
+        stmt = stmt.where(HoldingImport.status == status)
+    stmt = stmt.order_by(HoldingImport.created_at.desc(), HoldingImport.id.desc()).limit(min(limit, 50))
+    return [_summary(i) for i in (await session.execute(stmt)).scalars().all()]
 
 
 async def create_import(
@@ -176,13 +208,24 @@ async def get_import(session: AsyncSession, user_id: uuid.UUID, import_id: uuid.
 
 
 async def apply_import(
-    session: AsyncSession, user_id: uuid.UUID, import_id: uuid.UUID, force: bool = False
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    import_id: uuid.UUID,
+    force: bool = False,
+    account_id: uuid.UUID | None = None,
 ) -> HoldingImport:
-    """Replace the account's holdings with the snapshot, in one transaction."""
+    """Replace the account's holdings with the snapshot, in one transaction. A statement section
+    that matched no account needs ``account_id`` (an active brokerage account of the user)."""
     imp = await get_import(session, user_id, import_id, lock=True)
     if imp.status != "pending_review":
         raise Conflict(f"Import is already {imp.status}")
-    await get_brokerage_account(session, user_id, imp.account_id)
+    target = account_id or imp.account_id
+    if target is None:
+        raise ValidationError("Choose the brokerage account to apply this statement to")
+    await get_brokerage_account(session, user_id, target)
+    imp.account_id = target
+    if not imp.rows and not force:
+        raise Conflict("This import has no holdings; applying it would remove every holding in the account. Use force to apply anyway")
     newest = (
         await session.execute(
             select(func.max(Holding.as_of)).where(Holding.user_id == user_id, Holding.account_id == imp.account_id)
@@ -218,11 +261,13 @@ async def apply_import(
         stmt = stmt.on_conflict_do_update(
             index_elements=["account_id", "isin"],
             set_={
-                "symbol": stmt.excluded.symbol,
-                "name": stmt.excluded.name,
+                # A statement row without a name carries the bare ISIN: keep the stored name/symbol.
+                "symbol": func.coalesce(func.nullif(stmt.excluded.symbol, stmt.excluded.isin), Holding.symbol),
+                "name": func.coalesce(func.nullif(stmt.excluded.name, stmt.excluded.isin), Holding.name),
                 "asset_class": stmt.excluded.asset_class,
                 "quantity": stmt.excluded.quantity,
-                "avg_cost": stmt.excluded.avg_cost,
+                # A row without a cost (a statement) must not erase the cost already held.
+                "avg_cost": func.coalesce(stmt.excluded.avg_cost, Holding.avg_cost),
                 "as_of": stmt.excluded.as_of,
                 "import_id": stmt.excluded.import_id,
                 "updated_at": func.now(),
@@ -238,12 +283,225 @@ async def apply_import(
 
 async def discard_import(session: AsyncSession, user_id: uuid.UUID, import_id: uuid.UUID) -> HoldingImport:
     imp = await get_import(session, user_id, import_id, lock=True)
-    if imp.status != "pending_review":
+    if imp.status not in ("pending_review", "needs_password"):
         raise Conflict(f"Import is already {imp.status}")
     imp.status = "discarded"
+    stored, imp.file_path = imp.file_path, None  # a locked statement's file is not kept after discard
     await session.commit()
+    if stored:
+        await remove_file(stored)
     await session.refresh(imp)
     return imp
+
+
+# --- statements from email (S4) -------------------------------------------------------
+
+
+def _receipts_root() -> Path:
+    return Path(settings.data_dir) / "receipts"
+
+
+async def match_section_account(
+    session: AsyncSession, user_id: uuid.UUID, last4: str | None, broker: str | None
+) -> uuid.UUID | None:
+    """Active brokerage account whose last_four_digits equals the section's; else the single active
+    brokerage account whose name contains the section's broker name; else None."""
+    accounts = list(
+        (
+            await session.execute(
+                select(Account).where(Account.user_id == user_id, Account.type == "brokerage", Account.is_active.is_(True))
+            )
+        ).scalars().all()
+    )
+    if last4:
+        hits = [a for a in accounts if a.last_four_digits == last4]
+        if len(hits) == 1:
+            return hits[0].id
+    if broker:
+        names = BROKER_ALIASES.get(broker, (broker,))
+        hits = [a for a in accounts if any(n in a.name.lower() for n in names)]
+        if len(hits) == 1:
+            return hits[0].id
+    return None
+
+
+def _apply_section(imp: HoldingImport, section, account_id, as_of: date) -> None:
+    imp.account_id = account_id
+    imp.rows = [r.as_json() for r in section.rows]
+    imp.warnings = section.warnings[:200]
+    imp.as_of = as_of
+    imp.section_label = section.label
+    imp.status = "pending_review"
+
+
+async def create_statement_imports(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    parsed: "statement_parser.StatementResult",
+    *,
+    source: str,
+    filename: str,
+    subject: str,
+    file_path: str | None,
+    fallback_as_of: date,
+    sender_domain: str | None = None,
+    existing: HoldingImport | None = None,
+) -> list[HoldingImport]:
+    """One pending_review import per parsed section. ``existing`` (an unlocked needs_password
+    import) is reused for the first section; the rest become siblings. Flushes, never commits."""
+    as_of = min(parsed.as_of or fallback_as_of, today_ist())
+    out: list[HoldingImport] = []
+    for i, section in enumerate(parsed.sections):
+        account_id = await match_section_account(session, user_id, section.last4, section.broker)
+        if i == 0 and existing is not None:
+            imp = existing
+        else:
+            imp = HoldingImport(
+                user_id=user_id,
+                source=source,
+                filename=(filename or "statement.pdf")[:255],
+                email_subject=(subject or None) and subject[:255],
+                file_path=file_path,
+                sender_domain=sender_domain,
+                rows=[],
+                warnings=[],
+                as_of=as_of,
+            )
+            session.add(imp)
+        _apply_section(imp, section, account_id, as_of)
+        out.append(imp)
+    await session.flush()
+    return out
+
+
+async def create_locked_import(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    *,
+    source: str,
+    filename: str,
+    subject: str,
+    file_path: str,
+    as_of: date,
+    sender_domain: str | None = None,
+) -> HoldingImport:
+    imp = HoldingImport(
+        user_id=user_id,
+        account_id=None,
+        source=source,
+        filename=(filename or "statement.pdf")[:255],
+        email_subject=(subject or None) and subject[:255],
+        file_path=file_path,
+        sender_domain=sender_domain,
+        as_of=as_of,
+        status="needs_password",
+        rows=[],
+        warnings=[],
+    )
+    session.add(imp)
+    await session.flush()
+    return imp
+
+
+BROKER_ALIASES = {"nextbillion": ("groww", "nextbillion"), "groww": ("groww", "nextbillion")}
+async def remove_file(path: Path | str) -> None:
+    """Best effort: delete a stored statement, only a regular file inside the receipts directory.
+    Logs the error class only."""
+    try:
+        target = Path(path).resolve()
+        if not target.is_relative_to(_receipts_root().resolve()) or not await asyncio.to_thread(target.is_file):
+            return
+        await asyncio.to_thread(target.unlink, True)
+    except OSError as exc:
+        logger.warning("could not delete stored statement (%s)", exc.__class__.__name__)
+
+
+UNLOCK_LIMIT = 10
+UNLOCK_WINDOW = timedelta(hours=1)
+
+
+async def _unlock_gate(session: AsyncSession, user_id: uuid.UUID, now: datetime) -> None:
+    used = (
+        await session.execute(
+            select(func.count())
+            .select_from(JobRun)
+            .where(JobRun.name.like(f"unlock:{user_id}:%"), JobRun.last_run_at > now - UNLOCK_WINDOW)
+        )
+    ).scalar_one()
+    if used >= UNLOCK_LIMIT:
+        raise RateLimited("Too many wrong passwords. Try again later.")
+
+
+async def _record_unlock_failure(session: AsyncSession, user_id: uuid.UUID, now: datetime) -> None:
+    """Sliding window of UNLOCK_LIMIT failures per hour: each failure takes one expired slot. One
+    commit at the end, so the caller's advisory lock is held until the failure is visible."""
+    not_after = now - UNLOCK_WINDOW
+    for slot in range(UNLOCK_LIMIT):
+        stmt = pg_insert(JobRun).values(name=f"unlock:{user_id}:{slot}", last_run_at=now)
+        stmt = stmt.on_conflict_do_update(
+            index_elements=["name"], set_={"last_run_at": stmt.excluded.last_run_at}, where=JobRun.last_run_at < not_after
+        ).returning(JobRun.name)
+        if (await session.execute(stmt)).first() is not None:
+            break
+    await session.commit()
+
+
+async def unlock_import(
+    session: AsyncSession, user_id: uuid.UUID, import_id: uuid.UUID, password: str, remember: bool
+) -> tuple[HoldingImport, bool]:
+    """Open a needs_password import with the given password. The password is only ever used in
+    memory here; it is persisted (encrypted) only when ``remember`` is set and storing is enabled."""
+    now = datetime.now(timezone.utc)
+    # Serialise this user's attempts so concurrent wrong guesses cannot exceed the limit.
+    await session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtext('unlock:' || :uid))"), {"uid": str(user_id)}
+    )
+    await _unlock_gate(session, user_id, now)
+    imp = await get_import(session, user_id, import_id, lock=True)
+    if imp.status != "needs_password":
+        raise Conflict(f"Import is already {imp.status}")
+    path = Path(imp.file_path).resolve() if imp.file_path else None
+    if path is None or not path.is_relative_to(_receipts_root().resolve()) or not await asyncio.to_thread(path.is_file):
+        raise ValidationError("The statement file is no longer available")
+    # Exactly what was typed. Only a value shaped like a PAN is upper-cased (PANs are upper case).
+    attempt = password or ""
+    if secrets_crypto.PAN_PATTERN.match(attempt.upper()):
+        attempt = attempt.upper()
+    try:
+        parsed = await asyncio.to_thread(statement_parser.parse_statement_pdf, str(path), [("entered", attempt)])
+    except Exception as exc:  # noqa: BLE001 — corrupt or unsupported PDF
+        logger.warning("unlock of import %s: statement unreadable (%s)", import_id, exc.__class__.__name__)
+        raise ValidationError("The statement could not be read") from None
+    if parsed.locked:
+        await _record_unlock_failure(session, user_id, now)  # commits; also releases the locks
+        raise ValidationError("Wrong password")
+    await create_statement_imports(
+        session,
+        user_id,
+        parsed,
+        source=imp.source,
+        filename=imp.filename,
+        subject=imp.email_subject or "",
+        file_path=None,
+        fallback_as_of=imp.as_of,
+        sender_domain=imp.sender_domain,
+        existing=imp,
+    )
+    imp.file_path = None  # the parsed rows live in the DB; the encrypted original is deleted below
+    remembered = False
+    if remember and parsed.protected and parsed.password:
+        value = parsed.password
+        kind = "pan" if secrets_crypto.PAN_PATTERN.match(value) else "pdf_password"
+        try:
+            remembered = await secrets_service.upsert_secret(
+                session, user_id, kind, (imp.sender_domain or "statement")[:60], value
+            )
+        except secrets_service.SecretError:
+            remembered = False
+    await session.commit()
+    await remove_file(path)
+    await session.refresh(imp)
+    return imp, remembered
 
 
 async def account_has_holdings(session: AsyncSession, account_id: uuid.UUID) -> bool:

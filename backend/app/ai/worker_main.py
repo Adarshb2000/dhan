@@ -20,6 +20,7 @@ from app.ai.ocr.base import OCRProvider
 from app.ai.service import process_task
 from app.config import settings
 from app.investments import scheduler as price_scheduler
+from app.investments.service import remove_file
 
 logger = logging.getLogger("ai-worker")
 
@@ -44,6 +45,8 @@ async def run_once(
                 session, task_id, worker_id, parsed_result, confidence, linked_id, task.matched_transaction_id
             )
             logger.info("task %s (%s) completed, linked transaction %s", task_id, task_type, linked_id)
+            for stored in getattr(task, "post_commit_delete", []):  # files whose rows are now committed
+                await remove_file(stored)
         except Exception as exc:  # noqa: BLE001 — any processing error fails the task, not the worker
             # Discard everything the processing session wrote (no half-written
             # transaction can commit), then record the failure in a fresh one.

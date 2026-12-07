@@ -19,6 +19,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     MetaData,
     Numeric,
     String,
@@ -444,12 +445,13 @@ class HoldingImport(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=_uuid)
     user_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
-    account_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("accounts.id", ondelete="CASCADE"), nullable=False)
+    # Null only for a statement section that matched no account; applying needs one.
+    account_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True), ForeignKey("accounts.id", ondelete="CASCADE"), nullable=True)
     source: Mapped[str] = mapped_column(String(30), nullable=False)
     filename: Mapped[str] = mapped_column(String(255), nullable=False)
     as_of: Mapped[date] = mapped_column(Date, nullable=False)
     status: Mapped[str] = mapped_column(
-        Enum("pending_review", "applied", "discarded", name="holding_import_status"),
+        Enum("pending_review", "applied", "discarded", "needs_password", name="holding_import_status"),
         nullable=False,
         default="pending_review",
     )
@@ -457,6 +459,11 @@ class HoldingImport(Base):
     warnings: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Email statements: the stored attachment (needs_password keeps it until unlocked) and context.
+    file_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    email_subject: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    section_label: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    sender_domain: Mapped[str | None] = mapped_column(String(100), nullable=True)
 
 
 class SecurityPrice(Base):
@@ -478,3 +485,19 @@ class JobRun(Base):
 
     name: Mapped[str] = mapped_column(String(100), primary_key=True)
     last_run_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class UserSecret(Base):
+    """A remembered document password (PAN or PDF password), Fernet-encrypted. Plaintext is never stored."""
+
+    __tablename__ = "user_secrets"
+    __table_args__ = (UniqueConstraint("user_id", "kind", "label", name="uq_user_secrets_user_kind_label"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=_uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    kind: Mapped[str] = mapped_column(Enum("pan", "pdf_password", name="user_secret_kind"), nullable=False)
+    label: Mapped[str] = mapped_column(String(60), nullable=False)
+    ciphertext: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    hint: Mapped[str] = mapped_column(String(12), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

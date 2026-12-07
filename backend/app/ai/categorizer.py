@@ -32,10 +32,16 @@ async def load_leaf_paths(
 
 
 def income_fallback_path(leaf_paths: dict[str, uuid.UUID]) -> str | None:
-    """``income/other-income``, else any income leaf (sorted, stable), else None."""
+    """``income/other-income``; else ``income/salary``, else the first income leaf by path that is
+    neither dividends nor interest (a fallback must not mislabel); else any income leaf; else None."""
     if INCOME_FALLBACK_PATH in leaf_paths:
         return INCOME_FALLBACK_PATH
     income = sorted(p for p in leaf_paths if category_kind(p) == "income")
+    if "income/salary" in income:
+        return "income/salary"
+    neutral = [p for p in income if p not in ("income/dividends", "income/interest")]
+    if neutral:
+        return neutral[0]
     return income[0] if income else None
 
 

@@ -36,6 +36,8 @@ REASON_TEXT = {
     "no_income_category": "This is a credit but you have no income category. Add one under Income, then create it from here.",
     "no_account": "No account could be identified for this receipt.",
     "pdf_locked": "The PDF is password protected and could not be opened.",
+    "holdings_statement": "Holdings statement ready to review in Portfolio.",
+    "investment_document": "An investment document; holdings update from statements.",
     "not_transaction": "This message does not report a transaction.",
     "no_text": "No text could be read from the file.",
     "unmerged": "This receipt was unmerged from its transaction.",
@@ -170,6 +172,9 @@ async def _summaries(session: AsyncSession, txs: list[Transaction]) -> dict[uuid
     out = {}
     for t in txs:
         leg = t.source_account_id or t.destination_account_id
+        account_name = names.get(leg)
+        if t.type == "transfer" and t.source_account_id and t.destination_account_id:
+            account_name = f"{names.get(t.source_account_id)} to {names.get(t.destination_account_id)}"
         out[t.id] = schemas.TransactionSummary(
             id=t.id,
             date=t.date,
@@ -180,7 +185,7 @@ async def _summaries(session: AsyncSession, txs: list[Transaction]) -> dict[uuid
             status=t.status,
             source_account_id=t.source_account_id,
             destination_account_id=t.destination_account_id,
-            account_name=names.get(leg),
+            account_name=account_name,
             ai_source=t.ai_source,
             ai_confidence=t.ai_confidence,
             notes=t.notes,

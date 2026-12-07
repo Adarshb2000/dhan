@@ -1,6 +1,6 @@
 """Receipt pipeline (worker side): file -> text -> LLM structure -> categories -> match.
 
-Heavy dependencies (pdf2image, pillow-heif, PaddleOCR) are only reached through
+Heavy dependencies (pillow-heif, PaddleOCR) are only reached through
 lazy imports / the injected OCR provider. ``process_receipt`` never commits: a
 created transaction or a merge is flushed, and ``queue.complete()`` commits it
 atomically with the task row.
@@ -29,6 +29,7 @@ from app.ai.llm.base import LLMInvalidJSON, LLMProvider
 from app.ai.ocr.base import OCRProvider
 from app.ai.parsing import PROMPT_BODY_LIMIT, clean_currency, clean_text, parse_amount, parse_iso_date
 from app.models import AITask, Receipt, Transaction, User
+from app.secrets import service as secrets_service
 from app.transactions import service as tx_service
 from app.transactions.schemas import ComponentCreate, TransactionCreate
 
@@ -36,6 +37,7 @@ logger = logging.getLogger(__name__)
 
 TWO_DP = Decimal("0.01")
 MAX_ITEMS = 200
+MAX_RENDER_PIXELS = 25_000_000  # one rendered page: width x height
 MAX_PDF_PAGES = 10  # text extraction and OCR rasterisation cap
 OCR_TEXT_LIMIT = 200_000
 LLM_CONFIDENCE_CAP = Decimal("0.95")
@@ -62,8 +64,12 @@ def detect_file_type(head: bytes) -> tuple[str, str] | None:
 # ------------------------------------------------------------------ PDF passwords
 
 
-def password_candidates(name: str | None, dob: Date | None) -> list[tuple[str, str]]:
-    """Ordered (pattern_name, password) guesses, built only from fields that exist."""
+def password_candidates(
+    name: str | None, dob: Date | None, stored: list[tuple[str, str]] | None = None
+) -> list[tuple[str, str]]:
+    """Ordered (pattern_name, password) guesses, built only from fields that exist. The user's
+    stored secrets (PAN first, then PDF passwords; already decrypted by the caller) come AFTER
+    every name/DOB guess. Pattern names never contain a password."""
     candidates: list[tuple[str, str]] = [("empty", "")]
     parts = (name or "").split()
     first = parts[0].lower() if parts else ""
@@ -85,6 +91,7 @@ def password_candidates(name: str | None, dob: Date | None) -> list[tuple[str, s
         candidates += [("name_first_ddmm", first + dd + mm), ("name_first_yyyy", first + yyyy)]
     if len(letters) >= 4 and dob:
         candidates.append(("name_first4_upper_ddmm", letters[:4].upper() + dd + mm))
+    candidates += list(stored or [])
     seen: set[str] = set()
     unique = []
     for pattern, password in candidates:
@@ -133,15 +140,30 @@ Rasterizer = Callable[[str, str | None, str], list[str]]
 
 
 def rasterize_pdf(pdf_path: str, password: str | None, out_dir: str) -> list[str]:
-    """Blocking. PDF pages -> PNG files in ``out_dir`` (pdf2image + poppler, lazy)."""
-    from pdf2image import convert_from_path  # noqa: PLC0415
+    """Blocking. PDF pages -> PNG files in ``out_dir``, rendered in-process with pypdfium2 (a
+    pdfplumber dependency): no subprocess, so a password never reaches a command line, and each
+    page is capped at MAX_RENDER_PIXELS."""
+    import pypdfium2  # noqa: PLC0415
 
-    images = convert_from_path(pdf_path, dpi=200, last_page=MAX_PDF_PAGES, userpw=password or None)
     paths = []
-    for i, image in enumerate(images):
-        p = os.path.join(out_dir, f"page-{i + 1}.png")
-        image.save(p, "PNG")
-        paths.append(p)
+    doc = pypdfium2.PdfDocument(pdf_path, password=password or None)
+    try:
+        for i in range(min(len(doc), MAX_PDF_PAGES)):
+            p = os.path.join(out_dir, f"page-{i + 1}.png")
+            page = doc[i]
+            try:
+                width, height = page.get_size()  # points
+                scale = min(200 / 72, (MAX_RENDER_PIXELS / max(width * height, 1.0)) ** 0.5)
+                bitmap = page.render(scale=scale)
+                try:
+                    bitmap.to_pil().save(p, "PNG")
+                finally:
+                    bitmap.close()
+            finally:
+                page.close()
+            paths.append(p)
+    finally:
+        doc.close()
     return paths
 
 
@@ -162,6 +184,7 @@ class ReceiptText:
     pattern: str | None = None
     locked: bool = False
     used_ocr: bool = False
+    secret_id: uuid.UUID | None = None  # the stored secret that opened the file, if any
 
 
 async def read_pdf(
@@ -170,11 +193,16 @@ async def read_pdf(
     dob: Date | None,
     ocr: OCRProvider,
     rasterizer: Rasterizer | None = None,
+    stored: list[tuple[str, str, uuid.UUID]] | None = None,
 ) -> ReceiptText:
-    extraction = await asyncio.to_thread(extract_pdf_text, path, password_candidates(name, dob))
+    """``stored``: decrypted (pattern_name, password, secret_id) from ``secrets.service.stored_candidates``."""
+    candidates = password_candidates(name, dob, [(pattern, pw) for pattern, pw, _ in stored or []])
+    extraction = await asyncio.to_thread(extract_pdf_text, path, candidates)
     out = ReceiptText(
         text=extraction.text, is_protected=extraction.is_protected, pattern=extraction.pattern, locked=extraction.locked
     )
+    if extraction.is_protected and extraction.password:
+        out.secret_id = next((sid for _, pw, sid in stored or [] if pw == extraction.password), None)
     if out.locked or out.text.strip():
         return out
     # No text layer (scanned PDF): rasterise and OCR.
@@ -375,7 +403,10 @@ async def process_receipt(
 
     # ---- text
     if receipt.file_type == "pdf":
-        read = await read_pdf(receipt.file_path, user.name, user.date_of_birth, ocr, rasterizer)
+        stored = await secrets_service.stored_candidates(session, task.user_id)
+        read = await read_pdf(receipt.file_path, user.name, user.date_of_birth, ocr, rasterizer, stored)
+        if read.secret_id is not None:
+            await secrets_service.touch_used(session, task.user_id, read.secret_id)
         receipt.is_password_protected = read.is_protected
         receipt.password_used = read.pattern
         result["is_password_protected"] = read.is_protected

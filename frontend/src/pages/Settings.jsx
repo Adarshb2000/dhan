@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { changePassword, countTransactions, updateProfile } from '../api/auth.js'
+import DocumentPasswords from '../components/settings/DocumentPasswords.jsx'
 import CurrencyPicker from '../components/ui/CurrencyPicker.jsx'
 import { useAuth } from '../context/AuthContext.jsx'
 import { usePwa } from '../context/PwaContext.jsx'
@@ -161,6 +162,10 @@ export default function Settings() {
             {savingPw ? 'Saving…' : 'Change password'}
           </button>
         </form>
+      </Section>
+
+      <Section title="Document passwords">
+        <DocumentPasswords />
       </Section>
 
       <Section title="Appearance">

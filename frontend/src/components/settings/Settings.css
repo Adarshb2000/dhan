@@ -38,3 +38,14 @@
   padding: var(--space-2) 0;
   font-size: var(--font-size-sm);
 }
+
+.settings-subtitle {
+  font-size: var(--font-size-sm);
+  margin-top: var(--space-3);
+}
+
+.secret-list {
+  list-style: none;
+  padding: 0;
+  margin: 0 0 var(--space-3);
+}

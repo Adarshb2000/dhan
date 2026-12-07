@@ -14,6 +14,7 @@ import logging
 import re
 import shutil
 import uuid
+from email.utils import parseaddr
 from datetime import datetime, timezone
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
@@ -28,14 +29,18 @@ from app.ai.categorizer import (
     load_leaf_paths,
 )
 from app.ai.email_parser import is_receipt_attachment, parse_email
+from app.ai.merchant_rules import CLEARING, account_matches_broker, broker_for_message
 from app.ai.llm.base import LLMProvider
 from app.ai.ocr.base import OCRProvider
 from app.ai.parsing import ParsedTxn
-from app.ai.receipt_processor import detect_file_type, process_receipt
+from app.ai.receipt_processor import detect_file_type, password_candidates, process_receipt
 from app.ai.schemas import EmailIn, SmsIn
 from app.ai.sms_parser import parse_sms, regex_parse
 from app.config import settings
+from app.investments import service as inv_service
+from app.investments import statement_parser
 from app.models import Account, AITask, Category, Receipt, User
+from app.secrets import service as secrets_service
 from app.transactions import service as tx_service
 from app.transactions.schemas import ComponentCreate, TransactionCreate
 
@@ -410,6 +415,69 @@ async def _default_category_id(session: AsyncSession, user_id: uuid.UUID, kind: 
     return category_id
 
 
+async def _broker_account(
+    session: AsyncSession, user_id: uuid.UUID, account: Account, merchant: str | None, description: str
+) -> Account | None:
+    """The user's single active brokerage account a bank message points at, or None (no broker word,
+    no account, or more than one candidate: the message then follows the normal pipeline).
+    The merchant, its UPI handle or the message's payee segment decide; never the whole body."""
+    if account.type == "brokerage":
+        return None
+    key = broker_for_message(merchant, description)
+    if key is None:
+        return None
+    brokerage = (
+        await session.execute(
+            select(Account).where(
+                Account.user_id == user_id, Account.type == "brokerage", Account.is_active.is_(True)
+            )
+        )
+    ).scalars().all()
+    candidates = list(brokerage) if key == CLEARING else [a for a in brokerage if account_matches_broker(a.name, key)]
+    return candidates[0] if len(candidates) == 1 else None
+
+
+async def _broker_transfer(
+    session, task, parsed, result, confidence, model_says_no, bank, broker, amount, currency, is_debit,
+    received_at, fallback_description,
+) -> tuple[dict, float, uuid.UUID]:
+    """Bank debit to a broker -> transfer bank to brokerage; credit (payout) -> the other way.
+    Always pending_review. Transfers carry no components."""
+    user = (await session.execute(select(User).where(User.id == task.user_id))).scalar_one()
+    when = (
+        datetime(parsed.date.year, parsed.date.month, parsed.date.day, tzinfo=timezone.utc)
+        if parsed.date is not None
+        else received_at
+    )
+    data = TransactionCreate(
+        date=when,
+        description=(parsed.merchant or fallback_description)[:500],
+        total_amount=amount,
+        currency=currency,
+        type="transfer",
+        source_account_id=bank.id if is_debit else broker.id,
+        destination_account_id=broker.id if is_debit else bank.id,
+        components=[],
+    )
+    tx = await tx_service.create_transaction(
+        session,
+        task.user_id,
+        data,
+        user.default_currency,
+        status="pending_review",
+        ai_source=task.type,
+        ai_confidence=Decimal(str(confidence)),
+        ai_task_id=task.id,
+        commit=False,
+    )
+    result["category_source"] = "broker_transfer"
+    result["account_id"] = str(bank.id)
+    result["broker_account_id"] = str(broker.id)
+    if model_says_no:
+        result["model_said_not_transaction"] = True
+    return result, confidence, tx.id
+
+
 async def process_task(
     session: AsyncSession, task: AITask, llm: LLMProvider, ocr: OCRProvider | None = None
 ) -> tuple[dict, float, uuid.UUID | None]:
@@ -425,12 +493,126 @@ async def process_task(
     if task.type == "receipt":
         return await process_receipt(session, task, llm, ocr)
     result, confidence, linked = await _process_message(session, task, llm)
-    if task.type == "email" and result.get("attachments"):
+    if task.type == "email" and result.get("attachments") and not result.get("investment_document"):
         # After the email's own transaction was flushed, so the receipt can match it.
         chained = await _chain_receipts(session, task, result["attachments"])
         if chained:
             result["receipt_task_ids"] = chained
     return result, confidence, linked
+
+
+# --------------------------------------------------------------------------- investment emails (S3 / S4)
+
+_HOLDINGS_SUBJECT = re.compile(r"statement|holding|\bCAS\b|consolidated account", re.IGNORECASE)
+_CAS_SUBJECT = re.compile(r"\bCAS\b|consolidated account", re.IGNORECASE)
+_CONTRACT_NOTE = re.compile(r"contract note", re.IGNORECASE)
+
+
+def is_investment_sender(from_addr: str | None) -> bool:
+    """True when the sender's domain equals or ends with a configured investment domain at a dot
+    boundary (``mail.zerodha.com`` yes, ``evilzerodha.com`` no)."""
+    address = parseaddr(from_addr or "")[1].lower()
+    domain = address.rpartition("@")[2].strip().rstrip(".")
+    if not domain or "@" not in address:
+        return False
+    return any(domain == d or domain.endswith("." + d) for d in settings.investment_sender_domains)
+
+
+def _is_pdf(attachment: dict) -> bool:
+    return (attachment.get("content_type") or "").lower() == "application/pdf" or str(
+        attachment.get("filename") or ""
+    ).lower().endswith(".pdf")
+
+
+def _sender_label(from_addr: str | None) -> str:
+    address = parseaddr(from_addr or "")[1].lower()
+    return (address.rpartition("@")[2] or "statement")[:40]
+
+
+async def _investment_email(
+    session: AsyncSession, task: AITask, payload: dict, received_at: datetime
+) -> dict | None:
+    """Result dict for an investment document, or None to continue down the normal pipeline."""
+    if not is_investment_sender(payload.get("from")):
+        return None
+    subject = payload.get("subject") or ""
+    attachments = payload.get("attachments") or []
+    pdfs = [a for a in attachments if _is_pdf(a)]
+
+    def base(reason: str) -> dict:
+        parsed = ParsedTxn(is_transaction=False, source="rule")
+        parsed.attachments = attachments
+        parsed.has_receipt_attachment = False
+        result = parsed.to_dict()
+        result["investment_document"] = True
+        result["unlinked_reason"] = reason
+        return result
+
+    if _CONTRACT_NOTE.search(subject):  # first: "Contract note and statement" is still a contract note
+        return base("investment_document")  # holdings update from statements; never a transaction
+    if _HOLDINGS_SUBJECT.search(subject) and pdfs:
+        return await _import_statements(session, task, payload, pdfs, base, received_at)
+    return None
+
+
+async def _import_statements(session, task, payload, pdfs, base, received_at) -> dict:
+    user = (await session.execute(select(User).where(User.id == task.user_id))).scalar_one()
+    stored = await secrets_service.stored_candidates(session, task.user_id)
+    candidates = password_candidates(user.name, user.date_of_birth, [(p, pw) for p, pw, _ in stored])
+    subject = (payload.get("subject") or "")[:255]
+    task_root = (_receipts_root() / str(task.id)).resolve()
+    fallback_as_of = min(received_at.date(), inv_service.today_ist())
+    sender = _sender_label(payload.get("from"))
+    import_ids: list[str] = []
+    delete_after_commit: list[str] = []  # removed by the worker only once the task row is committed
+    locked = 0
+    for att in pdfs:
+        raw_path = att.get("path")
+        if not raw_path:
+            continue
+        path = Path(raw_path).resolve()
+        if path.parent != task_root:  # only files the enqueue step stored for THIS task
+            logger.warning("email task %s: attachment path outside its directory skipped", task.id)
+            continue
+        if not path.is_file():
+            continue
+        filename = str(att.get("filename") or path.name)
+        source = "email_cas" if _CAS_SUBJECT.search(subject) or _CAS_SUBJECT.search(filename) else "email_statement"
+        try:
+            parsed = await asyncio.to_thread(statement_parser.parse_statement_pdf, str(path), candidates)
+        except Exception as exc:  # noqa: BLE001 — a corrupt/unsupported PDF must not stop the other attachments
+            logger.warning("email task %s: statement %s unreadable (%s)", task.id, att.get("filename"), exc.__class__.__name__)
+            parsed = statement_parser.StatementResult(
+                sections=[statement_parser.Section(kind="statement", warnings=["unreadable_pdf"])], as_of=None
+            )
+        if parsed.locked:
+            locked += 1
+            imp = await inv_service.create_locked_import(
+                session, task.user_id, source=source, filename=filename, subject=subject, file_path=str(path),
+                as_of=fallback_as_of, sender_domain=sender,
+            )
+            import_ids.append(str(imp.id))
+            continue
+        if parsed.protected and parsed.password:
+            secret_id = next((sid for _, pw, sid in stored if pw == parsed.password), None)
+            if secret_id is not None:
+                await secrets_service.touch_used(session, task.user_id, secret_id)
+        imports = await inv_service.create_statement_imports(
+            session, task.user_id, parsed, source=source, filename=filename, subject=subject,
+            file_path=str(path), fallback_as_of=fallback_as_of, sender_domain=sender,
+        )
+        import_ids.extend(str(i.id) for i in imports)
+        if "unreadable_pdf" not in imports[0].warnings:
+            for imp in imports:
+                imp.file_path = None  # parsed: the rows are in the DB, the original is not kept
+            delete_after_commit.append(str(path))
+    task.post_commit_delete = delete_after_commit  # plain attribute, not a column
+    if not import_ids:
+        return base("investment_document")
+    reason = "holdings_statement" if locked < len(import_ids) else "pdf_locked"
+    result = base(reason)
+    result["holding_import_ids"] = import_ids
+    return result
 
 
 # A strict OTP statement ("482913 is your OTP", "OTP: 482913"); bounded whitespace, linear.
@@ -489,6 +671,11 @@ async def _process_message(
     else:  # pragma: no cover — enum prevents this
         raise ValueError(f"Unknown task type {task.type!r}")
 
+    if task.type == "email":
+        investment = await _investment_email(session, task, payload, received_at)
+        if investment is not None:
+            return investment, 0.0, None
+
     known_alert = task.type == "sms" and regex_parse(raw_description) is not None  # never an OTP
     if not known_alert and is_otp_message(raw_description):
         # Deterministic: an OTP / verification message means no money has moved. No LLM call.
@@ -534,6 +721,12 @@ async def _process_message(
         return unlinked("currency_mismatch")
 
     is_debit = parsed.type == "debit"
+    broker_account = await _broker_account(session, task.user_id, account, parsed.merchant, raw_description)
+    if broker_account is not None and broker_account.currency == currency:
+        return await _broker_transfer(
+            session, task, parsed, result, confidence, model_says_no, account, broker_account, amount, currency,
+            is_debit, received_at, fallback_description,
+        )
     category_id = await _default_category_id(session, task.user_id, "expense" if is_debit else "income")
     if category_id is None:
         # K3: an income needs an income category and the guard is never bypassed.

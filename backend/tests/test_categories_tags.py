@@ -9,7 +9,7 @@ async def test_get_categories_returns_flat_tree_ordered_by_path(client, user_aut
     cats = resp.json()
 
     # Registration seeds 1 root + 10 parents + 38 leaves (see auth/seed.py).
-    assert len(cats) == 54
+    assert len(cats) == 55
 
     paths = [c["path"] for c in cats]
     assert paths == sorted(paths)
@@ -74,7 +74,7 @@ async def test_categories_and_tags_are_scoped_per_user(client, user_auth):
     ids_a = {c["id"] for c in categories_a}
     ids_b = {c["id"] for c in categories_b}
     assert not ids_a & ids_b
-    assert len(ids_a) == len(ids_b) == 54
+    assert len(ids_a) == len(ids_b) == 55
 
     tag_ids_a = {t["id"] for t in (await client.get("/tags", headers=user_auth["headers"])).json()}
     tag_ids_b = {t["id"] for t in tags_b}

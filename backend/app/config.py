@@ -51,12 +51,27 @@ class Settings(BaseSettings):
         alias="NSE_BHAVCOPY_URL_TEMPLATE",
     )
 
+    # Remembered document passwords: comma-separated Fernet keys (first encrypts, all decrypt).
+    # Empty or invalid: remembering is disabled; asking each time still works.
+    secrets_key: str = Field(default="", alias="SECRETS_KEY")
+
+    # Investment emails: a sender whose domain ends with one of these (at a dot boundary) is a broker/depository.
+    investment_sender_domains_raw: str = Field(
+        default="zerodha.com,zerodha.net,groww.in,cdslindia.com,cdslstatement.com,nsdl.co.in,nsdl.com,"
+        "camsonline.com,kfintech.com,upstox.com,angelone.in",
+        alias="INVESTMENT_SENDER_DOMAINS",
+    )
+
     # Data
     data_dir: str = Field(default="/data", alias="DATA_DIR")
 
     @property
     def cors_origins(self) -> List[str]:
         return [origin.strip() for origin in self.cors_origins_raw.split(",") if origin.strip()]
+
+    @property
+    def investment_sender_domains(self) -> List[str]:
+        return [d.strip().lower().lstrip(".") for d in self.investment_sender_domains_raw.split(",") if d.strip()]
 
     class Config:
         env_file = ".env"

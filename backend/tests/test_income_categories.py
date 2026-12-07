@@ -17,7 +17,8 @@ from tests.test_ai_worker import HDFC_CREDIT, HDFC_DEBIT, acct, add_task, all_tx
 from tests.test_phase_8_1 import CAT, G1, comp_path
 from tests.test_review import H, post
 
-INCOME_PATHS = ["income", "income/salary", "income/interest", "income/refunds-and-cashback", "income/other-income"]
+INCOME_PATHS_8_2 = ["income", "income/salary", "income/interest", "income/refunds-and-cashback", "income/other-income"]
+INCOME_PATHS = sorted([*INCOME_PATHS_8_2, "income/dividends"])  # the seed since Phase 9.2
 FALLBACK = "expenses/miscellaneous/other"
 GROC = "expenses/essentials/groceries"
 NOW = datetime(2026, 3, 10, tzinfo=timezone.utc)
@@ -133,7 +134,7 @@ async def test_migration_creates_tree_idempotently_and_repoints_only_income(test
 
     await run_sync(test_engine, ensure_income_tree)
     first = await paths_of(maker, user)
-    assert all(p in first for p in INCOME_PATHS)
+    assert all(p in first for p in INCOME_PATHS_8_2)
     assert await comp_paths(maker, user) == sorted(
         [("income", "income/other-income"), ("expense", FALLBACK), ("expense", GROC)]
     )
@@ -159,7 +160,7 @@ async def test_migration_respects_existing_income_root_and_leaf(test_engine, mak
         await s.commit()
     await run_sync(test_engine, ensure_income_tree)
     paths = await paths_of(maker, user)
-    assert [p for p in paths if p.startswith("income")] == sorted(INCOME_PATHS)  # no duplicates
+    assert [p for p in paths if p.startswith("income")] == sorted(INCOME_PATHS_8_2)  # no duplicates
     async with maker() as s:
         rows = {c.path: c for c in (await s.execute(select(Category).where(Category.user_id == user, Category.path.like("income%")))).scalars()}
         assert rows["income"].name == "My Money In" and not rows["income"].is_default
@@ -204,7 +205,7 @@ async def test_migration_scopes_each_user(test_engine, maker, client, user_auth,
         await strip_income(test_engine, u)
     await run_sync(test_engine, ensure_income_tree)
     for u in (uid(user_auth), other_id):
-        assert [p for p in await paths_of(maker, u) if p.startswith("income")] == sorted(INCOME_PATHS)
+        assert [p for p in await paths_of(maker, u) if p.startswith("income")] == sorted(INCOME_PATHS_8_2)
 
 
 # ------------------------------------------------------------------ K3 kind guard
@@ -430,7 +431,7 @@ async def test_credit_fallback_uses_any_income_leaf_when_default_deleted(client,
     await add_task(maker, uid(user_auth), body=HDFC_CREDIT)
     await run_once(maker, "w1", MockProvider())
     (tx,) = await all_txns(maker)
-    assert await comp_path(maker, tx) == "income/interest"  # first income leaf, sorted by path
+    assert await comp_path(maker, tx) == "income/salary"  # neutral fallback: not dividends or interest
 
 
 async def test_no_income_category_is_unlinked_and_visible_in_review(client, maker, user_auth, acct, test_engine):
@@ -527,4 +528,4 @@ async def test_same_parent_move_keeps_path(client, user_auth):
     assert r.status_code == 200, r.text
     assert r.json()["path"] == "income"
     cats = (await client.get("/categories", headers=h)).json()
-    assert sum(c["path"].startswith("income") for c in cats) == 5
+    assert sum(c["path"].startswith("income") for c in cats) == 6

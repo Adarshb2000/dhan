@@ -80,10 +80,15 @@ def rule_category(leaf_paths: dict, *texts: str | None) -> str | None:
 
 
 # Credit (income) rules: token-boundary, linear patterns over the lowercased, punctuation-free text
-# ("Int. Cr" reads "int cr"). First match wins (refunds before interest: "interest-free EMI" footers); the leaf must be one of the user's income leaves.
+# ("Int. Cr" reads "int cr"). First match wins (refunds, then dividends, before interest: "interest-free EMI"
+# footers; dividend lines may mention interest); the leaf must be one of the user's income leaves.
 _INCOME_RULES: tuple[tuple[re.Pattern, str], ...] = (
     (re.compile(r"\b(?:salary|sal cr|payroll)\b"), "income/salary"),
     (re.compile(r"\b(?:refunds?|cashback|reversal)\b"), "income/refunds-and-cashback"),
+    (
+        re.compile(r"\b(?:dividend|div (?:pay|pd|cr)|interim div|final div)\b|\bach c\b[^\n]{0,80}?\bdiv\b"),
+        "income/dividends",
+    ),
     (re.compile(r"\b(?:interest|int cr|int pd)\b"), "income/interest"),
 )
 
@@ -95,6 +100,97 @@ def income_rule_category(leaf_paths: dict, *texts: str | None) -> str | None:
         if any(pattern.search(h) for h in haystacks):
             return path if path in leaf_paths else None
     return None
+
+
+# --- brokers: a bank debit/credit to a broker is a transfer, not spending -------------------------------------
+# key -> counterparty words (token-bounded, matched on the punctuation-free lowercase text).
+BROKER_WORDS: dict[str, tuple[str, ...]] = {
+    "zerodha": ("zerodha", "zerodha broking"),
+    "groww": ("groww", "nextbillion"),
+    "upstox": ("upstox", "rksv"),
+    "angelone": ("angel one", "angel broking"),
+    # Settlement through a clearing corporation (mutual fund / SIP): no broker key.
+    "clearing": ("indian clearing corporation", "iccl", "nse clearing"),
+}
+# Words that identify a broker inside the user's ACCOUNT NAME ("Zerodha", "Angel One").
+BROKER_NAME_WORDS: dict[str, tuple[str, ...]] = {
+    "zerodha": ("zerodha",),
+    "groww": ("groww", "nextbillion"),
+    "upstox": ("upstox",),
+    "angelone": ("angel",),
+}
+CLEARING = "clearing"
+
+
+def broker_for(*texts: str | None) -> str | None:
+    """Broker key for counterparty text (``clearing`` for a clearing-house settlement), or None.
+    Whole-token match only: ``evilzerodha`` is not zerodha."""
+    haystacks = [f" {_light(t)} " for t in texts if t]
+    for key, words in BROKER_WORDS.items():
+        for word in words:
+            needle = f" {_light(word)} "
+            if any(needle in h for h in haystacks):
+                return key
+    return None
+
+
+# UPI handles: ``zerodhabroking@hdfcbank``. The local part is matched by PREFIX (compact forms have no
+# word boundary), and only on the handle, never on arbitrary text.
+HANDLE_PREFIXES: tuple[tuple[str, str], ...] = (
+    ("zerodha", "zerodha"),
+    ("groww", "groww"),
+    ("nextbillion", "groww"),
+    ("upstox", "upstox"),
+    ("angelone", "angelone"),
+    ("angelbroking", "angelone"),
+    ("iccl", CLEARING),
+)
+_HANDLE = re.compile(r"([a-z0-9][a-z0-9._-]{1,60})@[a-z0-9]{2,30}")
+
+
+def handle_broker(text: str | None) -> str | None:
+    for local in _HANDLE.findall((text or "").lower()[:400]):
+        compact = re.sub(r"[^a-z0-9]", "", local)
+        for prefix, key in HANDLE_PREFIXES:
+            if compact.startswith(prefix):
+                return key
+    return None
+
+
+_MONEY_VERB = re.compile(r"\b(?:debited|credited|sent|received|paid|transferred|deposited)\b", re.IGNORECASE)
+_PAYEE = re.compile(r"\b(?:to|by|from)[ \t]{1,3}(?:VPA[ \t]{1,3})?([^\n]{1,80}?)(?=[ \t]+(?:on|ref|avl|bal|upi)\b|[.(]|$)", re.IGNORECASE)
+_PAREN = re.compile(r"\(([^()\n]{1,100})\)")
+
+
+def counterparty_segments(description: str | None) -> list[str]:
+    """The payee parts of a bank message: the first parenthesised name and the first ``to/by/from``
+    text after the money verb. Never the whole body (a promo footer must not match)."""
+    text = " ".join((description or "")[:600].split())
+    verb = _MONEY_VERB.search(text)
+    if verb is None:
+        return []
+    # The info segment ends at the first sentence break: footers and promos come after it.
+    tail = re.split(r"\.[ \t]", text[verb.start():], maxsplit=1)[0]
+    out: list[str] = [m.group(1) for _, m in zip(range(4), _PAYEE.finditer(tail))]
+    paren = _PAREN.search(tail)
+    if paren:
+        out.append(paren.group(1))
+    return out
+
+
+def broker_for_message(merchant: str | None, description: str | None) -> str | None:
+    """Broker key from the parsed merchant, its UPI handle, or the counterparty segment of the message."""
+    for text in (merchant, *counterparty_segments(description)):
+        if text:
+            key = broker_for(text) or handle_broker(text)
+            if key:
+                return key
+    return None
+
+
+def account_matches_broker(account_name: str | None, key: str) -> bool:
+    haystack = f" {_light(account_name)} "
+    return any(f" {_light(w)} " in haystack for w in BROKER_NAME_WORDS.get(key, ()))
 
 
 async def history_category(

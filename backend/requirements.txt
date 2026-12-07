@@ -12,4 +12,5 @@ python-multipart==0.0.9
 httpx==0.27.2
 email-validator==2.2.0
 pdfplumber==0.11.4
+pypdfium2==5.15.2  # pinned: rasterize_pdf renders encrypted PDFs in-process (also a pdfplumber dependency)
 openpyxl==3.1.5

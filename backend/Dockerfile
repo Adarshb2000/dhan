@@ -8,7 +8,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     g++ \
     cmake \
     libpq-dev \
-    poppler-utils \
     libgl1 \
     libglib2.0-0 \
     && rm -rf /var/lib/apt/lists/*

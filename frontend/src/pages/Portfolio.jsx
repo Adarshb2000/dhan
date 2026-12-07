@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import { listAccounts } from '../api/accounts.js'
-import { getPortfolio, refreshPrices } from '../api/investments.js'
+import { getPortfolio, listImports, refreshPrices } from '../api/investments.js'
 import ImportModal from '../components/investments/ImportModal.jsx'
+import StatementsToReview from '../components/investments/StatementsToReview.jsx'
 import EmptyState from '../components/ui/EmptyState.jsx'
 import PullToRefresh from '../components/ui/PullToRefresh.jsx'
 import Skeleton from '../components/ui/Skeleton.jsx'
@@ -46,6 +47,8 @@ export default function Portfolio() {
   const [error, setError] = useState('')
   const [showImport, setShowImport] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
+  const [imports, setImports] = useState([])
+  const [opened, setOpened] = useState(null)
 
   const load = useCallback(async () => {
     setError('')
@@ -53,6 +56,12 @@ export default function Portfolio() {
       const accounts = await listAccounts()
       setBrokers(accounts.filter((a) => a.type === 'brokerage' && a.is_active))
       setData(await getPortfolio(filter || undefined))
+      try {
+        const [pending, locked] = await Promise.all([listImports('pending_review'), listImports('needs_password')])
+        setImports([...locked, ...pending])
+      } catch {
+        setImports([]) // the statements list is optional; the portfolio still renders
+      }
     } catch (err) {
       setError(err.response?.data?.detail || 'Could not load your portfolio.')
     }
@@ -110,6 +119,8 @@ export default function Portfolio() {
               </button>
             </div>
 
+            <StatementsToReview imports={imports} accounts={brokers} onOpen={setOpened} onChanged={load} />
+
             {brokers.length > 1 && (
               <select aria-label="Account filter" value={filter} onChange={(e) => setFilter(e.target.value)}>
                 <option value="">All brokerage accounts</option>
@@ -155,7 +166,7 @@ export default function Portfolio() {
                       <div className="dash__head">
                         <h2 className="dash__title">{acc.account_name}</h2>
                         <span className={`portfolio-snapshot${old ? ' portfolio-snapshot--old' : ''}`}>
-                          Snapshot from {formatDate(acc.snapshot_as_of) || 'unknown'}
+                          {acc.holdings.length === 0 ? 'No holdings imported yet' : `Snapshot from ${formatDate(acc.snapshot_as_of) || 'unknown'}`}
                         </span>
                       </div>
                       {old && (
@@ -198,6 +209,19 @@ export default function Portfolio() {
           </>
         )}
       </PullToRefresh>
+
+      {opened && brokers && (
+        <ImportModal
+          accounts={brokers}
+          initialPreview={opened}
+          onClose={() => setOpened(null)}
+          onDone={(message) => {
+            toast.success(message)
+            setOpened(null)
+            load()
+          }}
+        />
+      )}
 
       {showImport && brokers && (
         <ImportModal
