@@ -4,6 +4,7 @@ services:
   postgres:
     image: postgres:16-alpine
     container_name: paisa-postgres
+    restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-paisa}
       POSTGRES_USER: ${POSTGRES_USER:-paisa}
@@ -25,6 +26,7 @@ services:
       context: ./backend
       dockerfile: Dockerfile
     container_name: paisa-backend
+    restart: unless-stopped
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
     environment:
       DATABASE_URL: ${DATABASE_URL}
@@ -62,6 +64,7 @@ services:
       context: ./backend
       dockerfile: Dockerfile
     container_name: paisa-ai-worker
+    restart: unless-stopped
     command: python -m app.ai.worker_main
     environment:
       DATABASE_URL: ${DATABASE_URL}
@@ -100,6 +103,7 @@ services:
       dockerfile: frontend/Dockerfile
       target: production
     container_name: paisa-frontend
+    restart: unless-stopped
     ports:
       - "3000:3000"
     depends_on:

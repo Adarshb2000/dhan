@@ -26,7 +26,11 @@ RUN pip install --no-cache-dir -r requirements-ai.txt
 COPY . .
 
 # Create non-root user
-RUN useradd -m -u 1000 appuser && chown -R appuser:appuser /app
+# /data is the shared volume (receipts, OCR output, GGUF models). Create it owned by
+# appuser so a fresh named volume inherits that ownership on first mount.
+RUN useradd -m -u 1000 appuser \
+    && mkdir -p /data/receipts /data/ocr_outputs /data/models \
+    && chown -R appuser:appuser /app /data
 USER appuser
 
 EXPOSE 8000
