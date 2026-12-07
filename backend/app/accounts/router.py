@@ -15,13 +15,24 @@ from app.accounts.schemas import (
     TransactionSummary,
 )
 from app.database import get_db
+from app.investments.service import account_holdings_values
 from app.dependencies import get_current_user
 from app.models import Account, User
 
 router = APIRouter()
 
 
-def _to_out(account: Account, balance: Decimal, balance_in_default: Decimal | None) -> AccountOut:
+async def _holdings(session: AsyncSession, user_id: uuid.UUID, accounts: list[Account]) -> dict[uuid.UUID, Decimal]:
+    """Holdings value for the brokerage accounts only (None-valued for others via .get)."""
+    return await account_holdings_values(session, user_id, [a.id for a in accounts if a.type == "brokerage"])
+
+
+def _to_out(
+    account: Account,
+    balance: Decimal,
+    balance_in_default: Decimal | None,
+    holdings_value: Decimal | None = None,
+) -> AccountOut:
     """Build the response — balances are computed, never read from a column."""
     return AccountOut(
         id=account.id,
@@ -35,6 +46,7 @@ def _to_out(account: Account, balance: Decimal, balance_in_default: Decimal | No
         is_active=account.is_active,
         balance=balance,
         balance_in_default=balance_in_default,
+        holdings_value=holdings_value,
     )
 
 
@@ -51,7 +63,8 @@ async def create_account(
     )
     # Persist any FX rates fetched while resolving (reads must cache them).
     await session.commit()
-    return _to_out(account, balance, in_default[account.id])
+    held = await _holdings(session, current_user.id, [account])
+    return _to_out(account, balance, in_default[account.id], held.get(account.id))
 
 
 @router.get("", response_model=list[AccountOut])
@@ -67,7 +80,11 @@ async def list_accounts(
     )
     # Persist any FX rates fetched while resolving (reads must cache them).
     await session.commit()
-    return [_to_out(account, balances[account.id], in_default[account.id]) for account in accounts]
+    held = await _holdings(session, current_user.id, accounts)
+    return [
+        _to_out(account, balances[account.id], in_default[account.id], held.get(account.id))
+        for account in accounts
+    ]
 
 
 @router.get("/{account_id}", response_model=AccountDetailOut)
@@ -87,7 +104,8 @@ async def get_account(
     )
     # Persist any FX rates fetched while resolving (reads must cache them).
     await session.commit()
-    out = _to_out(account, balance, in_default[account.id])
+    held = await _holdings(session, current_user.id, [account])
+    out = _to_out(account, balance, in_default[account.id], held.get(account.id))
     return AccountDetailOut(
         **out.model_dump(),
         recent_transactions=[TransactionSummary.model_validate(tx) for tx in recent],
@@ -117,7 +135,8 @@ async def update_account(
     )
     # Persist any FX rates fetched while resolving (reads must cache them).
     await session.commit()
-    return _to_out(account, balance, in_default[account.id])
+    held = await _holdings(session, current_user.id, [account])
+    return _to_out(account, balance, in_default[account.id], held.get(account.id))
 
 
 @router.delete("/{account_id}", status_code=status.HTTP_204_NO_CONTENT)

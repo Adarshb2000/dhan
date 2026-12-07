@@ -22,3 +22,11 @@ Then set, in `.env` (see the "Local models" block in `.env.example`): `LLM_BACKE
 - The models (`unsloth/Qwen3.5-2B-GGUF:Q4_K_M` and `ggml-org/GLM-OCR-GGUF:Q8_0`) are downloaded on first start, about 2.5 GB, into the `llama_cache` volume. Export `HUGGING_FACE_TOKEN` in your shell if the download needs one; it is never written to a file.
 - **Size rule: every model must be at most about 3B parameters.** The target is cheap hardware with CPU inference. Do not point `LLM_HF_MODEL` or `OCR_HF_MODEL` at anything larger.
 - A plain `docker compose up` still starts exactly four services; the model servers have no host ports.
+
+## Investments
+
+Each broker is its own account of type **Brokerage** (for example one for Zerodha, one for Groww). Its normal transactions are the cash you move in and out; the shares and funds it holds are tracked separately as a snapshot.
+
+- **Import holdings:** open Portfolio, tap Import holdings, pick the brokerage account and upload the holdings file (`.xlsx` or `.csv`, up to 5 MB). Zerodha: Console, Portfolio, Holdings, Download. Groww: Holdings, download the report. Review the preview (added, changed, removed) and Apply. Applying replaces that account's holdings with the file. Re-import after trades. Files with formulas, macros or encryption are rejected.
+- **Prices:** fetched daily after 20:00 IST by the `ai-worker` (and once at startup if recent prices are missing), only for ISINs you hold. Mutual funds come from AMFI `NAVAll.txt`, listed securities from the NSE daily CM bhavcopy. You can also tap Refresh prices (once per 10 minutes). Both URLs can be overridden with `AMFI_NAV_URL` and `NSE_BHAVCOPY_URL_TEMPLATE`.
+- **Caveats:** prices are end of day from free public sources and may lag by a day or more (a price older than 5 days is flagged stale). Holdings are assumed to be in INR and totals are converted to your default currency.

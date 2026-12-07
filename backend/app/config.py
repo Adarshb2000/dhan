@@ -44,6 +44,13 @@ class Settings(BaseSettings):
     # Currency (Frankfurter — unauthenticated, no key)
     currency_api_url: str = Field(default="https://api.frankfurter.dev/v1", alias="CURRENCY_API_URL")
 
+    # Investments: free end-of-day price sources (public, no key)
+    amfi_nav_url: str = Field(default="https://portal.amfiindia.com/spages/NAVAll.txt", alias="AMFI_NAV_URL")
+    nse_bhavcopy_url_template: str = Field(
+        default="https://nsearchives.nseindia.com/content/cm/BhavCopy_NSE_CM_0_0_0_{YYYYMMDD}_F_0000.csv.zip",
+        alias="NSE_BHAVCOPY_URL_TEMPLATE",
+    )
+
     # Data
     data_dir: str = Field(default="/data", alias="DATA_DIR")
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import date, datetime
+from decimal import Decimal
 
 from sqlalchemy import (
     Boolean,
@@ -86,7 +87,7 @@ class Account(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     type: Mapped[str] = mapped_column(
-        Enum("bank", "credit_card", "wallet", "cash", "splits", name="account_type"),
+        Enum("bank", "credit_card", "wallet", "cash", "splits", "brokerage", name="account_type"),
         nullable=False,
     )
     currency: Mapped[str] = mapped_column(String(3), nullable=False, default="INR")
@@ -404,3 +405,76 @@ class CasinoBet(Base):
         PGUUID(as_uuid=True), ForeignKey("transactions.id", ondelete="SET NULL"), nullable=True
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class Holding(Base):
+    """What a brokerage account holds NOW (snapshot, not a trade history)."""
+
+    __tablename__ = "holdings"
+    __table_args__ = (
+        UniqueConstraint("account_id", "isin", name="uq_holdings_account_isin"),
+        Index("ix_holdings_user_id", "user_id"),
+        Index("ix_holdings_isin", "isin"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=_uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    account_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("accounts.id", ondelete="CASCADE"), nullable=False)
+    isin: Mapped[str] = mapped_column(String(12), nullable=False)
+    symbol: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    asset_class: Mapped[str] = mapped_column(
+        Enum("equity", "mutual_fund", "etf", "bond", "other", name="asset_class"), nullable=False
+    )
+    quantity: Mapped[Decimal] = mapped_column(Numeric(20, 6), nullable=False)
+    avg_cost: Mapped[Decimal | None] = mapped_column(Numeric(18, 4), nullable=True)
+    as_of: Mapped[date] = mapped_column(Date, nullable=False)
+    import_id: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("holding_imports.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+
+class HoldingImport(Base):
+    __tablename__ = "holding_imports"
+    __table_args__ = (Index("ix_holding_imports_user_id", "user_id"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=_uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    account_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("accounts.id", ondelete="CASCADE"), nullable=False)
+    source: Mapped[str] = mapped_column(String(30), nullable=False)
+    filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    as_of: Mapped[date] = mapped_column(Date, nullable=False)
+    status: Mapped[str] = mapped_column(
+        Enum("pending_review", "applied", "discarded", name="holding_import_status"),
+        nullable=False,
+        default="pending_review",
+    )
+    rows: Mapped[list] = mapped_column(JSONB, nullable=False)
+    warnings: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class SecurityPrice(Base):
+    """End-of-day public market price. Global (not per user)."""
+
+    __tablename__ = "security_prices"
+
+    isin: Mapped[str] = mapped_column(String(12), primary_key=True)
+    price_date: Mapped[date] = mapped_column(Date, primary_key=True)
+    close: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
+    source: Mapped[str] = mapped_column(String(10), nullable=False)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class JobRun(Base):
+    """Last-run marker per named background job / rate limit key."""
+
+    __tablename__ = "job_runs"
+
+    name: Mapped[str] = mapped_column(String(100), primary_key=True)
+    last_run_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

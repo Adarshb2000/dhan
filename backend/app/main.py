@@ -17,6 +17,7 @@ from app.budgets.router import router as budgets_router
 from app.categories.router import router as categories_router
 from app.currency.router import router as currency_router
 from app.dashboard.router import router as dashboard_router
+from app.investments.router import router as investments_router
 from app.review.router import router as review_router
 from app.splits.router import router as splits_router
 from app.tags.router import router as tags_router
@@ -58,6 +59,7 @@ app.include_router(currency_router, prefix="/currency", tags=["currency"])
 app.include_router(splits_router, tags=["splits"])
 app.include_router(ai_router, prefix="/ai", tags=["ai"])
 app.include_router(review_router, prefix="/review", tags=["review"])
+app.include_router(investments_router, prefix="/investments", tags=["investments"])
 app.include_router(dashboard_router, prefix="/dashboard", tags=["dashboard"])
 
 

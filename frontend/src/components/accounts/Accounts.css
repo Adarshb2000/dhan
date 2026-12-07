@@ -76,6 +76,9 @@
 .account-card--wallet .account-card__icon {
   color: var(--success);
 }
+.account-card--brokerage .account-card__icon {
+  color: var(--chart-5);
+}
 .account-card--cash .account-card__icon {
   color: var(--warning);
 }
@@ -285,4 +288,12 @@
 .accounts-header__note {
   font-size: var(--font-size-xs);
   color: var(--text-muted);
+}
+
+.account-card__split {
+  display: block;
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+  white-space: normal;
+  text-align: right;
 }

@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from app.currency import service as _currency_service
+from app.investments import prices as _prices
 from app.database import Base, get_db
 from app.main import app
 
@@ -35,6 +36,16 @@ def _no_network_rates(monkeypatch):
         raise _currency_service.RateFetchError("network disabled in tests")
 
     monkeypatch.setattr(_currency_service, "fetch_latest_rates", unreachable)
+
+@pytest.fixture(autouse=True)
+def _no_network_prices(monkeypatch):
+    """No test may reach AMFI/NSE. Tests stub ``app.investments.prices._get`` themselves."""
+
+    async def unreachable(url):
+        raise _prices.PriceFetchError("network disabled in tests")
+
+    monkeypatch.setattr(_prices, "_get", unreachable)
+
 
 TEST_DATABASE_URL = os.getenv(
     "TEST_DATABASE_URL",

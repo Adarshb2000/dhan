@@ -19,6 +19,7 @@ from app.ai.ocr import get_ocr_provider
 from app.ai.ocr.base import OCRProvider
 from app.ai.service import process_task
 from app.config import settings
+from app.investments import scheduler as price_scheduler
 
 logger = logging.getLogger("ai-worker")
 
@@ -83,7 +84,24 @@ async def main() -> None:
     if recovered:
         logger.info("requeued %d task(s) left processing by a previous run of %s", recovered, worker_id)
 
+    price_check_every = 600.0
+    loop_time = asyncio.get_running_loop().time
+    last_price_check = loop_time()
+    price_task: asyncio.Task | None = None  # reference kept so the task is not garbage-collected
+
+    def start_price_job(startup: bool) -> None:
+        """Price refresh runs in the background (120 s cap) so the AI queue never stalls."""
+        nonlocal price_task
+        if price_task is not None and not price_task.done():
+            return
+        price_task = asyncio.create_task(price_scheduler.run_if_due_bounded(async_session_maker, startup=startup))
+
+    start_price_job(startup=True)
+
     while not shutdown.is_set():
+        if loop_time() - last_price_check >= price_check_every:
+            last_price_check = loop_time()
+            start_price_job(startup=False)
         try:
             worked = await run_once(async_session_maker, worker_id, llm, ocr)
         except Exception:  # noqa: BLE001 — keep looping through transient DB errors
@@ -102,6 +120,8 @@ async def main() -> None:
             await asyncio.wait_for(shutdown.wait(), timeout=POLL_INTERVAL)
         except asyncio.TimeoutError:
             pass
+    if price_task is not None and not price_task.done():
+        price_task.cancel()
     logger.info("ai-worker shutting down")
 
 

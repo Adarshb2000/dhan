@@ -17,7 +17,14 @@ export default function AccountCard({ account, defaultCurrency }) {
         </div>
       </div>
       <div className="account-card__balance">
-        {formatMoney(account.balance, account.currency)}
+        {account.type === 'brokerage' ? (
+          <span className="account-card__split">
+            Cash {formatMoney(account.balance, account.currency)} · Holdings{' '}
+            {formatMoney(account.holdings_value ?? 0, 'INR')}
+          </span>
+        ) : (
+          formatMoney(account.balance, account.currency)
+        )}
         <span className="account-card__secondary">
           {formatDefaultEquivalent(account.balance_in_default, account.currency, defaultCurrency)}
         </span>

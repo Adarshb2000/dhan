@@ -8,6 +8,7 @@ import Transactions from './pages/Transactions.jsx'
 import TransactionDetail from './pages/TransactionDetail.jsx'
 import Accounts from './pages/Accounts.jsx'
 import AccountDetail from './pages/AccountDetail.jsx'
+import Portfolio from './pages/Portfolio.jsx'
 import Categories from './pages/Categories.jsx'
 import Budgets from './pages/Budgets.jsx'
 import Tags from './pages/Tags.jsx'
@@ -61,6 +62,7 @@ export default function App() {
         <Route path="/transactions/:id" element={<TransactionDetail />} />
         <Route path="/accounts" element={<Accounts />} />
         <Route path="/accounts/:id" element={<AccountDetail />} />
+        <Route path="/portfolio" element={<Portfolio />} />
         <Route path="/categories" element={<Categories />} />
         <Route path="/budgets" element={<Budgets />} />
         <Route path="/tags" element={<Tags />} />

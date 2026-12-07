@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.accounts.schemas import AccountCreate, AccountUpdate
 from app.currency.service import RateUnavailable, get_rate
-from app.models import Account, Split, Transaction
+from app.models import Account, Holding, Split, Transaction
 
 ZERO = Decimal("0.00")
 TWO_DP = Decimal("0.01")
@@ -204,6 +204,12 @@ async def update_account(
             raise AccountValidationError(
                 "Account currency cannot be changed once it has transactions"
             )
+    if account.type == "brokerage" and updates.get("type", "brokerage") != "brokerage":
+        held = (
+            await session.execute(select(func.count()).select_from(Holding).where(Holding.account_id == account.id))
+        ).scalar_one()
+        if held:
+            raise AccountValidationError("A brokerage account with holdings cannot change type")
     for field, value in updates.items():
         setattr(account, field, value)
     await session.commit()

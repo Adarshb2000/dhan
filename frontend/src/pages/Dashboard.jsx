@@ -8,6 +8,7 @@ import {
   getSpendingTrend,
   getSummary,
 } from '../api/dashboard.js'
+import InvestmentsTile from '../components/dashboard/InvestmentsTile.jsx'
 import AccountStrip from '../components/dashboard/AccountStrip.jsx'
 import BudgetBars from '../components/dashboard/BudgetBars.jsx'
 import CategoryDonut from '../components/dashboard/CategoryDonut.jsx'
@@ -17,6 +18,7 @@ import TrendChart from '../components/dashboard/TrendChart.jsx'
 import EmptyState from '../components/ui/EmptyState.jsx'
 import PullToRefresh from '../components/ui/PullToRefresh.jsx'
 import Skeleton from '../components/ui/Skeleton.jsx'
+import { getPortfolio } from '../api/investments.js'
 import { useAuth } from '../context/AuthContext.jsx'
 import '../components/dashboard/Dashboard.css'
 
@@ -32,6 +34,7 @@ export default function Dashboard() {
   const [data, setData] = useState({})
   const [failed, setFailed] = useState({})
   const [loaded, setLoaded] = useState(false)
+  const [portfolio, setPortfolio] = useState(null)
 
   const loadSummary = useCallback(async (p) => {
     try {
@@ -57,6 +60,12 @@ export default function Dashboard() {
       if (res.status === 'fulfilled') next[SECTIONS[i]] = res.value
       else nextFailed[SECTIONS[i]] = true
     })
+    // Investments tile: only when the user has a brokerage account; failure just hides it.
+    if (next.accounts?.accounts?.some((a) => a.type === 'brokerage')) {
+      getPortfolio().then(setPortfolio, () => setPortfolio(null))
+    } else {
+      setPortfolio(null)
+    }
     setData((d) => ({ ...d, ...next }))
     setFailed((f) => ({ ...f, ...Object.fromEntries(SECTIONS.map((k) => [k, Boolean(nextFailed[k])])) }))
     setLoaded(true)
@@ -98,6 +107,7 @@ export default function Dashboard() {
               failed.summary && <p className="dash-error">Could not load your summary. Pull to retry.</p>
             )}
             {data.accounts && <AccountStrip data={data.accounts} />}
+            {portfolio && <InvestmentsTile portfolio={portfolio} />}
             {data.trend && <TrendChart points={data.trend} currency={currency} />}
             {data.categories && <CategoryDonut data={data.categories} />}
             {data.budgets && <BudgetBars budgets={data.budgets} currency={currency} />}

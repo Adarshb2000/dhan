@@ -36,6 +36,9 @@ export default function More() {
           <Link to="/upload" className="btn btn-ghost btn-block">
             Upload receipt
           </Link>
+          <Link to="/categories" className="btn btn-ghost btn-block">
+            Categories
+          </Link>
           <Link to="/budgets" className="btn btn-ghost btn-block">
             Budgets
           </Link>
