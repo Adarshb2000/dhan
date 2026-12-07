@@ -12,6 +12,7 @@ import Categories from './pages/Categories.jsx'
 import Budgets from './pages/Budgets.jsx'
 import Tags from './pages/Tags.jsx'
 import Splits from './pages/Splits.jsx'
+import Upload from './pages/Upload.jsx'
 import More from './pages/More.jsx'
 
 function RequireAuth({ children }) {
@@ -62,6 +63,7 @@ export default function App() {
         <Route path="/budgets" element={<Budgets />} />
         <Route path="/tags" element={<Tags />} />
         <Route path="/splits" element={<Splits />} />
+        <Route path="/upload" element={<Upload />} />
         <Route path="/more" element={<More />} />
       </Route>
 

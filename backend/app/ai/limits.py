@@ -1,4 +1,4 @@
-"""Request-size guard for POST /ai/email (pure ASGI middleware).
+"""Request-size guard for POST /ai/email and POST /ai/receipt (pure ASGI middleware).
 
 Rejects on a declared oversized Content-Length before the app runs, and counts
 actual body bytes as they stream in, so chunked requests (no Content-Length)
@@ -10,13 +10,30 @@ with a 413.
 import json
 
 EMAIL_PATH = "/ai/email"
+RECEIPT_PATH = "/ai/receipt"
 FOUR_MIB = 4 * 1024 * 1024
+ONE_MIB = 1024 * 1024
 
 
 def email_body_limit() -> int:
     from app.config import settings
 
     return int(settings.max_attachment_bytes * 1.5) + FOUR_MIB
+
+
+def receipt_body_limit() -> int:
+    """Raw multipart body: the file cap plus headroom for boundaries / form fields."""
+    from app.config import settings
+
+    return settings.max_attachment_bytes + ONE_MIB
+
+
+def _limit_for(path: str) -> int | None:
+    if path == EMAIL_PATH:
+        return email_body_limit()
+    if path == RECEIPT_PATH:
+        return receipt_body_limit()
+    return None
 
 
 class _TooLarge(Exception):
@@ -35,10 +52,10 @@ class EmailBodyLimitMiddleware:
         self.app = app
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http" or scope["method"] != "POST" or scope["path"] != EMAIL_PATH:
+        limit = _limit_for(scope["path"]) if scope["type"] == "http" and scope["method"] == "POST" else None
+        if limit is None:
             await self.app(scope, receive, send)
             return
-        limit = email_body_limit()
         for name, value in scope.get("headers", []):
             if name == b"content-length" and value.isdigit() and int(value) > limit:
                 await _send_413(send)

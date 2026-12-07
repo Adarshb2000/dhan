@@ -2,3 +2,7 @@
 # imported lazily inside provider classes so the dev venv and tests never need them.
 llama-cpp-python==0.3.2
 huggingface_hub==0.26.2
+paddlepaddle==2.6.2
+paddleocr==2.9.1
+pdf2image==1.17.0
+pillow-heif==0.20.3

@@ -1,127 +1,88 @@
-# NEXT_TASK.md — Phase 5: AI Ingestion (SMS & Email) + Worker Loop
+# NEXT_TASK.md — Phase 6: Receipts, OCR Plumbing, PDF Passwords, Transaction Matching
 
 > Ephemeral. Overwritten on every handoff. Read `PROJECT_STATE.md` first.
 
-## FIX ROUND 2 (2026-12-07)
+## FIX ROUND (2026-12-07)
 
-Fix-round items 1–10 are verified. One blocker remains, plus three nits.
+The reviewer **approved** Phase 6 (335 tests, clean build). Fix these, test each backend item, re-stage, and do not commit.
 
-1. **Blocker: the idle sweep steals in-flight tasks from other workers, which double-books.** With the default `AI_WORKER_SINGLE_INSTANCE=true`, every idle iteration requeues **all** `processing` tasks. In the reproduced case, worker A requeued and re-processed B's in-flight SMS, and that one SMS produced 2 transactions.
-   **Ruling:**
-   - Idle iterations use **per-id** recovery only (`single_instance=False` behaviour).
-   - The requeue-everything sweep runs **once at startup** only.
-   - `complete()`/`fail()` take `worker_id` and update `WHERE id=:id AND status='processing' AND claimed_by=:worker_id`. If 0 rows are updated, they raise and the session rolls back, so a stolen task can never commit a second transaction.
-   - Tests:
-     - Two worker ids, default true, task claimed by B: A's idle iteration does not requeue it.
-     - B's task requeued and claimed by A: B's `complete()` raises and leaves no transaction behind. A completes normally, so the SMS has exactly 1 transaction.
-2. **Nit:** replace the `BaseHTTPMiddleware` in `ai/limits.py` with a **pure ASGI** middleware. For `POST /ai/email` it rejects on an oversized `Content-Length` up front. It also wraps `receive`, counts body bytes, and returns 413 once over the limit, which covers chunked requests.
-3. **Nit:** limit = `max_attachment_bytes * 1.5 + 4 MiB`. That leaves room for a max wrapped attachment plus a large JSON-escaped body.
-4. **Nit:** re-apply the dot-only → `attachment` rule **after** truncation (`"."*160 + "x"*30` must not become 150 dots).
-
-## FIX ROUND — Review Feedback (2026-12-07)
-
-The reviewer **approved** (227 tests, no blockers) but listed small issues. Fix all of them, add a test for each backend item, re-stage, and do not commit.
-
-1. **Long attachment filename leads to a 500 and an orphan directory** (`ai/service.py`). Truncate `safe_name` to 150 chars, keeping the extension. Move `to_thread(_write_files)` inside the same try/except that `rmtree`s the task directory. Map `OSError` to a clean error: 413 for ENOSPC is not right, so use 507 for ENOSPC and 422 for ENAMETOOLONG or any other per-file error. Test: a 300-char name gets saved truncated, and nothing is left behind when a write fails.
-2. **No request-body cap** (`ai/schemas.py`). Add `max_length = 4*ceil(max_attachment_bytes/3)+4` on `content_base64`. Also add a `Content-Length` pre-check dependency on `POST /ai/email` that returns 413 above `max_attachment_bytes*1.4 + 64 KiB` before the body is parsed.
-3. **Processing session idle-in-transaction during the LLM call** (`ai/queue.py`). `claim_next` must leave no open transaction. Drop the post-commit `refresh` (`expire_on_commit=False` already keeps attributes), or end the transaction after it. Test: `pg_stat_activity` (or `session.in_transaction()`) shows no open transaction after `claim_next` returns.
-4. **A failure-path DB error leaves the task stuck in `processing`** (`worker_main.py`). Wrap the rollback in try/except. Run `recover_own_tasks` at the start of every idle iteration.
-   **Architect addition (stale claims across container restarts):** new setting `AI_WORKER_SINGLE_INSTANCE` (default `true`, the compose topology runs one worker). When true, startup recovery requeues **all** `processing` tasks, not only this worker id's. When false, it keeps the per-id behaviour. Document it in `.env.example`. Test both modes.
-5. **`greenlet` missing for macOS arm64 dev venvs.** Change the pin in `requirements.txt` to `sqlalchemy[asyncio]==2.0.36`.
-6. **MIME line-wrapped base64 is rejected.** Strip `\r`/`\n` (only those) before `b64decode(validate=True)`. Test with `base64.encodebytes` output.
-7. `tests/test_llm_factory.py` subprocess: use `cwd=Path(__file__).resolve().parents[1]`.
-8. `openai_compat_provider`: wrap a non-dict JSON body in `LLMError`. `is_healthy` returns False on 401/403.
-9. `llamacpp_provider`: download to `MODEL_PATH`'s directory **and** filename. Use `hf_hub_download(..., local_dir=parent)` and then move/rename if the names differ, or fail clearly at startup if `MODEL_PATH`'s filename differs from the repo file.
-10. Make the tests runnable without a `.env`: have `conftest.py` `os.environ.setdefault("JWT_SECRET", "test-secret")` **before** importing the app. That is the only conftest change allowed.
+1. **Camera stream leak** (`CameraCapture.jsx`). A `getUserMedia` call that resolves after unmount, or a double click while the permission prompt is pending, leaves a live stream. Add a `mountedRef` and a `startingRef` guard, and disable the button while starting. After the await, if the component is unmounted or a stream already exists, stop the new stream's tracks and return.
+2. **Malformed AI output must never fail the task** (R5/R8).
+   - LLM dates outside 2000-01-01..today+1y are treated as missing, so the `date_assumed` path applies. Example: `"0001-01-02"` currently fails with an OverflowError in the matcher.
+   - Strip `\x00` in `app/ai/parsing.py::clean_text`, and from OCR text before storing it in `receipts.ocr_text`. Postgres rejects NUL in text and jsonb.
+   - Tests for both.
+3. **`merge_receipt_into` re-validates item categories.** Map any category id that is missing, not owned, or not a leaf to the fallback category, so a manual merge after a category deletion is not a 500. Test.
+4. **Auto-merge race.** Catch `MergeConflict` in the auto-merge path and fall back to the potential-match outcome (`completed`, `merge.merged=false`), not `failed`. Test by pre-merging the target.
+5. **Camera fallback after an await.** Do not call `fallbackRef.current.click()` after an await, because user activation may have expired. Show a visible "Use camera app" button instead.
+6. **`UploadStatus` polling.** Stop on 404, or after 5 consecutive errors, and show the error state.
 
 ## Setup
 
-Phases 1–4 are committed on `main`. Work in the worktree `.worktrees/phase-5` on branch `phase-5`, created from `main` (the architect creates it; if it is missing: `git worktree add .worktrees/phase-5 -b phase-5 main`).
-
-Backend tests: `cd backend && .venv/bin/pytest -q` against the standalone Postgres on `localhost:5432` (`paisa_test`). Do not start, stop or remove Docker containers.
+Phases 1–5 are committed on `main`. Work in `.worktrees/phase-6` on branch `phase-6` from `main` (`git worktree add .worktrees/phase-6 -b phase-6 main` if missing). Backend tests: `cd backend && .venv/bin/pytest -q` against the standalone Postgres on `localhost:5432`. Do not start/stop/remove Docker containers. Frontend: `cd frontend && npm ci && npm run build`.
 
 ## Current Goal
 
-Build the whole ingestion pipeline around the LLM: enqueue endpoints, the `ai_tasks` worker loop, the regex SMS parser, the LLM fallback/email parser wiring, and the auto-transaction creator. **LLM output quality is explicitly out of scope** — the project owner will tune prompts and the model later. Everything around the model (queue semantics, validation, failure handling, transaction creation, provider abstraction) must be production-correct, assuming the model returns what it is asked for.
+Receipt upload → worker OCR → LLM structure + categorization → match against existing transactions → auto-merge or queue for review. **OCR and LLM output quality are out of scope** (owner tunes later). Everything around them — upload validation, file handling, PDF unlocking, the OCR/LLM provider seams, matching math, merge bookkeeping that Phase 7 can undo — must be production-correct, assuming OCR returns text and the LLM returns the asked-for JSON.
 
-## Required Reading (in this order)
+## Required Reading
 
-1. `PROJECT_STATE.md` (whole file — invariants, §6a contracts).
-2. `docs/plan/phase-5-ai-sms-email.md` — the phase scope.
-3. `docs/plan/00-architecture.md` § LLM Abstraction Layer, § Project Structure (the `app/ai/` tree).
-4. `docs/plan/01-database-schema.md` § `ai_tasks`, § `transactions`.
-5. Existing code: `backend/app/ai/worker_main.py` (Phase 1 stub), `backend/app/models.py` (`AITask`, `Transaction.ai_source/ai_confidence/ai_task_id`), `backend/app/transactions/service.py` (`create_transaction`), `backend/app/config.py`.
+1. `PROJECT_STATE.md` (whole file, including the Phase 5 contracts in §6a).
+2. `docs/plan/phase-6-ai-receipts.md`.
+3. `docs/plan/01-database-schema.md` § `receipts`, § `ai_tasks`, § `transaction_components`, § `splits`.
+4. Existing `backend/app/ai/` (Phase 5: queue, service, parsers, llm/), `transactions/service.py`.
 
-## Rulings (read before writing code — these resolve gaps in the plan)
+## Rulings
 
-- **R1 — Ingestion auth.** `POST /ai/sms`, `POST /ai/email` and `GET /ai/tasks` use the normal JWT bearer (`get_current_user`). The task's `user_id` is the caller. No API keys, no unauthenticated webhooks.
-- **R2 — AI-created transactions go through `transactions.service.create_transaction`.** It gains keyword-only parameters `status="confirmed"`, `ai_source="manual"`, `ai_confidence=None`, `ai_task_id=None`. These are **not** added to `TransactionCreate` — the public API cannot set them. All leg, currency (R3/R4 from Phase 4), category and exchange-rate validation therefore applies to AI transactions exactly as to manual ones. No second insert path.
-- **R3 — Confidence → status.** `>= 0.97` → `confirmed`; otherwise → `pending_review`. "Low confidence" (`< 0.90`) is **derived** from `transactions.ai_confidence` / `ai_tasks.confidence`; no flag column. No schema change, no migration in this phase.
-- **R4 — Unresolvable outcomes complete the task without a transaction.** If no account's `last_four_digits` matches (or more than one does), or the parsed currency differs from the matched account's currency, or the parse lacks an amount: the task ends `completed` with `linked_transaction_id = NULL` and `parsed_result` carrying a machine-readable `"unlinked_reason"` (`"no_account_match"`, `"ambiguous_account_match"`, `"currency_mismatch"`, `"missing_amount"`). Phase 7's review queue will surface these. `failed` is reserved for exceptions (parser crash, LLM error, DB error).
-- **R5 — Transaction shape.** Debit → `expense`, `source_account_id` = matched account, one component for the full amount on leaf `miscellaneous/other` (look it up by `path` for that user). Credit → `income`, `destination_account_id` = matched account, no components (follow whatever Phase 2 requires for income — read `_validate_legs`). `currency` = parsed currency or, if absent, the account's currency. `date` = parsed date or the SMS `received_at` date. `description` = merchant, else a short fallback (`"SMS: <sender>"`). `ai_task_id` set; task's `linked_transaction_id` set.
-- **R6 — Worker claim protocol** (`app/ai/queue.py`):
-  - `claim_next(session, worker_id) -> AITask | None`: `SELECT ... WHERE status='queued' ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1`, set `status='processing'`, `claimed_by=worker_id`, **commit** before any processing (a short claim transaction; processing must not hold the row lock across the LLM call).
-  - `complete(session, task_id, parsed_result, confidence, linked_transaction_id)` and `fail(session, task_id, error_message)` each set `processed_at`.
-  - Processing failure: roll back the processing session, then mark `failed` in a **fresh** session so a half-written transaction never commits.
-  - On worker startup, tasks left `processing` with `claimed_by` equal to this worker's id are reset to `queued` (crash recovery). Worker id = `f"{hostname}-{pid}"`, stable for the process lifetime. Do not touch other workers' tasks.
-  - Max one concurrent LLM call per process (`asyncio.Semaphore(1)` around provider calls).
-- **R7 — LLM provider layer** (`app/ai/llm/`), per `00-architecture.md`:
-  - `base.py` `LLMProvider` Protocol: `generate`, `generate_json`, `is_healthy`, `get_model_info`, all as specified there (async except `get_model_info`).
-  - `llamacpp_provider.py`: full implementation as the plan describes (download via `huggingface_hub.hf_hub_download` if the GGUF is absent, `Llama(model_path, n_gpu_layers=settings.n_gpu_layers, n_ctx=4096)`, JSON-only system message, one retry on invalid JSON). Blocking inference runs in `asyncio.to_thread`. **`llama_cpp` and `huggingface_hub` are imported lazily inside the class**, so the backend container, the test suite and the dev venv never need them installed.
-  - `openai_compat_provider.py`: `httpx.AsyncClient` against `settings.openai_compat_base_url` / `openai_compat_api_key` / `openai_compat_model` (new settings, placeholders in `.env.example`), `/chat/completions`, JSON mode, same one-retry rule.
-  - `mock_provider.py`: deterministic; returns a canned dict keyed off the prompt content; never does inference or I/O. Tests can inject custom responses.
-  - `__init__.py`: `get_llm_provider(settings) -> LLMProvider` reading `LLM_BACKEND` (`llamacpp` | `openai_compat` | `mock`); unknown value raises at startup.
-  - The worker builds the provider **once** at startup and passes it down (DI). Parsers take `llm: LLMProvider` as a parameter; nothing under `app/ai/` except the factory imports a concrete provider.
-- **R8 — Dependencies.** Add `llama-cpp-python` and `huggingface_hub` (pinned) in a new `backend/requirements-ai.txt`. The `Dockerfile` installs it after `requirements.txt` (add `g++`/`cmake` build deps as needed). `requirements.txt` and the dev venv stay unchanged, apart from anything genuinely needed by non-AI code (there should be nothing). `PROJECT_STATE.md` §6a currently says `fetch_latest_rates` is the only outbound HTTP call; the architect amends it to also allow LLM provider classes — you do not edit `PROJECT_STATE.md`.
-- **R9 — Email attachments.** Decode base64 and save under `{settings.data_dir}/receipts/{task_id}/{safe_name}`, where `safe_name` is the basename with anything outside `[A-Za-z0-9._-]` replaced and an empty/dot-only result replaced by `attachment`. **No path traversal** (`../`, absolute paths, NUL) can escape that directory — test it. Reject a request whose decoded attachments exceed `settings.max_attachment_bytes` (default 10 MiB total) with 413, and invalid base64 with 422. Write files with blocking I/O inside `asyncio.to_thread`. The saved paths go into the task's `parsed_result.attachments` at enqueue time (or into `raw_input` JSON — pick one and document it). Creating `receipts` rows and OCR are **Phase 6**; Phase 5 only records `has_receipt_attachment` (true when any attachment is a PDF or image by extension/MIME sniff).
-- **R10 — `raw_input`** is the JSON-serialized request body (minus attachment content) so the worker can reprocess it.
+- **R1 — OCR seam.** `app/ai/ocr/` mirrors the LLM layer: `base.py` `OCRProvider` Protocol (`async extract_text(image_path) -> str`), `paddle_provider.py` (real PaddleOCR, imported lazily inside the class, blocking work in `asyncio.to_thread`), `mock_provider.py` (deterministic, test-injectable), factory `get_ocr_provider(settings)` on new setting `OCR_BACKEND` (`paddle` default | `mock`). Worker builds it once and injects it. `paddleocr`, `pdf2image` and HEIC support (`pillow-heif`) go in `requirements-ai.txt`; `poppler-utils` in the Dockerfile.
+- **R2 — Upload** (`POST /ai/receipt`, multipart, JWT). Detect type by **magic bytes**, not filename/MIME: PDF, JPEG, PNG, HEIC. Anything else → 415. Size cap `settings.max_attachment_bytes` → 413. Save to `{data_dir}/receipts/{user_id}/{uuid}.{ext}` (server-chosen name; original name only stored in `receipts.original_filename`). Create `ai_tasks(type='receipt')` + `receipts` row in one DB transaction; if the DB write fails, delete the file. Return 202. **HEIC → JPEG conversion happens in the worker**, not the upload request (keeps AI deps out of the request path); the converted file replaces `file_path`.
+- **R3 — Email attachments chain.** Phase 5 saved email attachments under `receipts/{task_id}/` and recorded their metadata (`filename`, `path`, `size`, `content_type`) in the email task's `raw_input` JSON, echoed into `parsed_result`, and flagged `has_receipt_attachment`. When an email task completes, each PDF/image attachment is enqueued as its own `receipt` task (+ `receipts` row) for the same user, moving/copying the file into the R2 layout. The email's own transaction (if any) is created first, so the receipt can match it.
+- **R4 — PDF pipeline** (`receipt_processor.py`): `pdfplumber` text extraction; if encrypted, try candidates in order: `""`, DOB as `DDMMYYYY`, `DD-MM-YYYY`, `YYYYMMDD`, `DDMM`, lowercase first name, lowercase full name without spaces, first-name+`DDMM`, first-name+`YYYY`, first-four-letters-of-name (upper)+`DDMM` (the common Indian bank-statement pattern). Generate candidates only from fields that exist. Record `is_password_protected`, and `password_used` = the **pattern name** (e.g. `"dob_ddmmyyyy"`), not the literal password — stricter than the schema note, deliberate. All candidates fail → task `completed` with `unlinked_reason="pdf_locked"`, no transaction. No text after unlock → rasterise (`pdf2image`) → OCR provider. `pdfplumber` and `pypdf` (to build encrypted fixtures in tests) are added to `requirements.txt` / `requirements-dev.txt` respectively — these are deterministic, not AI, and must be tested for real.
+- **R5 — LLM passes.** Pass 1 structure (`{store_name, date, total_amount, currency, items[{name, quantity, unit_price, total}], tax, discount}`), Pass 2 categorization (`categorizer.py`: user's **leaf** category paths as context; any returned path that is not one of the user's leaves → `expenses/miscellaneous/other`). Validate everything: amounts → `Decimal` or missing; never crash the task on malformed output.
+- **R6 — Matching** (`transaction_matcher.py`, pure scoring function + one query): candidates = same user, `type='expense'`, status `confirmed` or `pending_review`, **not** already merged with a receipt (see R7), amount within ±5% of receipt total, date within ±3 days, same account if one is determinable. Score per the plan table (exact+same day 0.99, exact+±1 day 0.95, otherwise within window 0.85); "exact" = equal after 2dp quantisation. Best score wins; ties → no auto-merge (send to review). One SQL query, scoring in Python.
+- **R7 — Merge bookkeeping (no schema change).** Merge must be reversible by Phase 7's unmerge, and there is no column for it. Therefore:
+  - The receipt's `ai_tasks` row is the merge record: `matched_transaction_id` = target, and `parsed_result.merge = {"merged": true, "auto": bool, "merged_at": iso, "previous_components": [{category_id, amount, description}], "previous_status": "...", "added_component_ids": [...]}`.
+  - Merge **replaces** the target's components with the receipt's categorized items. The target's `total_amount` (the bank amount) is authoritative and never changes: if items sum below it, add a balancing component (`description="Tax/fees/rounding"`, `expenses/miscellaneous/other`); if above, scale items down proportionally in `Decimal`, last item absorbing the rounding remainder, so components always sum exactly to `total_amount`.
+  - **A target with any splits is never merged** (splits FK its components). It goes to review as a potential match instead; Phase 7's manual merge returns 409 for it.
+  - Auto-merge (score ≥ 0.97) sets target status `confirmed`. Score 0.90–0.97: no merge; task completes with `matched_transaction_id` set and `parsed_result.merge.merged = false` (potential match for review), and **no** new transaction. Score < 0.90 or no candidate: create a new `pending_review` expense via `create_transaction` (R2 of Phase 5) with the categorized items as components; its account is the account matched by last four digits when the receipt text shows a card number (reuse Phase 5's matcher). Do **not** guess an account otherwise: complete with `unlinked_reason="no_account"` and no transaction. Phase 7's review queue lets the user pick the account.
+  - Write a pure helper `merge_receipt_into(session, task, target)` and `unmerge_receipt(session, task)` (the latter used by Phase 7 but implemented and tested now, since it is the proof R7 is reversible).
+- **R7b — Same queue rules as Phase 5.** Receipt processing uses the existing claim/complete/fail protocol and `commit=False` path so a task and its transaction or merge commit atomically.
+- **R8 — Statuses.** Receipt task `failed` only on exceptions (bad file, OCR crash, DB error). Every business outcome is `completed` with either `linked_transaction_id`, `matched_transaction_id`, or an `unlinked_reason`.
 
 ## Action Items
 
-### A. Enqueue side — `app/ai/{router,schemas,service}.py`
-1. `POST /ai/sms` `{sender, body, received_at}` → insert `ai_tasks(type='sms', status='queued')`, return `202` with the task. No parsing in the request.
-2. `POST /ai/email` `{from, subject, body, attachments:[{filename, content_base64}]}` (alias `from` in Pydantic) → save attachments (R9), enqueue `type='email'`, `202`.
-3. `GET /ai/tasks?status=&type=&limit=&offset=` → user-scoped list, newest first, plus `GET /ai/tasks/{id}` (404 for another user's task).
-4. Mount the router in `main.py`.
+### Backend
+1. `POST /ai/receipt` (R2), `GET /ai/receipts/{task_id}/file` (stream the stored file to its owner only; 404 otherwise; used by Phase 7's viewer).
+2. `app/ai/ocr/` (R1). 3. `receipt_processor.py` (R4). 4. `categorizer.py` (R5). 5. `transaction_matcher.py` (R6, R7). 6. Wire `receipt` into `service.process_task` (replace the Phase 5 `NotImplementedError`), plus the email→receipt chain (R3).
+7. Config/env/compose: `OCR_BACKEND`, Dockerfile system deps.
 
-### B. Worker side
-5. `app/ai/llm/` per R7.
-6. `app/ai/queue.py` per R6.
-7. `app/ai/sms_parser.py` — `parse_sms(sender, body, received_at, llm) -> ParsedTxn` (a small dataclass/Pydantic model: amount `Decimal`, type `debit|credit`, last_four, merchant, date, currency, balance_after, confidence, source `regex|llm`). Regex layer for HDFC, SBI, ICICI, Axis, Kotak (debit and credit each, at least), `Decimal` amounts with Indian grouping (`1,23,456.78`), `Rs`/`Rs.`/`INR`/`₹` prefixes, confidence 0.99. LLM fallback otherwise; confidence = fraction of required fields (`amount`, `type`, `last_four`, `date`) present, scaled so a complete LLM parse lands at 0.95 (i.e. `pending_review`, never auto-confirmed). LLM output is validated (bad amount/date → treated as missing, never an exception that crashes the task).
-8. `app/ai/email_parser.py` — `parse_email(subject, body, attachments, llm) -> ParsedTxn`; strip HTML to text with the stdlib (`html.parser`), no new dep; same confidence rule as the LLM fallback; sets `has_receipt_attachment`.
-9. `app/ai/service.py` — `process_task(session, task, llm) -> (parsed_result, confidence, linked_transaction_id)`: dispatch on `type` (`receipt` → raise `NotImplementedError("Phase 6")` so it is marked failed with a clear message), account matching by `last_four_digits` scoped to `task.user_id` among non-`splits` accounts, then R4/R5.
-10. `app/ai/worker_main.py` — replace the stub: build provider once, crash-recover (R6), loop `claim_next` → `process_task` → `complete`/`fail`, sleep `POLL_INTERVAL` only when the queue is empty, graceful SIGTERM/SIGINT shutdown (finish the current task, then exit). Keep it importable without side effects (main guarded).
+### Frontend
+8. `pages/Upload.jsx` (route `/upload`, repo naming convention) with `components/upload/{CameraCapture,FileUpload,UploadStatus}.jsx` + one `Upload.css`: camera via `getUserMedia` (with a graceful fallback to `<input type="file" accept="image/*" capture="environment">` when unavailable/denied), library picker, drag-and-drop file picker (PDF/images), upload progress via axios `onUploadProgress`, then a status card polling `GET /ai/tasks/{id}` every 2s until `completed`/`failed` (stop polling on unmount), showing outcome: merged into X / potential match / new pending transaction / unlinked reason / error.
+9. Entry points: a floating action button in `AppShell` (hidden on `/upload`), and a link in `More.jsx`. BottomNav stays at five tabs.
+10. API client `frontend/src/api/ai.js` on the existing axios instance. No new npm deps.
 
-### C. Config
-11. `config.py` + `.env.example`: `n_gpu_layers`, `openai_compat_base_url`, `openai_compat_api_key`, `openai_compat_model`, `max_attachment_bytes`. `docker-compose.yml`: pass the new vars to `ai-worker`.
+### Tests (mock OCR + mock LLM; no network, no model)
+11. Upload: magic-byte detection (a `.jpg`-named PDF is a PDF; a renamed text file → 415), size cap, storage path layout, receipts+task rows, file removed when the DB insert fails, auth/404 scoping on the file endpoint.
+12. PDF: plain text PDF extracts; encrypted fixtures (built with `pypdf` in the test) unlock with each candidate pattern and record the pattern name; unknown password → `pdf_locked`; text-less PDF falls through to the OCR provider (mock asserts it was called).
+13. Matching: each score band; ±5% / ±3 day boundaries inclusive; ties → no auto-merge; already-merged transactions and other users' transactions never candidates; split-bearing target never merged.
+14. Merge/unmerge: components replaced and sum exactly to `total_amount` in both under- and over-sum cases; category aggregation reflects the new components; `unmerge_receipt` restores the exact previous components and status, and aggregation returns to its prior values; balance unchanged throughout (total_amount untouched).
+15. Email with a PDF attachment → email transaction + chained receipt task that matches it.
+16. Every existing test still passes.
 
-### D. Tests — `backend/tests/` (all with `LLM_BACKEND=mock` / injected mock; zero network, zero model)
-12. `test_ai_enqueue.py`: SMS/email enqueue returns 202 + queued row, no parsing happened; auth required (401); `GET /ai/tasks` scoping (other user → 404 / absent); attachment save path, traversal attempts (`../../etc/passwd`, `/abs`, `..`, empty) stay inside `receipts/{task_id}/`; oversize → 413; bad base64 → 422. Use `tmp_path` for `data_dir`.
-13. `test_sms_parser.py`: one realistic debit + credit sample per bank → regex hit, 0.99, exact `Decimal` amount, last four, type; Indian grouping; unknown format → LLM fallback via mock (confidence ≤ 0.95); garbage LLM output → missing fields, no exception.
-14. `test_ai_worker.py`: `claim_next` sets processing + claimed_by and commits; two concurrent sessions claim two different tasks (SKIP LOCKED) and never the same one; end-to-end `process_task` for a regex SMS on a matching account → **confirmed** expense on `miscellaneous/other`, account balance drops; LLM-fallback SMS → `pending_review`, balance **unchanged** (pending is not confirmed); credit → income; no match / ambiguous / currency mismatch / missing amount → completed, no transaction, correct `unlinked_reason`; exception mid-processing → `failed` with message and **no** transaction row left behind; crash recovery requeues only this worker's `processing` tasks; `receipt` task → failed "Phase 6"; another user's account with the same last four is never matched.
-15. `test_llm_factory.py`: factory returns each provider class for its env value (constructing `LlamaCppProvider` must not be required — assert class selection without loading a model, e.g. factory returns the class or constructs lazily); unknown backend raises; importing `app.ai.llm` does not import `llama_cpp`.
-16. Every existing test still passes unchanged.
+## Constraints
 
-## Constraints (violating any = rejection)
-
-- No schema change, no migration, no new column.
-- No Redis/Celery/threads-as-queue: the `ai_tasks` table is the queue.
-- Invariant 3: no `Llama(...)` or model HTTP outside a provider class; parsers receive the provider by injection.
-- No float money: amounts are `Decimal` from regex capture through to the transaction.
-- All DB access async; blocking work (inference, file writes) in `asyncio.to_thread`.
-- Every query scoped by user; foreign resources are 404.
-- Module shape: router/schemas/service; routers hold no logic; services import no FastAPI types.
-- No Phase 6+ work: no `receipts` rows, no OCR, no matching engine, no review endpoints, no frontend changes.
+- No schema change/migration. No Redis/Celery. Invariants 1–4 hold.
+- OCR/LLM only through injected providers; heavy libs imported lazily, never needed by tests or the dev venv.
+- No float money. Async DB; blocking I/O in `asyncio.to_thread`.
+- User scoping everywhere; foreign resources 404; files served only to their owner.
+- No Phase 7 work beyond `unmerge_receipt` itself: no review endpoints, no review UI.
 - Do not touch `PROJECT_SUMMARY.md`, `docs/plan/**`, `PROJECT_STATE.md`, `NEXT_TASK.md`, `.claude/`, `.opencode/`.
 
 ## Verification Before You Stage
 
-1. Full `pytest` green.
-2. `python -c "import app.ai.worker_main"` works in the dev venv (no `llama_cpp` installed).
-3. With `LLM_BACKEND=mock`, run the worker locally against a dev DB (or a test that drives one loop iteration) and show a queued SMS becoming a confirmed transaction.
-4. `grep -rn "llama_cpp\|huggingface_hub" backend/app` → only inside `llamacpp_provider.py`, inside function/method bodies.
-5. Self-review the full diff against Rulings and Constraints.
+1. `pytest` green; `npm run build` clean.
+2. `python -c "import app.ai.worker_main"` in the dev venv without paddle/llama installed.
+3. Self-review the diff against Rulings/Constraints.
 
 ## When Done
 
-`git add -A` in `.worktrees/phase-5`. **Do not commit.**
+`git add -A` in `.worktrees/phase-6`. **Do not commit.**

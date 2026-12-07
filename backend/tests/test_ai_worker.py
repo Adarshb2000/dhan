@@ -331,11 +331,11 @@ async def test_llm_error_fails_task(maker, user_auth, acct):
     assert task.status == "failed" and "model offline" in task.error_message
 
 
-async def test_receipt_task_fails_with_phase6_message(maker, user_auth):
+async def test_receipt_task_without_ocr_provider_fails(maker, user_auth):
     task_id = await add_task(maker, uid(user_auth), type_="receipt", raw={})
     await run_once(maker, "w1", MockProvider())
     task = await reload_task(maker, task_id)
-    assert task.status == "failed" and "Phase 6" in task.error_message
+    assert task.status == "failed" and "OCR provider" in task.error_message
 
 
 async def test_run_once_on_empty_queue(maker):

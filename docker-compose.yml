@@ -44,6 +44,7 @@ services:
       OPENAI_COMPAT_API_KEY: ${OPENAI_COMPAT_API_KEY:-}
       OPENAI_COMPAT_MODEL: ${OPENAI_COMPAT_MODEL:-}
       MAX_ATTACHMENT_BYTES: ${MAX_ATTACHMENT_BYTES:-10485760}
+      OCR_BACKEND: ${OCR_BACKEND:-paddle}
       DATA_DIR: ${DATA_DIR:-/data}
     volumes:
       - ./backend:/app
@@ -79,6 +80,7 @@ services:
       OPENAI_COMPAT_API_KEY: ${OPENAI_COMPAT_API_KEY:-}
       OPENAI_COMPAT_MODEL: ${OPENAI_COMPAT_MODEL:-}
       MAX_ATTACHMENT_BYTES: ${MAX_ATTACHMENT_BYTES:-10485760}
+      OCR_BACKEND: ${OCR_BACKEND:-paddle}
       DATA_DIR: ${DATA_DIR:-/data}
     volumes:
       - ./backend:/app

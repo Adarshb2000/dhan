@@ -69,6 +69,7 @@ async def complete(
     parsed_result: dict,
     confidence: float | Decimal | None,
     linked_transaction_id: uuid.UUID | None,
+    matched_transaction_id: uuid.UUID | None = None,
 ) -> None:
     """Mark completed and COMMIT — together with anything the caller flushed
     on this session (e.g. the auto-created transaction), atomically.
@@ -85,6 +86,7 @@ async def complete(
             parsed_result=parsed_result,
             confidence=confidence,
             linked_transaction_id=linked_transaction_id,
+            matched_transaction_id=matched_transaction_id,
             error_message=None,
             processed_at=func.now(),
         ),

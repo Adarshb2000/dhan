@@ -64,18 +64,30 @@ def parse_amount(value: Any) -> Decimal | None:
     return amount
 
 
+MIN_DATE = Date(2000, 1, 1)
+
+
 def parse_iso_date(value: Any) -> Date | None:
+    """Date within 2000-01-01..today+1y, else None (implausible LLM dates are missing)."""
     if not isinstance(value, str):
         return None
     value = value.strip()
+    parsed: Date | None = None
     try:
-        return Date.fromisoformat(value[:10])
+        parsed = Date.fromisoformat(value[:10])
     except ValueError:
-        pass
+        try:
+            parsed = datetime.fromisoformat(value).date()
+        except ValueError:
+            return None
+    today = Date.today()
     try:
-        return datetime.fromisoformat(value).date()
-    except ValueError:
+        max_date = today.replace(year=today.year + 1)
+    except ValueError:  # Feb 29
+        max_date = today.replace(year=today.year + 1, day=28)
+    if parsed < MIN_DATE or parsed > max_date:
         return None
+    return parsed
 
 
 def clean_last_four(value: Any) -> str | None:
@@ -105,7 +117,7 @@ def clean_currency(value: Any) -> str | None:
 def clean_text(value: Any, limit: int = 200) -> str | None:
     if not isinstance(value, str):
         return None
-    text = " ".join(value.split())
+    text = " ".join(value.replace("\x00", "").split())
     return text[:limit] or None
 
 

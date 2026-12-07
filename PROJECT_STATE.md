@@ -113,10 +113,14 @@ Violating any of these is an automatic code-review rejection.
   - Every AI-created transaction goes through `transactions.service.create_transaction(..., status=, ai_source=, ai_confidence=, ai_task_id=, commit=False)`. These kwargs are keyword-only and not in `TransactionCreate`. With `commit=False` the transaction is only flushed. `queue.complete()` commits it **atomically with the task row**.
   - Queue API (`app/ai/queue.py`): `claim_next(session, worker_id)` (SKIP LOCKED, commits, leaves no open transaction), `complete(session, task_id, worker_id, ...)`, `fail(session, task_id, worker_id, msg)`. Both are guarded by `status='processing' AND claimed_by=worker_id`. They raise `TaskLost` (after rollback) when the worker no longer owns the task. Idle recovery is per worker id. The requeue-everything sweep runs only at startup and only when `AI_WORKER_SINGLE_INSTANCE=true`.
   - Confidence: `>= 0.97` → `confirmed`, else `pending_review`. Low confidence (`< 0.90`) is derived, with no column. A complete LLM parse caps at 0.95, so it is never auto-confirmed.
-  - A business outcome without a transaction is `completed` with `parsed_result.unlinked_reason`. Values so far: `no_account_match`, `ambiguous_account_match`, `currency_mismatch`, `missing_amount`, `missing_type`. `failed` means an exception only.
+  - A business outcome without a transaction is `completed` with `parsed_result.unlinked_reason`. Values so far: `no_account_match`, `ambiguous_account_match`, `currency_mismatch`, `missing_amount`, `missing_type` (Phase 5); `no_account`, `pdf_locked`, `no_text` (Phase 6). `failed` means an exception only.
   - The fallback category is the leaf at path `expenses/miscellaneous/other`, also used for income components (`_validate_legs` requires one). Account matching uses `last_four_digits` among the user's active, non-`splits` accounts.
   - Email attachments are saved under `{data_dir}/receipts/{task_id}/{safe_name}`. Their metadata (`filename`, `path`, `size`, `content_type`) lives in `raw_input` JSON and is echoed into `parsed_result`, together with `has_receipt_attachment`.
-  - Parsers and processors take an injected `LLMProvider` (worker wraps it in `SerializedLLM`, one call at a time). Only `app/ai/llm/__init__.py` imports concrete providers.
+  - Parsers and processors take an injected `LLMProvider` or `OCRProvider` (worker wraps it in `SerializedLLM`, one call at a time). Only `app/ai/llm/__init__.py` imports concrete providers.
+
+  - **Receipt merge contract** (Phase 6): the receipt's `ai_tasks` row is the merge record. It carries `matched_transaction_id` and `parsed_result.merge` = `{merged, auto, merged_at, previous_components, previous_status, status_after, added_component_ids, score, tie, candidate_ids, has_splits}`. `transaction_matcher.merge_receipt_into` replaces the target's components; they always sum exactly to the unchanged `total_amount`. Item categories are re-validated, with the fallback for anything invalid. A split-bearing target is never merged. `unmerge_receipt` restores the exact previous components and status. It refuses (`MergeConflict`) if splits exist, components changed, or status differs from `status_after`. `parsed_result` JSONB is always updated by reassigning a new dict.
+  - Receipt files live at `{data_dir}/receipts/{user_id}/{uuid}.{ext}` and are served only through `GET /ai/receipts/{task_id}/file` (owner-only, path-contained). `receipts.password_used` stores the pattern **name**, never the password.
+  - `parse_iso_date` treats dates outside 2000-01-01..today+1y as missing.
 
 ---
 
@@ -145,7 +149,7 @@ LLM and OCR **output quality** is out of scope until the owner revisits it. Phas
 | 3 | Category tree (drag & drop), net-of-split aggregation, budgets, tags | **Done** — commit `246408a` (branch `phase-3`, approved after one rejection round: root-category sibling queries unscoped by `user_id` — cross-tenant `sort_order` corruption; `get_budget_progress` private with a different signature than the documented contract) |
 | 4 | Splits, multi-currency (Frankfurter API), UI polish | **Done** — branch `phase-4`, fast-forwarded to `main` (approved after four rejection rounds: cross-currency settlement, missing R3/R4 validation, edits orphaning splits, settled-split ledger corruption via delete/reprice, per-split rounding, settle row lock) |
 | 5 | AI: SMS/email ingestion, `ai_tasks` worker loop, regex + LLM parsing | **Done** — branch `phase-5`, fast-forwarded to `main` (approved; two fix rounds: attachment hardening, idle-in-transaction, cross-worker task stealing → double booking) |
-| 6 | AI: receipts, PaddleOCR, PDF password inference, transaction matching | **In progress** — branch `phase-6` |
-| 7 | AI review queue: approve/edit/discard, merge/unmerge | Not started |
+| 6 | AI: receipts, PaddleOCR, PDF password inference, transaction matching | **Done** — branch `phase-6`, fast-forwarded to `main` (approved; one fix round: camera stream leak, malformed AI output, auto-merge race, unmerge status guard) |
+| 7 | AI review queue: approve/edit/discard, merge/unmerge | **In progress** — branch `phase-7` |
 | 8 | Dashboard analytics + PWA polish | Not started |
 | 9 | Casino module (V2) | Not started |

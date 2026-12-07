@@ -1,0 +1,132 @@
+.upload-options {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.upload-camera,
+.upload-drop,
+.upload-status,
+.upload-progress {
+  padding: var(--space-5);
+  border-radius: var(--radius-lg);
+}
+
+.upload-camera {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.upload-camera__video {
+  width: 100%;
+  max-height: 55vh;
+  border-radius: var(--radius-md);
+  background: #000;
+  object-fit: cover;
+}
+
+.upload-camera__actions {
+  display: flex;
+  gap: var(--space-3);
+}
+
+.upload-drop {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  text-align: center;
+  border: 2px dashed var(--border-subtle);
+  transition: border-color 0.2s ease, background 0.2s ease;
+}
+
+.upload-drop--active {
+  border-color: var(--accent-cyan);
+}
+
+.upload-drop__title {
+  font-weight: 700;
+}
+
+.upload-drop__hint {
+  color: var(--text-muted);
+  font-size: var(--font-size-xs);
+  margin-bottom: var(--space-2);
+}
+
+.upload-progress {
+  position: relative;
+  overflow: hidden;
+}
+
+.upload-progress__bar {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--accent-gradient);
+  opacity: 0.25;
+  transition: width 0.2s ease;
+}
+
+.upload-progress__label {
+  position: relative;
+  font-size: var(--font-size-sm);
+}
+
+.upload-status {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-3);
+}
+
+.upload-status__title {
+  font-weight: 700;
+  font-size: var(--font-size-lg);
+}
+
+.upload-status__title--success {
+  color: var(--success, #34d399);
+}
+
+.upload-status__title--error {
+  color: var(--danger, #f87171);
+}
+
+.upload-status__title--warning {
+  color: var(--warning, #fbbf24);
+}
+
+.upload-status__title--info {
+  color: var(--accent-cyan);
+}
+
+.upload-status__detail {
+  color: var(--text-secondary);
+  font-size: var(--font-size-sm);
+}
+
+.upload-error {
+  color: var(--danger, #f87171);
+  font-size: var(--font-size-sm);
+}
+
+.upload-fab {
+  position: fixed;
+  right: var(--space-4);
+  bottom: calc(var(--bottom-nav-height) + env(safe-area-inset-bottom) + var(--space-4));
+  width: 56px;
+  height: 56px;
+  border-radius: var(--radius-full);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--accent-gradient);
+  color: #0b1020;
+  font-size: 28px;
+  line-height: 1;
+  font-weight: 700;
+  box-shadow: 0 6px 20px rgba(34, 211, 238, 0.35);
+  z-index: 90;
+  -webkit-tap-highlight-color: transparent;
+}

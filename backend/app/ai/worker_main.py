@@ -15,6 +15,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.ai import queue
 from app.ai.llm import get_llm_provider
 from app.ai.llm.base import LLMProvider, SerializedLLM
+from app.ai.ocr import get_ocr_provider
+from app.ai.ocr.base import OCRProvider
 from app.ai.service import process_task
 from app.config import settings
 
@@ -24,7 +26,10 @@ POLL_INTERVAL = float(settings.ai_worker_poll_interval or 15)
 
 
 async def run_once(
-    session_maker: async_sessionmaker[AsyncSession], worker_id: str, llm: LLMProvider
+    session_maker: async_sessionmaker[AsyncSession],
+    worker_id: str,
+    llm: LLMProvider,
+    ocr: OCRProvider | None = None,
 ) -> bool:
     """Claim and process at most one task. Returns False if the queue was empty."""
     async with session_maker() as session:
@@ -33,8 +38,10 @@ async def run_once(
             return False
         task_id, task_type = task.id, task.type
         try:
-            parsed_result, confidence, linked_id = await process_task(session, task, llm)
-            await queue.complete(session, task_id, worker_id, parsed_result, confidence, linked_id)
+            parsed_result, confidence, linked_id = await process_task(session, task, llm, ocr)
+            await queue.complete(
+                session, task_id, worker_id, parsed_result, confidence, linked_id, task.matched_transaction_id
+            )
             logger.info("task %s (%s) completed, linked transaction %s", task_id, task_type, linked_id)
         except Exception as exc:  # noqa: BLE001 — any processing error fails the task, not the worker
             # Discard everything the processing session wrote (no half-written
@@ -66,6 +73,7 @@ async def main() -> None:
 
     worker_id = queue.make_worker_id()
     llm = SerializedLLM(get_llm_provider(settings))  # built once; max 1 LLM call in flight
+    ocr = get_ocr_provider(settings)  # built once; heavy engine loads lazily on first receipt
     logger.info("ai-worker %s started (poll interval %.0fs, model %s)", worker_id, POLL_INTERVAL, llm.get_model_info())
     if not await llm.is_healthy():
         logger.warning("LLM provider reported unhealthy at startup; regex-parsed SMS still work")
@@ -77,7 +85,7 @@ async def main() -> None:
 
     while not shutdown.is_set():
         try:
-            worked = await run_once(async_session_maker, worker_id, llm)
+            worked = await run_once(async_session_maker, worker_id, llm, ocr)
         except Exception:  # noqa: BLE001 — keep looping through transient DB errors
             logger.exception("worker iteration failed")
             worked = False

@@ -10,6 +10,7 @@ import base64
 import binascii
 import errno
 import json
+import logging
 import re
 import shutil
 import uuid
@@ -20,19 +21,22 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.ai.email_parser import parse_email
+from app.ai.categorizer import DEFAULT_CATEGORY_PATH
+from app.ai.email_parser import is_receipt_attachment, parse_email
 from app.ai.llm.base import LLMProvider
+from app.ai.ocr.base import OCRProvider
 from app.ai.parsing import ParsedTxn
+from app.ai.receipt_processor import detect_file_type, process_receipt
 from app.ai.schemas import EmailIn, SmsIn
 from app.ai.sms_parser import parse_sms
 from app.config import settings
-from app.models import Account, AITask, Category, User
+from app.models import Account, AITask, Category, Receipt, User
 from app.transactions import service as tx_service
 from app.transactions.schemas import ComponentCreate, TransactionCreate
 
 CONFIRM_THRESHOLD = Decimal("0.97")
-DEFAULT_CATEGORY_PATH = "expenses/miscellaneous/other"  # Miscellaneous > Other
 TWO_DP = Decimal("0.01")
+logger = logging.getLogger(__name__)
 
 
 class AIError(Exception):
@@ -49,6 +53,10 @@ class AttachmentTooLarge(AIError):
 
 class InvalidAttachment(AIError):
     """Attachment is not valid base64, or cannot be stored as given (422)."""
+
+
+class UnsupportedFileType(AIError):
+    """Upload is not a PDF / JPEG / PNG / HEIC by magic bytes (415)."""
 
 
 class StorageFull(AIError):
@@ -189,6 +197,135 @@ async def enqueue_email(session: AsyncSession, user_id: uuid.UUID, data: EmailIn
         raise
 
 
+# --------------------------------------------------------------------------- receipts
+
+
+_MEDIA_TYPES = {".pdf": "application/pdf", ".jpg": "image/jpeg", ".png": "image/png", ".heic": "image/heic"}
+
+
+def _receipts_root() -> Path:
+    return Path(settings.data_dir) / "receipts"
+
+
+def _display_name(name: str | None) -> str:
+    """Basename of the client-supplied name, control chars removed, for display only."""
+    base = re.split(r"[\\/]", name or "")[-1]
+    base = "".join(ch for ch in base if ch.isprintable()).strip()
+    return (base or "receipt")[:255]
+
+
+def new_receipt_rows(
+    user_id: uuid.UUID, file_path: str, file_type: str, original_filename: str
+) -> tuple[AITask, Receipt]:
+    task = AITask(id=uuid.uuid4(), user_id=user_id, type="receipt", status="queued")
+    receipt = Receipt(
+        ai_task_id=task.id, file_path=file_path, file_type=file_type, original_filename=_display_name(original_filename)
+    )
+    return task, receipt
+
+
+def _write_receipt_file(path: Path, content: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+
+
+async def upload_receipt(session: AsyncSession, user_id: uuid.UUID, filename: str | None, content: bytes) -> AITask:
+    """Validate by magic bytes + size, store under receipts/{user_id}/{uuid}.{ext}, and
+    create the receipt task + row in ONE DB transaction (file removed if it fails)."""
+    if len(content) > settings.max_attachment_bytes:
+        raise AttachmentTooLarge(f"File exceeds {settings.max_attachment_bytes} bytes")
+    detected = detect_file_type(content[:16])
+    if detected is None:
+        raise UnsupportedFileType("Only PDF, JPEG, PNG and HEIC files are accepted")
+    ext, file_type = detected
+    path = _receipts_root() / str(user_id) / f"{uuid.uuid4()}.{ext}"
+    try:
+        await asyncio.to_thread(_write_receipt_file, path, content)
+    except OSError as exc:
+        await asyncio.to_thread(path.unlink, True)
+        if exc.errno == errno.ENOSPC:
+            raise StorageFull("Out of storage space") from exc
+        raise InvalidAttachment(f"File could not be stored: {exc.strerror or exc}") from exc
+    try:
+        task, receipt = new_receipt_rows(user_id, str(path), file_type, filename or "")
+        session.add(task)
+        await session.flush()  # task row first: receipts.ai_task_id FK
+        session.add(receipt)
+        await session.commit()
+    except BaseException:
+        await session.rollback()
+        await asyncio.to_thread(path.unlink, True)
+        raise
+    await session.refresh(task)
+    return task
+
+
+async def get_receipt_file(session: AsyncSession, user_id: uuid.UUID, task_id: uuid.UUID) -> tuple[Path, str]:
+    """(path, media_type) of the stored file, only for its owner. Anything else -> 404."""
+    receipt = (
+        await session.execute(
+            select(Receipt)
+            .join(AITask, AITask.id == Receipt.ai_task_id)
+            .where(AITask.id == task_id, AITask.user_id == user_id)
+        )
+    ).scalar_one_or_none()
+    if receipt is None:
+        raise AITaskNotFound("Receipt not found")
+    path = Path(receipt.file_path).resolve()
+    if not path.is_relative_to(_receipts_root().resolve()) or not await asyncio.to_thread(path.is_file):
+        raise AITaskNotFound("Receipt not found")
+    return path, _MEDIA_TYPES.get(path.suffix.lower(), "application/octet-stream")
+
+
+def _copy_receipt_file(src: Path, dst: Path) -> tuple[str, str] | None:
+    """Blocking. Copy an email attachment into the receipts/{user_id} layout.
+    Returns (new path, receipts.file_type), or None if unsupported/missing."""
+    try:
+        with src.open("rb") as fh:
+            detected = detect_file_type(fh.read(16))
+    except FileNotFoundError:
+        return None
+    if detected is None:
+        return None
+    dst = dst.with_suffix("." + detected[0])
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(src, dst)
+    return str(dst), detected[1]
+
+
+async def _chain_receipts(session: AsyncSession, task: AITask, attachments: list[dict]) -> list[str]:
+    """Enqueue each PDF/image email attachment as its own receipt task (same user).
+
+    Rows are only added to the session: they commit atomically with the email
+    task, after the email's own transaction was flushed. Destination names are
+    deterministic (uuid5), so a retried task overwrites instead of leaking files."""
+    task_root = (_receipts_root() / str(task.id)).resolve()
+    created: list[str] = []
+    for att in attachments:
+        if not is_receipt_attachment(att) or not att.get("path"):
+            continue
+        src = Path(att["path"]).resolve()
+        if src.parent != task_root:  # only files the enqueue step stored for THIS task
+            logger.warning("email task %s: attachment path outside its directory skipped", task.id)
+            continue
+        dst = _receipts_root() / str(task.user_id) / str(uuid.uuid5(task.id, src.name))
+        try:
+            copied = await asyncio.to_thread(_copy_receipt_file, src, dst)
+        except OSError:
+            logger.exception("email task %s: could not copy attachment %s", task.id, src.name)
+            continue
+        if copied is None:
+            continue
+        path, file_type = copied
+        receipt_task, receipt = new_receipt_rows(task.user_id, path, file_type, att.get("filename") or src.name)
+        session.add(receipt_task)
+        await session.flush()
+        session.add(receipt)
+        created.append(str(receipt_task.id))
+    await session.flush()
+    return created
+
+
 async def list_tasks(
     session: AsyncSession,
     user_id: uuid.UUID,
@@ -263,17 +400,31 @@ async def _default_category_id(session: AsyncSession, user_id: uuid.UUID) -> uui
 
 
 async def process_task(
-    session: AsyncSession, task: AITask, llm: LLMProvider
+    session: AsyncSession, task: AITask, llm: LLMProvider, ocr: OCRProvider | None = None
 ) -> tuple[dict, float, uuid.UUID | None]:
     """Parse the task input and, when unambiguous, create the transaction.
 
     Does NOT commit: a created transaction is only flushed, so the caller's
     ``complete()`` commits it atomically with the task row (and a failure
     anywhere rolls the whole thing back). Returns (parsed_result, confidence,
-    linked_transaction_id).
+    linked_transaction_id). A receipt that matched an existing transaction sets
+    ``task.matched_transaction_id`` on the ORM row (the worker passes it to
+    ``queue.complete``).
     """
     if task.type == "receipt":
-        raise NotImplementedError("Phase 6: receipt processing is not implemented")
+        return await process_receipt(session, task, llm, ocr)
+    result, confidence, linked = await _process_message(session, task, llm)
+    if task.type == "email" and result.get("attachments"):
+        # After the email's own transaction was flushed, so the receipt can match it.
+        chained = await _chain_receipts(session, task, result["attachments"])
+        if chained:
+            result["receipt_task_ids"] = chained
+    return result, confidence, linked
+
+
+async def _process_message(
+    session: AsyncSession, task: AITask, llm: LLMProvider
+) -> tuple[dict, float, uuid.UUID | None]:
     payload = json.loads(task.raw_input or "{}")
 
     if task.type == "sms":

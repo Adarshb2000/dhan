@@ -33,6 +33,9 @@ class Settings(BaseSettings):
     # Total decoded size of one email request's attachments (default 10 MiB).
     max_attachment_bytes: int = Field(default=10 * 1024 * 1024, alias="MAX_ATTACHMENT_BYTES")
 
+    # OCR for receipts: paddle (default, real PaddleOCR) | mock (tests / local dev)
+    ocr_backend: str = Field(default="paddle", alias="OCR_BACKEND")
+
     # Currency (Frankfurter — unauthenticated, no key)
     currency_api_url: str = Field(default="https://api.frankfurter.app", alias="CURRENCY_API_URL")
 

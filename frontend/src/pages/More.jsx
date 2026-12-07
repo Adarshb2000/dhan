@@ -26,6 +26,9 @@ export default function More() {
         )}
 
         <nav className="more-links" style={{ marginTop: 'var(--space-6)', display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
+          <Link to="/upload" className="btn btn-ghost btn-block">
+            Upload receipt
+          </Link>
           <Link to="/budgets" className="btn btn-ghost btn-block">
             Budgets
           </Link>
