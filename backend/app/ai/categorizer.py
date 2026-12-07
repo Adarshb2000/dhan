@@ -11,21 +11,32 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.llm.base import LLMInvalidJSON, LLMProvider
-from app.ai.merchant_rules import FALLBACK_PATH, known_category, non_spend_reason
+from app.ai.merchant_rules import FALLBACK_PATH, income_rule_category, known_category, non_spend_reason
+from app.categories.kinds import INCOME_FALLBACK_PATH, category_kind
 from app.models import Category
 
 DEFAULT_CATEGORY_PATH = FALLBACK_PATH
-INCOME_FALLBACK_PATH = "income/other"  # only used if the user has such a leaf (the seed has no income tree)
 MAX_PATHS_IN_PROMPT = 300
 
 _SYSTEM = "You assign shopping receipt line items to expense categories."
 
 
-async def load_leaf_paths(session: AsyncSession, user_id: uuid.UUID) -> dict[str, uuid.UUID]:
+async def load_leaf_paths(
+    session: AsyncSession, user_id: uuid.UUID, kind: str | None = None
+) -> dict[str, uuid.UUID]:
+    """The user's leaf categories {path: id}; ``kind`` ("expense" | "income") restricts the tree."""
     rows = await session.execute(
         select(Category.path, Category.id).where(Category.user_id == user_id, Category.is_leaf.is_(True))
     )
-    return {path: cid for path, cid in rows.all()}
+    return {path: cid for path, cid in rows.all() if kind is None or category_kind(path) == kind}
+
+
+def income_fallback_path(leaf_paths: dict[str, uuid.UUID]) -> str | None:
+    """``income/other-income``, else any income leaf (sorted, stable), else None."""
+    if INCOME_FALLBACK_PATH in leaf_paths:
+        return INCOME_FALLBACK_PATH
+    income = sorted(p for p in leaf_paths if category_kind(p) == "income")
+    return income[0] if income else None
 
 
 def _normalise(value) -> str | None:
@@ -187,33 +198,45 @@ async def categorize_message(
     tx_type: str,
     merchant: str | None,
     raw_description: str | None,
+    use_llm: bool = True,
+    rule_text: str | None = None,
 ) -> tuple[str, str]:
     """(category path, source) for one SMS / email transaction. Never raises.
 
+    The result is always of the transaction's kind: a debit gets an expense path, a credit an
+    income path (K3). ``leaf_paths`` may hold both trees; each branch filters its own.
     debit: the user's own history for the merchant, then built-in keyword rules, then a
     two-stage LLM (group, then leaf), else ``expenses/miscellaneous/other``. Every
-    candidate must be one of the user's current leaves, else the next step runs.
-    credit: income leaves only (single LLM stage); with none, or on any failure, the
-    fallback (``income/other`` when the user has it, else the expense fallback).
-    ``source`` is ``history`` | ``rule`` | ``llm`` | ``fallback``.
+    candidate must be one of the user's current expense leaves, else the next step runs.
+    credit: built-in income rules, then (``use_llm``) a single LLM stage over the income leaves,
+    else ``income/other-income`` (any income leaf if the user deleted it). The caller guarantees
+    an income leaf exists before asking for a credit. Income rules scan the merchant plus ``rule_text``
+    (an email's subject, so footers never decide); without it they scan the description (SMS).
+    ``source`` is ``history`` | ``rule`` | ``llm`` | ``llm_abstain`` | ``fallback``.
     """
     # Only the LLM calls swallow errors (inside _ask); a database error must propagate
     # (on asyncpg it aborts the transaction, and hiding it breaks the next statement).
     if tx_type == "debit":
-        known = await known_category(session, user_id, leaf_paths, merchant, raw_description_limited(raw_description))
+        expense = {p: i for p, i in leaf_paths.items() if category_kind(p) == "expense"}
+        known = await known_category(session, user_id, expense, merchant, raw_description_limited(raw_description))
         if known is not None:
             return known[0], known[1]
         if non_spend_reason(merchant, raw_description_limited(raw_description)):
             return DEFAULT_CATEGORY_PATH, "rule"  # cash / person-to-person: no spend category fits
-        expense_leaves = {p: i for p, i in leaf_paths.items() if p.startswith("expenses/")}
+        expense_leaves = {p: i for p, i in expense.items() if p.startswith("expenses/")}
         groups = await load_expense_groups(session, user_id)
         path = await _two_stage(llm, groups, expense_leaves, tx_type, merchant, raw_description) if groups else None
         if path == ABSTAIN:
             return DEFAULT_CATEGORY_PATH, "llm_abstain"
         return (path, "llm") if path else (DEFAULT_CATEGORY_PATH, "fallback")
-    income = {p: i for p, i in leaf_paths.items() if p.startswith("income/")}
-    fallback = INCOME_FALLBACK_PATH if INCOME_FALLBACK_PATH in leaf_paths else DEFAULT_CATEGORY_PATH
-    if not income:
+    income = {p: i for p, i in leaf_paths.items() if category_kind(p) == "income"}
+    fallback = income_fallback_path(income) or INCOME_FALLBACK_PATH
+    rule = income_rule_category(
+        income, merchant, rule_text if rule_text is not None else raw_description_limited(raw_description)
+    )
+    if rule is not None:
+        return rule, "rule"
+    if not income or not use_llm:
         return fallback, "fallback"
     path = await _single_stage(llm, income, tx_type, merchant, raw_description, allow_none=True)
     if path == ABSTAIN:

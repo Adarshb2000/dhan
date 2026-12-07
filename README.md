@@ -7,6 +7,8 @@ cp .env.example .env      # set JWT_SECRET
 docker compose up --build # postgres, backend, ai-worker, frontend (http://localhost:3000)
 ```
 
+The `backend` container runs `alembic upgrade head` before starting and exits if it fails; `ai-worker` never migrates.
+
 ## Local models (profile `llm`)
 
 An optional compose profile runs two llama.cpp `llama-server` containers, `llm` (text) and `ocr` (receipt images), so SMS/email parsing and receipt OCR work with real models on a CPU-only machine:

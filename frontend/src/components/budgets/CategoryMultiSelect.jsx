@@ -8,11 +8,13 @@ import { useMemo } from 'react'
 // so this wraps the same flat `categories` data as a simple checkbox list —
 // no copy of CategoryPicker's internals, and leaves are filtered up front
 // (the backend rejects non-leaves with 422 anyway).
+import { categoryKind } from '../../utils/categoryKind.js'
+
 export default function CategoryMultiSelect({ categories, value, onChange }) {
   const leaves = useMemo(
     () =>
       categories
-        .filter((cat) => cat.is_leaf)
+        .filter((cat) => cat.is_leaf && categoryKind(cat.path) === 'expense') // budgets cap spend only
         .sort((a, b) => a.path.localeCompare(b.path)),
     [categories]
   )

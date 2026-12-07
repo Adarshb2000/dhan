@@ -142,7 +142,11 @@ export default function ReviewCard({ item, accounts, categories, tags, error: se
       <div className="review-card__head">
         <SourceBadge source={item.source} />
         <Confidence confidence={item.confidence} />
-        {item.kind === 'unlinked' && item.reason && <span className="review-card__notice">Needs an account</span>}
+        {item.kind === 'unlinked' && item.reason && (
+          <span className="review-card__notice">
+            {item.reason === 'no_income_category' ? 'Needs an income category' : 'Needs an account'}
+          </span>
+        )}
       </div>
 
       <div className="review-card__main">

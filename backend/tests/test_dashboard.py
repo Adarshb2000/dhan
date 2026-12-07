@@ -154,7 +154,7 @@ async def test_summary_net_of_splits_income_and_previous(client, user_auth):
     h = user_auth["headers"]
     acct = await account(client, h)
     groceries = await cat(client, h)
-    salary = await cat(client, h, "expenses/miscellaneous/other")
+    salary = await cat(client, h, "income/salary")
     t = await tx(client, h, acct, groceries, amount="1000.00", when="2026-03-05T10:00:00Z")
     await split(client, h, t, "250.00")
     await tx(client, h, acct, groceries, amount="400.00", when="2026-02-20T10:00:00Z")

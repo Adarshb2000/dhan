@@ -22,6 +22,7 @@ from app.models import (
     TransactionTag,
     component_net_amounts,
 )
+from app.categories.kinds import category_kind, required_kind
 from app.currency.service import RateUnavailable, get_rate
 from app.transactions.filters import TransactionFilters, apply_filters, apply_sort
 from app.transactions.schemas import ComponentCreate, TransactionCreate, TransactionUpdate
@@ -88,9 +89,13 @@ def _check_component_sum(total_amount: Decimal, components: list[ComponentCreate
 
 
 async def _validate_categories(
-    session: AsyncSession, user_id: uuid.UUID, components: list[ComponentCreate] | None
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    components: list[ComponentCreate] | None,
+    tx_type: str,
 ) -> None:
-    """Components must reference the caller's own leaf categories."""
+    """Components must reference the caller's own leaf categories, of the kind the
+    transaction type needs (expense -> expense tree, income -> income tree)."""
     if not components:
         return
     category_ids = {c.category_id for c in components}
@@ -104,6 +109,12 @@ async def _validate_categories(
             raise TransactionError("Category not found or belongs to another user")
         if not category.is_leaf:
             raise TransactionError(f"Category '{category.name}' is not a leaf category")
+        wanted = required_kind(tx_type)
+        if wanted is not None and category_kind(category.path) != wanted:
+            raise TransactionValidationError(
+                f"Category '{category.name}' is an {category_kind(category.path)} category and "
+                f"cannot be used on an {tx_type} transaction"
+            )
 
 
 async def _validate_accounts(
@@ -263,7 +274,7 @@ async def create_transaction(
     _validate_legs(data.type, data.source_account_id, data.destination_account_id, data.components)
     if data.type != "transfer":
         _check_component_sum(data.total_amount, data.components)
-    await _validate_categories(session, user_id, data.components)
+    await _validate_categories(session, user_id, data.components, data.type)
     accounts = await _validate_accounts(
         session,
         user_id,
@@ -452,8 +463,8 @@ async def update_transaction(
         )
     if (components_supplied or "total_amount" in updates) and effective_type != "transfer":
         _check_component_sum(updates.get("total_amount", tx.total_amount), new_components)
-    if components_supplied:
-        await _validate_categories(session, user_id, new_components)
+    if components_supplied or effective_type != tx.type:
+        await _validate_categories(session, user_id, new_components, effective_type)
     if legs_changed or currency_changed:
         # R4 applies to the merged final state, not just the supplied fields.
         accounts = await _validate_accounts(

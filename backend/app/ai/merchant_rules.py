@@ -79,6 +79,24 @@ def rule_category(leaf_paths: dict, *texts: str | None) -> str | None:
     return None
 
 
+# Credit (income) rules: token-boundary, linear patterns over the lowercased, punctuation-free text
+# ("Int. Cr" reads "int cr"). First match wins (refunds before interest: "interest-free EMI" footers); the leaf must be one of the user's income leaves.
+_INCOME_RULES: tuple[tuple[re.Pattern, str], ...] = (
+    (re.compile(r"\b(?:salary|sal cr|payroll)\b"), "income/salary"),
+    (re.compile(r"\b(?:refunds?|cashback|reversal)\b"), "income/refunds-and-cashback"),
+    (re.compile(r"\b(?:interest|int cr|int pd)\b"), "income/interest"),
+)
+
+
+def income_rule_category(leaf_paths: dict, *texts: str | None) -> str | None:
+    """Built-in keyword rule for a credit; None when nothing matches or the user lacks the leaf."""
+    haystacks = [_light(t) for t in texts if t]
+    for pattern, path in _INCOME_RULES:
+        if any(pattern.search(h) for h in haystacks):
+            return path if path in leaf_paths else None
+    return None
+
+
 async def history_category(
     session: AsyncSession, user_id: uuid.UUID, merchant: str | None, leaf_paths: dict[str, uuid.UUID]
 ) -> str | None:

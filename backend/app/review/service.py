@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai import transaction_matcher as matcher
 from app.ai.service import _default_category_id
+from app.categories.kinds import category_kind
 from app.models import Account, AITask, Category, Split, Transaction, TransactionComponent, TransactionTag, User
 from app.review import schemas
 from app.transactions import service as tx_service
@@ -32,6 +33,7 @@ REASON_TEXT = {
     "currency_mismatch": "The currency does not match the account.",
     "missing_amount": "No amount could be read.",
     "missing_type": "Could not tell whether this was a debit or a credit.",
+    "no_income_category": "This is a credit but you have no income category. Add one under Income, then create it from here.",
     "no_account": "No account could be identified for this receipt.",
     "pdf_locked": "The PDF is password protected and could not be opened.",
     "not_transaction": "This message does not report a transaction.",
@@ -608,8 +610,14 @@ def _to_datetime(value, fallback: datetime) -> datetime:
 
 
 async def _task_components(
-    session: AsyncSession, task: AITask, total: Decimal, user_id: uuid.UUID
+    session: AsyncSession, task: AITask, total: Decimal, user_id: uuid.UUID, tx_type: str = "expense"
 ) -> list[ComponentCreate]:
+    if tx_type == "income":
+        # Receipt items are expense lines; an income is one component in the income tree (K3).
+        income_default = await _default_category_id(session, user_id, "income")
+        if income_default is None:
+            raise ReviewInvalid("No income category exists. Add one under Income first.")
+        return [ComponentCreate(category_id=income_default, amount=total)]
     fallback = await _default_category_id(session, user_id)
     items = (task.parsed_result or {}).get("items") or []
     if task.type != "receipt" or not items:
@@ -620,13 +628,17 @@ async def _task_components(
             wanted.add(uuid.UUID(str(i.get("category_id"))))
         except ValueError:
             pass
-    valid = set(
-        (
+    valid = {
+        cid
+        for cid, path in (
             await session.execute(
-                select(Category.id).where(Category.id.in_(wanted), Category.user_id == user_id, Category.is_leaf.is_(True))
+                select(Category.id, Category.path).where(
+                    Category.id.in_(wanted), Category.user_id == user_id, Category.is_leaf.is_(True)
+                )
             )
-        ).scalars()
-    )
+        ).all()
+        if category_kind(path) == "expense"
+    }
 
     def category(raw) -> uuid.UUID:
         try:
@@ -678,7 +690,7 @@ async def create_from_task(
         description = o.get("description") or parsed.get("store_name" if receipt else "merchant") or f"{task.type.upper()} transaction"
         components = o.get("components")
         if components is None:
-            components = await _task_components(session, task, total, user.id)
+            components = await _task_components(session, task, total, user.id, tx_type)
         else:
             components = [ComponentCreate(**c) if isinstance(c, dict) else c for c in components]
         is_expense = tx_type == "expense"

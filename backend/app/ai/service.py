@@ -21,7 +21,12 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.ai.categorizer import DEFAULT_CATEGORY_PATH, categorize_message, load_leaf_paths
+from app.ai.categorizer import (
+    DEFAULT_CATEGORY_PATH,
+    categorize_message,
+    income_fallback_path,
+    load_leaf_paths,
+)
 from app.ai.email_parser import is_receipt_attachment, parse_email
 from app.ai.llm.base import LLMProvider
 from app.ai.ocr.base import OCRProvider
@@ -384,7 +389,13 @@ async def _match_account(session: AsyncSession, user_id: uuid.UUID, last_four: s
     return accounts[0], None
 
 
-async def _default_category_id(session: AsyncSession, user_id: uuid.UUID) -> uuid.UUID:
+async def _default_category_id(session: AsyncSession, user_id: uuid.UUID, kind: str = "expense") -> uuid.UUID | None:
+    """The fallback leaf for a kind. Expense: ``expenses/miscellaneous/other`` (raises if the
+    user lost it). Income: ``income/other-income``, else any income leaf, else None."""
+    if kind == "income":
+        leaves = await load_leaf_paths(session, user_id, "income")
+        path = income_fallback_path(leaves)
+        return leaves[path] if path else None
     category_id = (
         await session.execute(
             select(Category.id).where(
@@ -522,13 +533,19 @@ async def _process_message(
     if currency != account.currency:
         return unlinked("currency_mismatch")
 
+    is_debit = parsed.type == "debit"
+    category_id = await _default_category_id(session, task.user_id, "expense" if is_debit else "income")
+    if category_id is None:
+        # K3: an income needs an income category and the guard is never bypassed.
+        return unlinked("no_income_category")
     user = (await session.execute(select(User).where(User.id == task.user_id))).scalar_one()
-    category_id = await _default_category_id(session, task.user_id)
     result["category_source"] = "fallback"
-    if parsed.merchant or parsed.source == "llm" or task.type == "email":
+    use_llm = bool(parsed.merchant or parsed.source == "llm" or task.type == "email")
+    if use_llm or not is_debit:  # credits always get the keyword rules (salary, interest, refunds)
         leaf_paths = await load_leaf_paths(session, task.user_id)
         path, source = await categorize_message(
-            session, llm, task.user_id, leaf_paths, parsed.type, parsed.merchant, raw_description
+            session, llm, task.user_id, leaf_paths, parsed.type, parsed.merchant, raw_description, use_llm=use_llm,
+            rule_text=payload.get("subject", "") if task.type == "email" else None,
         )
         category_id = leaf_paths.get(path, category_id)
         result["category_source"] = source if path in leaf_paths else "fallback"
@@ -540,7 +557,6 @@ async def _process_message(
     if model_says_no:
         status = "pending_review"  # never auto-confirm what the model doubted
         result["model_said_not_transaction"] = True
-    is_debit = parsed.type == "debit"
     data = TransactionCreate(
         date=when,
         description=(parsed.merchant or fallback_description)[:500],

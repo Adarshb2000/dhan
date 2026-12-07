@@ -27,7 +27,9 @@ services:
       dockerfile: Dockerfile
     container_name: paisa-backend
     restart: unless-stopped
-    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    # Migrations run only here (ai-worker shares the image but must not); a failed
+    # migration stops the container before uvicorn starts.
+    command: ["sh", "-c", "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"]
     environment:
       DATABASE_URL: ${DATABASE_URL}
       POSTGRES_DB: ${POSTGRES_DB:-paisa}

@@ -376,7 +376,7 @@ async def test_root_level_writes_are_scoped_to_the_caller(client, user_auth):
         await create_category(client, user_auth["headers"], name=name)
 
     baseline_b = await _root_sort_orders(client, headers_b)
-    assert sorted(order for _, order in baseline_b) == [0, 1]
+    assert sorted(order for _, order in baseline_b) == [0, 1, 2]  # expenses, income, B Side Hustle
 
     cats = await get_categories(client, user_auth["headers"])
     a_alpha = cat_by_path(cats, "a-alpha")

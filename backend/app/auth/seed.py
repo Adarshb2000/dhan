@@ -7,6 +7,7 @@ Materialized paths are lowercase-slugified: "Expenses" -> "expenses",
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.categories.kinds import INCOME_LEAVES, INCOME_ROOT_PATH
 from app.models import Account, Category, Tag, User
 
 # (name, slug) — level 1 parents under Expenses
@@ -121,6 +122,33 @@ async def seed_defaults(session: AsyncSession, user: User) -> None:
                 path=f"expenses/{parent_slug}/{slug}",
                 level=2,
                 sort_order=0,
+                is_leaf=True,
+                is_default=True,
+            )
+        )
+
+    # --- Income tree (K1) ---
+    income_root = Category(
+        user_id=user.id,
+        name="Income",
+        parent_id=None,
+        path=INCOME_ROOT_PATH,
+        level=0,
+        sort_order=1,
+        is_leaf=False,
+        is_default=True,
+    )
+    session.add(income_root)
+    await session.flush()
+    for order, (name, slug) in enumerate(INCOME_LEAVES):
+        session.add(
+            Category(
+                user_id=user.id,
+                name=name,
+                parent_id=income_root.id,
+                path=f"{INCOME_ROOT_PATH}/{slug}",
+                level=1,
+                sort_order=order,
                 is_leaf=True,
                 is_default=True,
             )

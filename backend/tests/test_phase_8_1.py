@@ -246,25 +246,12 @@ async def test_bad_llm_stage_answers_fall_back_and_never_fail_task(maker, user_a
     assert await comp_path(maker, tx) == "expenses/miscellaneous/other"
 
 
-async def test_credit_without_income_leaves_keeps_fallback_and_makes_no_call(maker, user_auth, acct):
-    llm = MockProvider()
-    await add_task(maker, uid(user_auth), body=HDFC_CREDIT)
-    await run_once(maker, "w1", llm)
-    (tx,) = await all_txns(maker)
-    assert tx.type == "income" and await comp_path(maker, tx) == "expenses/miscellaneous/other"
-    assert llm.calls == []
-
-
 async def test_credit_uses_income_leaves_only(maker, user_auth, acct):
-    async with maker() as s:
-        for name, path in (("Salary", "income/salary"), ("Other income", "income/other")):
-            s.add(Category(user_id=uid(user_auth), name=name, path=path, level=1, is_leaf=True))
-        await s.commit()
-    llm = MockProvider({CAT: {"category": "income/salary"}})
+    llm = MockProvider({CAT: {"category": "income/interest"}})
     await add_task(maker, uid(user_auth), body=HDFC_CREDIT)
     await run_once(maker, "w1", llm)
     (tx,) = await all_txns(maker)
-    assert await comp_path(maker, tx) == "income/salary"
+    assert await comp_path(maker, tx) == "income/interest"
     assert "income/salary" in llm.calls[0]["prompt"] and "expenses/essentials/groceries" not in llm.calls[0]["prompt"]
 
     # an expense-tree answer for a credit is outside the candidate list -> income fallback
@@ -272,7 +259,7 @@ async def test_credit_uses_income_leaves_only(maker, user_auth, acct):
     await add_task(maker, uid(user_auth), body=HDFC_CREDIT)
     await run_once(maker, "w1", llm)
     txs = [t for t in await all_txns(maker) if t.id != tx.id]
-    assert await comp_path(maker, txs[0]) == "income/other"
+    assert await comp_path(maker, txs[0]) == "income/other-income"
 
 
 async def test_llm_parsed_sms_is_categorised(maker, user_auth, acct):
@@ -872,13 +859,12 @@ async def test_history_query_count_is_constant(client, session, test_engine, use
     assert counts[0] == counts[1] <= 2
 
 
-async def test_income_credits_skip_history_and_rules(client, maker, user_auth, acct):
+async def test_income_credits_skip_expense_history(client, maker, user_auth, acct):
     await make_confirmed(client, user_auth["headers"], acct, "expenses/essentials/groceries", "rahul")
-    llm = MockProvider()
     await add_task(maker, uid(user_auth), body=HDFC_CREDIT)  # "VPA rahul@upi"
-    await run_once(maker, "w1", llm)
+    await run_once(maker, "w1", MockProvider())
     (tx,) = [t for t in await all_txns(maker) if t.type == "income"]
-    assert await comp_path(maker, tx) == "expenses/miscellaneous/other" and llm.calls == []
+    assert await comp_path(maker, tx) == "income/other-income"
 
 
 # ------------------------------------------------------------------ round 4: F3 receipt store default

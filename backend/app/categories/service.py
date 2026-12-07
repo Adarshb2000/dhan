@@ -8,8 +8,9 @@ from decimal import Decimal
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.categories.kinds import category_kind
 from app.categories.schemas import CategoryCreate, CategoryMove, CategoryUpdate
-from app.models import Category, Transaction, TransactionComponent, component_net_amounts
+from app.models import BudgetCategory, Category, Transaction, TransactionComponent, component_net_amounts
 
 _ZERO = Decimal("0.00")
 _VALID_PERIODS = {"monthly", "weekly", "yearly"}
@@ -279,11 +280,35 @@ async def move_category(
 
     old_parent_id = category.parent_id
     old_path = category.path
-    new_paths = await _sibling_paths(session, user_id, data.parent_id)
-    slug = _unique_slug(_slugify(category.name), _sibling_slugs(new_paths, data.parent_id))
-    new_path = f"{new_parent.path}/{slug}" if new_parent is not None else slug
+    if data.parent_id == old_parent_id:
+        new_path = old_path  # same parent (a reorder): the path is a stable identifier, never re-slugged
+    else:
+        new_paths = await _sibling_paths(session, user_id, data.parent_id)
+        slug = _unique_slug(_slugify(category.name), _sibling_slugs(new_paths, data.parent_id))
+        new_path = f"{new_parent.path}/{slug}" if new_parent is not None else slug
     new_level = new_parent.level + 1 if new_parent is not None else 0
     depth_delta = new_level - category.level
+
+    # K3: crossing between the income and expense trees is only allowed while no
+    # transaction references the node or its subtree.
+    if category_kind(new_path) != category_kind(old_path):
+        blocking = await _subtree_blocking_path(session, user_id, old_path)
+        if blocking is None:
+            blocking = (
+                await session.execute(
+                    select(Category.path)
+                    .join(BudgetCategory, BudgetCategory.category_id == Category.id)
+                    .where(
+                        Category.user_id == user_id,
+                        or_(Category.path == old_path, Category.path.like(old_path + "/%")),
+                    )
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+        if blocking is not None:
+            raise CategoryValidationError(
+                f"Cannot move '{blocking}' between the income and expense trees — transactions or budgets use it"
+            )
 
     # Rewrite path + level for the node AND its whole subtree in one UPDATE:
     # match old_path or any descendant prefix, swap the old prefix for the new

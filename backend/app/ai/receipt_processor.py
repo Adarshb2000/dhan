@@ -406,7 +406,7 @@ async def process_receipt(
     if data.total is None:
         return done("missing_amount", confidence)
 
-    leaf_paths = await load_leaf_paths(session, task.user_id)
+    leaf_paths = await load_leaf_paths(session, task.user_id, "expense")  # receipts are expenses (K3)
     fallback_id = leaf_paths.get(DEFAULT_CATEGORY_PATH)
     if fallback_id is None:
         fallback_id = await _default_category_id(session, task.user_id)  # raises: user lost the fallback leaf

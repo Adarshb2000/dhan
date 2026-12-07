@@ -110,7 +110,7 @@ export default function ReviewEditForm({ transaction, accounts, categories, tags
           ))}
         </select>
       </div>
-      <ComponentEditor categories={categories} components={components} onChange={setComponents} />
+      <ComponentEditor categories={categories} kind={income ? 'income' : 'expense'} components={components} onChange={setComponents} />
       {!sumMatches && <p className="txn-form__hint">Items must add up to the amount.</p>}
       <div className="form-field">
         <span className="component-editor__label">Tags</span>

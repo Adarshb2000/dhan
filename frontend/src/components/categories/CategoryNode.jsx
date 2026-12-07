@@ -1,6 +1,7 @@
 import { Fragment } from 'react'
 import CategoryProgress from './CategoryProgress.jsx'
 import { formatMoney } from '../../utils/money.js'
+import { categoryKind } from '../../utils/categoryKind.js'
 
 // Smallest drag target: a gap inside a sibling list. Dropping here means
 // "place the dragged node at this index among these siblings" — either a
@@ -19,6 +20,10 @@ export function DropZone({ index, parentId, zone, onZoneDragOver, onZoneDragLeav
 }
 
 function SpendText({ node }) {
+  if (categoryKind(node.path) === 'income') {
+    // Spend figures only ever cover expenses; label the income root instead of showing a misleading 0.
+    return node.path === 'income' ? <span className="category-node__spent muted">income, not counted as spend</span> : null
+  }
   const limit = node.spending_limit
   const classes = ['category-node__spent']
   if (limit != null) classes.push(`category-node__spent--${node.limit_status}`)

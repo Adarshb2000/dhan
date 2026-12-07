@@ -15,6 +15,7 @@ from sqlalchemy import and_, delete, exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.categorizer import DEFAULT_CATEGORY_PATH
+from app.categories.kinds import category_kind
 from app.models import AITask, Category, Split, Transaction, TransactionComponent
 
 TWO_DP = Decimal("0.01")
@@ -235,15 +236,17 @@ async def merge_receipt_into(
             wanted.add(uuid.UUID(str(i.get("category_id"))))
         except ValueError:
             pass
-    valid = set(
-        (
+    valid = {
+        cid
+        for cid, path in (
             await session.execute(
-                select(Category.id).where(
+                select(Category.id, Category.path).where(
                     Category.id.in_(wanted), Category.user_id == task.user_id, Category.is_leaf.is_(True)
                 )
             )
-        ).scalars()
-    )
+        ).all()
+        if category_kind(path) == "expense"  # the target is an expense (K3)
+    }
 
     def _category(raw) -> uuid.UUID:
         try:

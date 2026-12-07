@@ -1,6 +1,11 @@
+import { useMemo } from 'react'
 import CategoryPicker from './CategoryPicker.jsx'
+import { categoriesOfKind } from '../../utils/categoryKind.js'
 
-export default function ComponentEditor({ categories, components, onChange }) {
+// `kind` ('expense' | 'income') limits the picker to that tree, so an income never
+// gets an expense category and vice versa.
+export default function ComponentEditor({ categories, kind = 'expense', components, onChange }) {
+  const options = useMemo(() => categoriesOfKind(categories, kind), [categories, kind])
   function update(index, patch) {
     onChange(components.map((component, i) => (i === index ? { ...component, ...patch } : component)))
   }
@@ -44,7 +49,7 @@ export default function ComponentEditor({ categories, components, onChange }) {
             <div className="form-field">
               <span className="component-editor__label">Category</span>
               <CategoryPicker
-                categories={categories}
+                categories={options}
                 value={component.category_id}
                 onChange={(categoryId) => update(index, { category_id: categoryId })}
               />

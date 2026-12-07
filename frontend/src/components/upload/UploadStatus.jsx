@@ -11,6 +11,7 @@ const UNLINKED_TEXT = {
   not_transaction: 'This message does not report a transaction, so nothing was created.',
   no_text: 'No text could be read from this file.',
   missing_amount: 'No total amount could be found on the receipt.',
+  no_income_category: 'This is a credit but you have no income category. Add one under Income, then create it from the review queue.',
   currency_mismatch: 'The receipt currency does not match the account currency.',
 }
 

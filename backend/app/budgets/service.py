@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.budgets.schemas import BudgetCreate, BudgetUpdate
+from app.categories.kinds import category_kind
 from app.categories.service import aggregate_net_by_category, limit_band
 from app.models import Budget, BudgetCategory, Category
 
@@ -160,6 +161,14 @@ async def _validate_category_ids(
     missing = [str(cid) for cid in category_ids if cid not in owned]
     if missing:
         raise BudgetValidationError(f"Unknown categories: {', '.join(missing)}")
+    stmt = select(Category.id, Category.path).where(
+        Category.id.in_(category_ids)
+    )
+    wrong_kind = [str(cid) for cid, path in (await session.execute(stmt)).all() if category_kind(path) != "expense"]
+    if wrong_kind:
+        raise BudgetValidationError(
+            f"Budget categories must be expense categories: {', '.join(wrong_kind)}"
+        )
     stmt = select(Category.id).where(
         Category.id.in_(category_ids), Category.is_leaf.is_(False)
     )

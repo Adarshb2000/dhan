@@ -6,6 +6,7 @@ import { useAuth } from '../../context/AuthContext.jsx'
 import CurrencyPicker from '../ui/CurrencyPicker.jsx'
 import SplitEditor from '../splits/SplitEditor.jsx'
 import ComponentEditor from './ComponentEditor.jsx'
+import { categoryKind, kindForType } from '../../utils/categoryKind.js'
 import { formatMoney } from '../../utils/money.js'
 
 const STEPS = ['Details', 'Split', 'Tags & notes']
@@ -112,6 +113,18 @@ export default function TransactionForm({ accounts, categories, tags, transactio
       cancelled = true
     }
   }, [currency, defaultCurrency]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Switching Expense/Income clears line items whose category is of the other kind.
+  useEffect(() => {
+    if (type === 'transfer' || categories.length === 0) return
+    const kind = kindForType(type)
+    const kindById = new Map(categories.map((cat) => [cat.id, categoryKind(cat.path)]))
+    setComponents((prev) =>
+      prev.some((c) => c.category_id && kindById.get(c.category_id) !== kind)
+        ? prev.map((c) => (c.category_id && kindById.get(c.category_id) !== kind ? { ...c, category_id: null } : c))
+        : prev
+    )
+  }, [type, categories])
 
   const rateValid = !foreign || Number(rate) > 0
 
@@ -409,6 +422,7 @@ export default function TransactionForm({ accounts, categories, tags, transactio
                 ) : (
                   <ComponentEditor
                     categories={categories}
+                    kind={kindForType(type)}
                     components={components}
                     onChange={handleComponentsChange}
                   />

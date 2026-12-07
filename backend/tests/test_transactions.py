@@ -74,6 +74,10 @@ async def setup_leaf_category_ids(client, headers, count=3):
     return [c["id"] for c in leaves[:count]]
 
 
+async def income_leaf_id(client, headers, path="income/salary"):
+    return next(c["id"] for c in await get_categories(client, headers) if c["path"] == path)
+
+
 async def create_expense(client, headers, *, source_account_id, total="450.00", components=None, **overrides):
     if components is None:
         leaf_ids = await setup_leaf_category_ids(client, headers, count=3)
@@ -471,7 +475,7 @@ async def test_filter_by_account_matches_either_leg(client, user_auth):
             "type": "income",
             "total_amount": "5000.00",
             "destination_account_id": other["id"],
-            "components": [{"category_id": (await setup_leaf_category_ids(client, user_auth["headers"], count=1))[0], "amount": "5000.00"}],
+            "components": [{"category_id": await income_leaf_id(client, user_auth["headers"]), "amount": "5000.00"}],
         },
         headers=user_auth["headers"],
     )
@@ -743,13 +747,12 @@ async def test_expense_currency_mismatch_against_account_is_422(client, user_aut
 
 async def test_income_currency_mismatch_against_account_is_422(client, user_auth):
     account = await setup_account(client, user_auth["headers"])
-    leaf_ids = await setup_leaf_category_ids(client, user_auth["headers"], count=1)
     payload = {
         **BASE_TXN,
         "currency": "USD",
         "type": "income",
         "destination_account_id": account["id"],
-        "components": [{"category_id": leaf_ids[0], "amount": "450.00"}],
+        "components": [{"category_id": await income_leaf_id(client, user_auth["headers"]), "amount": "450.00"}],
     }
     resp = await client.post("/transactions", json=payload, headers=user_auth["headers"])
     assert resp.status_code == 422
