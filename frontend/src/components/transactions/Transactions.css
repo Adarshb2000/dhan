@@ -610,3 +610,39 @@ textarea:focus {
 .fab:active {
   transform: scale(0.95);
 }
+
+.transaction-group__items .swipe-row + .swipe-row {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.transaction-group__items .swipe-row .transaction-row {
+  border-top: none;
+}
+
+.transaction-row__native {
+  display: block;
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+  text-align: right;
+}
+
+.txn-rate {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  margin-bottom: var(--space-4);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+}
+
+.txn-rate__stale {
+  color: var(--warning);
+  font-size: var(--font-size-xs);
+}
+
+.txn-rate__converted {
+  font-size: var(--font-size-sm);
+  color: var(--text-secondary);
+}

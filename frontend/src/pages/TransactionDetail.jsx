@@ -5,12 +5,17 @@ import { listAccounts } from '../api/accounts.js'
 import { listCategories } from '../api/categories.js'
 import { listTags } from '../api/tags.js'
 import TransactionForm from '../components/transactions/TransactionForm.jsx'
-import { formatDate, formatMoney } from '../utils/format.js'
+import SplitEditor from '../components/splits/SplitEditor.jsx'
+import Skeleton from '../components/ui/Skeleton.jsx'
+import { useAuth } from '../context/AuthContext.jsx'
+import { formatDate } from '../utils/format.js'
+import { formatDefaultEquivalent, formatMoney } from '../utils/money.js'
 import '../components/transactions/Transactions.css'
 
 export default function TransactionDetail() {
   const { id } = useParams()
   const navigate = useNavigate()
+  const { user } = useAuth()
   const [tx, setTx] = useState(null)
   const [accounts, setAccounts] = useState([])
   const [categories, setCategories] = useState([])
@@ -59,7 +64,7 @@ export default function TransactionDetail() {
   if (!tx) {
     return (
       <div className="page-container">
-        <p className="muted">Loading…</p>
+        <Skeleton count={3} height={72} />
       </div>
     )
   }
@@ -81,6 +86,11 @@ export default function TransactionDetail() {
           {amountSign}
           {formatMoney(tx.total_amount, tx.currency)}
         </div>
+        {formatDefaultEquivalent(tx.amount_in_default, tx.currency, user?.default_currency) && (
+          <div className="txn-detail__meta">
+            {formatDefaultEquivalent(tx.amount_in_default, tx.currency, user?.default_currency)} @ {tx.exchange_rate}
+          </div>
+        )}
         <div className="txn-detail__desc">{tx.description}</div>
         <div className="txn-detail__meta">
           {formatDate(tx.date)} · {legs}
@@ -112,12 +122,19 @@ export default function TransactionDetail() {
                   <div className="component-row__name">{component.category_name || 'Uncategorised'}</div>
                   <div className="component-row__path">{component.category_path || ''}</div>
                 </div>
-                <div className="component-row__amount">{formatMoney(component.amount, tx.currency)}</div>
+                <div className="component-row__amount">
+                  {formatMoney(component.amount, tx.currency)}
+                  {Number(component.net_amount) !== Number(component.amount) && (
+                    <span className="transaction-row__native">net {formatMoney(component.net_amount, tx.currency)}</span>
+                  )}
+                </div>
               </div>
             ))}
           </div>
         </>
       )}
+
+      {tx.type !== 'transfer' && <SplitEditor transaction={tx} onChanged={load} />}
 
       {tx.tags.length > 0 && (
         <>

@@ -58,6 +58,7 @@ class AccountOut(BaseModel):
     icon: str | None
     is_active: bool
     balance: Decimal
+    balance_in_default: Decimal | None  # None when no FX rate is available
 
 
 class TransactionSummary(BaseModel):

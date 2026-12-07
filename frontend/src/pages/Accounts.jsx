@@ -1,14 +1,22 @@
 import { useEffect, useState } from 'react'
-import { listAccounts } from '../api/accounts.js'
+import { deleteAccount, listAccounts } from '../api/accounts.js'
 import AccountCard from '../components/accounts/AccountCard.jsx'
 import AccountForm from '../components/accounts/AccountForm.jsx'
-import { formatMoney } from '../utils/format.js'
+import SwipeActions from '../components/ui/SwipeActions.jsx'
+import Skeleton from '../components/ui/Skeleton.jsx'
+import EmptyState from '../components/ui/EmptyState.jsx'
+import PullToRefresh from '../components/ui/PullToRefresh.jsx'
+import { useAuth } from '../context/AuthContext.jsx'
+import { formatMoney } from '../utils/money.js'
 import '../components/accounts/Accounts.css'
 
 export default function Accounts() {
+  const { user } = useAuth()
+  const defaultCurrency = user?.default_currency || 'INR'
   const [accounts, setAccounts] = useState(null)
   const [error, setError] = useState('')
   const [showForm, setShowForm] = useState(false)
+  const [editing, setEditing] = useState(null)
 
   async function load() {
     setError('')
@@ -23,42 +31,89 @@ export default function Accounts() {
     load()
   }, [])
 
-  const total = (accounts || []).reduce((sum, account) => sum + Number(account.balance), 0)
+  async function handleDelete(account) {
+    if (!window.confirm(`Delete account "${account.name}"?`)) return
+    setError('')
+    try {
+      await deleteAccount(account.id)
+      await load()
+    } catch (err) {
+      setError(err.response?.data?.detail || 'Could not delete account.')
+    }
+  }
+
+  // Sum of default-currency equivalents (server-resolved), not native amounts.
+  // Accounts whose rate is unavailable (null) are excluded from the total.
+  const rated = (accounts || []).filter((account) => account.balance_in_default != null)
+  const unrated = (accounts || []).length - rated.length
+  const totalCents = rated.reduce(
+    (sum, account) => sum + Math.round(Number(account.balance_in_default) * 100),
+    0,
+  )
 
   return (
     <div className="page-container accounts-page">
       <div className="accounts-header">
         <h1 className="section-title">Accounts</h1>
         {accounts && (
-          <span className="accounts-header__total">Net {formatMoney(total, 'INR')}</span>
+          <span className="accounts-header__total">
+            Net {formatMoney(totalCents / 100, defaultCurrency)}
+            {unrated > 0 && (
+              <small className="accounts-header__note">
+                {' '}
+                (excl. {unrated} account{unrated === 1 ? '' : 's'} without a rate)
+              </small>
+            )}
+          </span>
         )}
       </div>
 
       {error && <div className="form-error">{error}</div>}
 
-      {!accounts && !error && <p className="muted">Loading…</p>}
+      <PullToRefresh onRefresh={load}>
+        {!accounts && !error && <Skeleton count={4} height={76} />}
 
-      {accounts && accounts.length === 0 && (
-        <p className="muted">No accounts yet — create your first one.</p>
-      )}
+        {accounts && accounts.length === 0 && (
+          <EmptyState
+            title="No accounts yet"
+            hint="Add a bank account, card, wallet or cash to start tracking."
+            actionLabel="Add account"
+            onAction={() => setShowForm(true)}
+          />
+        )}
 
-      {accounts && accounts.length > 0 && (
-        <div className="accounts-grid">
-          {accounts.map((account) => (
-            <AccountCard key={account.id} account={account} />
-          ))}
-        </div>
-      )}
+        {accounts && accounts.length > 0 && (
+          <div className="accounts-grid">
+            {accounts.map((account) => {
+              const system = account.type === 'splits'
+              return (
+                <SwipeActions
+                  key={account.id}
+                  onEdit={system ? undefined : () => setEditing(account)}
+                  onDelete={system ? undefined : () => handleDelete(account)}
+                >
+                  <AccountCard account={account} defaultCurrency={defaultCurrency} />
+                </SwipeActions>
+              )
+            })}
+          </div>
+        )}
+      </PullToRefresh>
 
       <button type="button" className="fab" onClick={() => setShowForm(true)} aria-label="Add account">
         +
       </button>
 
-      {showForm && (
+      {(showForm || editing) && (
         <AccountForm
-          onClose={() => setShowForm(false)}
+          account={editing || undefined}
+          onClose={() => {
+            setShowForm(false)
+            setEditing(null)
+          }}
           onSaved={() => {
             setShowForm(false)
+            setEditing(null)
             load()
           }}
         />

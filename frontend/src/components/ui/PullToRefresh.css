@@ -1,0 +1,25 @@
+.ptr__indicator {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  color: var(--accent-cyan);
+  font-size: var(--font-size-xl);
+}
+
+.ptr__indicator--spin .ptr__icon {
+  display: inline-block;
+  animation: ptr-spin 0.8s linear infinite;
+}
+
+@keyframes ptr-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ptr__indicator--spin .ptr__icon {
+    animation: none;
+  }
+}

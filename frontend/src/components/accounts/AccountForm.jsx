@@ -2,8 +2,7 @@ import { useEffect, useState } from 'react'
 import Modal from '../ui/Modal.jsx'
 import { createAccount, updateAccount } from '../../api/accounts.js'
 import { ACCOUNT_TYPES } from './accountTypes.js'
-
-const CURRENCIES = ['INR', 'USD', 'EUR', 'GBP', 'JPY', 'AED', 'SGD', 'AUD', 'CAD']
+import CurrencyPicker from '../ui/CurrencyPicker.jsx'
 
 const EMPTY_FORM = {
   name: '',
@@ -94,13 +93,12 @@ export default function AccountForm({ account, onClose, onSaved }) {
           </div>
           <div className="form-field">
             <label htmlFor="account-currency">Currency</label>
-            <select id="account-currency" value={form.currency} onChange={(e) => set('currency', e.target.value)}>
-              {CURRENCIES.map((c) => (
-                <option key={c} value={c}>
-                  {c}
-                </option>
-              ))}
-            </select>
+            <CurrencyPicker
+              id="account-currency"
+              value={form.currency}
+              onChange={(c) => set('currency', c)}
+              readOnly={isEdit}
+            />
           </div>
         </div>
 

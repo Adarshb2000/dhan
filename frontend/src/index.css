@@ -190,7 +190,8 @@ h3 {
   max-width: var(--page-max-width);
   margin: 0 auto;
   padding: var(--space-6) var(--space-4) calc(var(--bottom-nav-height) + var(--space-8));
-  animation: fade-in 0.3s ease both;
+  /* Page transition: CSS-only, reuses the slide-up token on every route mount. */
+  animation: slide-up 0.35s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .section-title {
@@ -285,4 +286,16 @@ h3 {
 
 .animate-scale-in {
   animation: scale-in 0.3s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* Respect reduced motion everywhere: animations/transitions collapse to instant. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

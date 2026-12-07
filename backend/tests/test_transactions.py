@@ -721,3 +721,293 @@ async def test_other_users_transaction_is_404(client, user_auth):
 async def test_unauthenticated_transactions_are_401(client):
     assert (await client.get("/transactions")).status_code == 401
     assert (await client.post("/transactions", json={})).status_code == 401
+
+
+# ---- §27: currency validation + exchange_rate resolution ----
+
+
+async def test_expense_currency_mismatch_against_account_is_422(client, user_auth):
+    account = await setup_account(client, user_auth["headers"])
+    leaf_ids = await setup_leaf_category_ids(client, user_auth["headers"], count=1)
+    payload = {
+        **BASE_TXN,
+        "currency": "USD",
+        "source_account_id": account["id"],
+        "components": [{"category_id": leaf_ids[0], "amount": "450.00"}],
+    }
+    resp = await client.post("/transactions", json=payload, headers=user_auth["headers"])
+    assert resp.status_code == 422
+    assert "USD" in resp.json()["detail"]
+    assert "INR" in resp.json()["detail"]
+
+
+async def test_income_currency_mismatch_against_account_is_422(client, user_auth):
+    account = await setup_account(client, user_auth["headers"])
+    leaf_ids = await setup_leaf_category_ids(client, user_auth["headers"], count=1)
+    payload = {
+        **BASE_TXN,
+        "currency": "USD",
+        "type": "income",
+        "destination_account_id": account["id"],
+        "components": [{"category_id": leaf_ids[0], "amount": "450.00"}],
+    }
+    resp = await client.post("/transactions", json=payload, headers=user_auth["headers"])
+    assert resp.status_code == 422
+    assert "USD" in resp.json()["detail"]
+
+
+async def test_cross_currency_transfer_is_422(monkeypatch, client, user_auth):
+    async def fake_rates(_base=None):
+        return {"INR": Decimal("83.50")}
+
+    monkeypatch.setattr("app.currency.service.fetch_latest_rates", fake_rates)
+    inr_account = await setup_account(client, user_auth["headers"])
+    usd_account = await setup_account(
+        client, user_auth["headers"], name="Chase USD", currency="USD"
+    )
+    payload = {
+        "date": "2026-08-01T10:00:00Z",
+        "description": "USD transfer",
+        "total_amount": "100.00",
+        "currency": "INR",
+        "type": "transfer",
+        "source_account_id": inr_account["id"],
+        "destination_account_id": usd_account["id"],
+    }
+    resp = await client.post("/transactions", json=payload, headers=user_auth["headers"])
+    assert resp.status_code == 422
+    assert "INR" in resp.json()["detail"]
+    assert "USD" in resp.json()["detail"]
+
+
+async def test_transfer_currency_mismatch_is_422(client, user_auth):
+    account = await setup_account(client, user_auth["headers"])
+    other = await setup_account(client, user_auth["headers"], name="Other INR")
+    payload = {
+        "date": "2026-08-01T10:00:00Z",
+        "description": "Wrong currency on same-currency transfer",
+        "total_amount": "100.00",
+        "currency": "USD",
+        "type": "transfer",
+        "source_account_id": account["id"],
+        "destination_account_id": other["id"],
+    }
+    resp = await client.post("/transactions", json=payload, headers=user_auth["headers"])
+    assert resp.status_code == 422
+    assert "USD" in resp.json()["detail"]
+    assert "INR" in resp.json()["detail"]
+
+
+async def test_expense_same_currency_rate_is_one(client, user_auth):
+    account = await setup_account(client, user_auth["headers"])
+    tx = await create_expense(client, user_auth["headers"], source_account_id=account["id"])
+    assert Decimal(tx["exchange_rate"]) == Decimal("1")
+    assert Decimal(tx["amount_in_default"]) == Decimal("450.00")
+
+
+async def test_expense_foreign_currency_resolves_rate(monkeypatch, client, user_auth):
+    async def fake_rates(_base=None):
+        return {"INR": Decimal("83.50")}
+
+    monkeypatch.setattr("app.currency.service.fetch_latest_rates", fake_rates)
+
+    usd_account = await setup_account(
+        client, user_auth["headers"], name="Chase USD", currency="USD"
+    )
+    leaf_ids = await setup_leaf_category_ids(client, user_auth["headers"], count=1)
+    payload = {
+        **BASE_TXN,
+        "currency": "USD",
+        "total_amount": "100.00",
+        "source_account_id": usd_account["id"],
+        "components": [{"category_id": leaf_ids[0], "amount": "100.00"}],
+    }
+    resp = await client.post("/transactions", json=payload, headers=user_auth["headers"])
+    assert resp.status_code == 201, resp.text
+    tx = resp.json()
+    assert Decimal(tx["exchange_rate"]) == Decimal("83.5")
+    assert Decimal(tx["amount_in_default"]) == Decimal("8350.00")
+
+
+async def test_explicit_exchange_rate_is_honoured(monkeypatch, client, user_auth):
+    async def real_fake_rates(_base=None):
+        return {"INR": Decimal("83.50")}
+
+    monkeypatch.setattr("app.currency.service.fetch_latest_rates", real_fake_rates)
+
+    usd_account = await setup_account(
+        client, user_auth["headers"], name="Chase USD", currency="USD"
+    )
+
+    async def no_fetch(_base=None):
+        raise AssertionError("should not be called when rate is explicit")
+
+    monkeypatch.setattr("app.currency.service.fetch_latest_rates", no_fetch)
+
+    leaf_ids = await setup_leaf_category_ids(client, user_auth["headers"], count=1)
+    payload = {
+        **BASE_TXN,
+        "currency": "USD",
+        "total_amount": "100.00",
+        "exchange_rate": "82.00",
+        "source_account_id": usd_account["id"],
+        "components": [{"category_id": leaf_ids[0], "amount": "100.00"}],
+    }
+    resp = await client.post("/transactions", json=payload, headers=user_auth["headers"])
+    assert resp.status_code == 201, resp.text
+    tx = resp.json()
+    assert Decimal(tx["exchange_rate"]) == Decimal("82")
+    assert Decimal(tx["amount_in_default"]) == Decimal("8200.00")
+
+
+async def test_rate_unavailable_returns_422_not_1(monkeypatch, client, user_auth):
+    # API down from the start: account reads (which now cache rates they
+    # fetch) cache nothing, so the transaction has no rate at all.
+    async def boom(_base=None):
+        from app.currency.service import RateFetchError
+        raise RateFetchError("API down")
+
+    monkeypatch.setattr("app.currency.service.fetch_latest_rates", boom)
+
+    usd_account = await setup_account(
+        client, user_auth["headers"], name="Chase USD", currency="USD"
+    )
+
+    leaf_ids = await setup_leaf_category_ids(client, user_auth["headers"], count=1)
+    payload = {
+        **BASE_TXN,
+        "currency": "USD",
+        "total_amount": "100.00",
+        "source_account_id": usd_account["id"],
+        "components": [{"category_id": leaf_ids[0], "amount": "100.00"}],
+    }
+    resp = await client.post("/transactions", json=payload, headers=user_auth["headers"])
+    assert resp.status_code == 422
+    assert "exchange_rate" in resp.json()["detail"]
+
+
+async def test_rate_not_re_resolved_when_currency_unchanged(monkeypatch, client, user_auth):
+    call_count = 0
+
+    async def fake_rates(_base=None):
+        nonlocal call_count
+        call_count += 1
+        return {"INR": Decimal("83.50")}
+
+    monkeypatch.setattr("app.currency.service.fetch_latest_rates", fake_rates)
+
+    usd_account = await setup_account(
+        client, user_auth["headers"], name="Chase USD", currency="USD"
+    )
+    leaf_ids = await setup_leaf_category_ids(client, user_auth["headers"], count=1)
+    payload = {
+        **BASE_TXN,
+        "currency": "USD",
+        "total_amount": "100.00",
+        "source_account_id": usd_account["id"],
+        "components": [{"category_id": leaf_ids[0], "amount": "100.00"}],
+    }
+    resp = await client.post("/transactions", json=payload, headers=user_auth["headers"])
+    assert resp.status_code == 201, resp.text
+    tx_id = resp.json()["id"]
+    assert Decimal(resp.json()["exchange_rate"]) == Decimal("83.5")
+    rate_fetches_after_create = call_count
+
+    update_payload = {"description": "Updated desc — same currency"}
+    resp = await client.put(
+        f"/transactions/{tx_id}", json=update_payload, headers=user_auth["headers"]
+    )
+    assert resp.status_code == 200, resp.text
+    assert Decimal(resp.json()["exchange_rate"]) == Decimal("83.5")
+    assert call_count == rate_fetches_after_create, "rate should NOT be re-resolved when currency is unchanged"
+
+
+async def test_rate_re_resolved_when_currency_changed(monkeypatch, client, user_auth):
+    rates = {}
+
+    async def fake_rates(base="INR"):
+        return dict(rates.get(base, {}))
+
+    monkeypatch.setattr("app.currency.service.fetch_latest_rates", fake_rates)
+
+    rates["USD"] = {"INR": Decimal("83.50")}
+    usd_account = await setup_account(
+        client, user_auth["headers"], name="Chase USD", currency="USD"
+    )
+    leaf_ids = await setup_leaf_category_ids(client, user_auth["headers"], count=1)
+
+    payload = {
+        **BASE_TXN,
+        "currency": "USD",
+        "total_amount": "100.00",
+        "source_account_id": usd_account["id"],
+        "components": [{"category_id": leaf_ids[0], "amount": "100.00"}],
+    }
+    resp = await client.post("/transactions", json=payload, headers=user_auth["headers"])
+    assert resp.status_code == 201, resp.text
+    tx_id = resp.json()["id"]
+    assert Decimal(resp.json()["exchange_rate"]) == Decimal("83.5")
+
+    rates["EUR"] = {"INR": Decimal("90.25")}
+    eur_account = await setup_account(
+        client, user_auth["headers"], name="Wise EUR", currency="EUR"
+    )
+    update_payload = {
+        "currency": "EUR",
+        "source_account_id": eur_account["id"],
+        "components": [{"category_id": leaf_ids[0], "amount": "100.00"}],
+    }
+    resp = await client.put(
+        f"/transactions/{tx_id}", json=update_payload, headers=user_auth["headers"]
+    )
+    assert resp.status_code == 200, resp.text
+    assert Decimal(resp.json()["exchange_rate"]) == Decimal("90.25")
+
+
+async def test_update_with_explicit_rate_is_honoured(monkeypatch, client, user_auth):
+    async def real_fake_rates(_base=None):
+        return {"INR": Decimal("83.50")}
+
+    monkeypatch.setattr("app.currency.service.fetch_latest_rates", real_fake_rates)
+
+    usd_account = await setup_account(
+        client, user_auth["headers"], name="Chase USD", currency="USD"
+    )
+    leaf_ids = await setup_leaf_category_ids(client, user_auth["headers"], count=1)
+    payload = {
+        **BASE_TXN,
+        "currency": "USD",
+        "total_amount": "100.00",
+        "source_account_id": usd_account["id"],
+        "components": [{"category_id": leaf_ids[0], "amount": "100.00"}],
+    }
+    resp = await client.post("/transactions", json=payload, headers=user_auth["headers"])
+    assert resp.status_code == 201, resp.text
+    tx_id = resp.json()["id"]
+
+    update_resp = await client.put(
+        f"/transactions/{tx_id}",
+        json={"exchange_rate": "79.00"},
+        headers=user_auth["headers"],
+    )
+    assert update_resp.status_code == 200, update_resp.text
+    assert Decimal(update_resp.json()["exchange_rate"]) == Decimal("79")
+    assert Decimal(update_resp.json()["amount_in_default"]) == Decimal("7900.00")
+
+
+async def test_transfer_between_same_currency_accounts_succeeds(client, user_auth):
+    acc_a = await setup_account(client, user_auth["headers"], name="A")
+    acc_b = await setup_account(client, user_auth["headers"], name="B")
+    payload = {
+        "date": "2026-08-01T10:00:00Z",
+        "description": "Same currency transfer",
+        "total_amount": "500.00",
+        "currency": "INR",
+        "type": "transfer",
+        "source_account_id": acc_a["id"],
+        "destination_account_id": acc_b["id"],
+    }
+    resp = await client.post("/transactions", json=payload, headers=user_auth["headers"])
+    assert resp.status_code == 201, resp.text
+    assert Decimal(resp.json()["exchange_rate"]) == Decimal("1")
+    assert Decimal(resp.json()["amount_in_default"]) == Decimal("500.00")

@@ -32,6 +32,9 @@ export default function More() {
           <Link to="/tags" className="btn btn-ghost btn-block">
             Tags
           </Link>
+          <Link to="/splits" className="btn btn-ghost btn-block">
+            Splits
+          </Link>
         </nav>
 
         <div style={{ marginTop: 'var(--space-6)' }}>

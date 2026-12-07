@@ -6,19 +6,25 @@ Design Decisions": opening_balance + confirmed inflows − confirmed outflows.
 """
 
 import uuid
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.accounts.schemas import AccountCreate, AccountUpdate
-from app.models import Account, Transaction
+from app.currency.service import RateUnavailable, get_rate
+from app.models import Account, Split, Transaction
 
 ZERO = Decimal("0.00")
+TWO_DP = Decimal("0.01")
 
 
 class AccountError(Exception):
     """Raised for account failures; router maps to HTTP responses."""
+
+
+class AccountValidationError(AccountError):
+    """Request violates an account rule (mapped to 422)."""
 
 
 class AccountNotFound(AccountError):
@@ -51,9 +57,35 @@ def _balance_stmt(account_ids: list[uuid.UUID]):
         .correlate(Account)
         .scalar_subquery()
     )
-    return select(Account.id, (Account.opening_balance + confirmed_inflows - confirmed_outflows).label("balance")).where(
-        Account.id.in_(account_ids)
+    split_delta = (
+        select(
+            # Round PER SPLIT (not the sum) so the delta matches settle()'s
+            # per-split rounding and a settled pair nets to exactly zero.
+            func.coalesce(
+                func.sum(
+                    case(
+                        (Split.type == "owed_to_me", func.round(Split.amount * Transaction.exchange_rate, 2)),
+                        else_=-func.round(Split.amount * Transaction.exchange_rate, 2),
+                    )
+                ),
+                ZERO,
+            )
+        )
+        .select_from(Split)
+        .join(Transaction, Transaction.id == Split.transaction_id)
+        .where(Transaction.user_id == Account.user_id)
+        .correlate(Account)
+        .scalar_subquery()
     )
+    return select(
+        Account.id,
+        (
+            Account.opening_balance
+            + confirmed_inflows
+            - confirmed_outflows
+            + case((Account.type == "splits", split_delta), else_=ZERO)
+        ).label("balance"),
+    ).where(Account.id.in_(account_ids))
 
 
 async def get_balances(session: AsyncSession, account_ids: list[uuid.UUID]) -> dict[uuid.UUID, Decimal]:
@@ -68,6 +100,40 @@ async def get_account_balance(session: AsyncSession, account_id: uuid.UUID) -> D
     """Balance for one account — delegates to the shared aggregate query."""
     balances = await get_balances(session, [account_id])
     return balances.get(account_id, ZERO)
+
+
+async def balances_in_default(
+    session: AsyncSession,
+    accounts: list[Account],
+    balances: dict[uuid.UUID, Decimal],
+    default_currency: str,
+) -> dict[uuid.UUID, Decimal | None]:
+    """§18 — each balance converted to the user's default currency; None when the
+    rate is unavailable.
+
+    One get_rate per DISTINCT currency among the accounts — never one per
+    account (no N+1). The account's own currency converts at 1.0 without a
+    lookup.
+    """
+    distinct = {account.currency for account in accounts if account.currency != default_currency}
+    rates: dict[str, Decimal | None] = {}
+    for currency in distinct:
+        try:
+            rates[currency] = await get_rate(session, currency, default_currency)
+        except RateUnavailable:
+            rates[currency] = None  # one missing rate must not fail the whole list
+    result: dict[uuid.UUID, Decimal | None] = {}
+    for account in accounts:
+        if account.currency == default_currency:
+            rate = Decimal("1.0")
+        else:
+            rate = rates[account.currency]
+        result[account.id] = (
+            None
+            if rate is None
+            else (balances[account.id] * rate).quantize(TWO_DP, rounding=ROUND_HALF_UP)
+        )
+    return result
 
 
 async def get_account(session: AsyncSession, user_id: uuid.UUID, account_id: uuid.UUID) -> Account:
@@ -116,7 +182,29 @@ async def update_account(
     # The Splits account is system-owned; its type is immutable.
     if account.type == "splits" and data.type is not None:
         raise AccountError("The Splits account type is immutable")
-    for field, value in data.model_dump(exclude_unset=True).items():
+    updates = data.model_dump(exclude_unset=True)
+    if "currency" in updates and updates["currency"] != account.currency:
+        # Balances sum in the account's own currency, so changing it under
+        # existing transactions would silently re-denominate them.
+        if account.type == "splits":
+            raise AccountValidationError("The Splits account currency cannot be changed")
+        used = (
+            await session.execute(
+                select(func.count())
+                .select_from(Transaction)
+                .where(
+                    or_(
+                        Transaction.source_account_id == account.id,
+                        Transaction.destination_account_id == account.id,
+                    )
+                )
+            )
+        ).scalar_one()
+        if used:
+            raise AccountValidationError(
+                "Account currency cannot be changed once it has transactions"
+            )
+    for field, value in updates.items():
         setattr(account, field, value)
     await session.commit()
     await session.refresh(account)

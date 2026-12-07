@@ -1,5 +1,5 @@
 import BudgetProgress from './BudgetProgress.jsx'
-import { formatMoney } from '../../utils/format.js'
+import { formatMoney } from '../../utils/money.js'
 
 export default function BudgetCard({ budget, currency = 'INR', onEdit, onDelete, onToggleActive }) {
   const over = budget.status === 'over'

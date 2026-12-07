@@ -1,14 +1,18 @@
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { deleteAccount, getAccount } from '../api/accounts.js'
+import Skeleton from '../components/ui/Skeleton.jsx'
+import { useAuth } from '../context/AuthContext.jsx'
 import AccountForm from '../components/accounts/AccountForm.jsx'
 import { accountTypeMeta } from '../components/accounts/accountTypes.js'
-import { formatDate, formatMoney } from '../utils/format.js'
+import { formatDate } from '../utils/format.js'
+import { formatDefaultEquivalent, formatMoney } from '../utils/money.js'
 import '../components/accounts/Accounts.css'
 
 export default function AccountDetail() {
   const { id } = useParams()
   const navigate = useNavigate()
+  const { user } = useAuth()
   const [account, setAccount] = useState(null)
   const [error, setError] = useState('')
   const [showForm, setShowForm] = useState(false)
@@ -51,7 +55,7 @@ export default function AccountDetail() {
   if (!account) {
     return (
       <div className="page-container">
-        <p className="muted">Loading…</p>
+        <Skeleton count={3} height={72} />
       </div>
     )
   }
@@ -69,7 +73,12 @@ export default function AccountDetail() {
           <div className="account-hero__icon" aria-hidden="true">
             {meta.glyph}
           </div>
-          <div className="account-hero__balance">{formatMoney(account.balance, account.currency)}</div>
+          <div className="account-hero__balance">
+            {formatMoney(account.balance, account.currency)}
+            <span className="account-card__secondary">
+              {formatDefaultEquivalent(account.balance_in_default, account.currency, user?.default_currency)}
+            </span>
+          </div>
         </div>
         <div className="account-hero__name">{account.name}</div>
         <div className="account-hero__meta">

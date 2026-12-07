@@ -1,8 +1,12 @@
 import { useEffect, useState } from 'react'
 import Modal from '../ui/Modal.jsx'
-import { createTransaction, updateTransaction } from '../../api/transactions.js'
+import { createTransaction, getTransaction, updateTransaction } from '../../api/transactions.js'
+import { getRates } from '../../api/currency.js'
+import { useAuth } from '../../context/AuthContext.jsx'
+import CurrencyPicker from '../ui/CurrencyPicker.jsx'
+import SplitEditor from '../splits/SplitEditor.jsx'
 import ComponentEditor from './ComponentEditor.jsx'
-import { formatMoney } from '../../utils/format.js'
+import { formatMoney } from '../../utils/money.js'
 
 const STEPS = ['Details', 'Split', 'Tags & notes']
 
@@ -33,7 +37,6 @@ export default function TransactionForm({ accounts, categories, tags, transactio
   const [amount, setAmount] = useState(transaction ? String(transaction.total_amount) : '')
   const [description, setDescription] = useState(transaction?.description || '')
   const [date, setDate] = useState(transaction ? String(transaction.date).slice(0, 10) : todayIso())
-  const [currency] = useState(transaction?.currency || 'INR')
   const [sourceAccountId, setSourceAccountId] = useState(transaction?.source_account_id || '')
   const [destinationAccountId, setDestinationAccountId] = useState(
     transaction?.destination_account_id || ''
@@ -48,8 +51,69 @@ export default function TransactionForm({ accounts, categories, tags, transactio
       : [{ category_id: null, amount: transaction ? String(transaction.total_amount) : '', description: '' }]
   )
   const [componentsDirty, setComponentsDirty] = useState(Boolean(transaction))
+  const [componentsChanged, setComponentsChanged] = useState(false)
+  // A transaction carrying splits cannot have its line items, total or type
+  // changed (backend 409): net would flip back to gross.
+  const hasSplits = Boolean(transaction?.splits?.length)
+  // A settled split ledger-locks the transaction: amounts, rate and account
+  // legs back a settlement transfer and cannot move (backend 409).
+  const locked = Boolean(transaction?.splits?.some((s) => s.is_settled))
   const [tagIds, setTagIds] = useState(transaction?.tags?.map((t) => t.id) || [])
   const [notes, setNotes] = useState(transaction?.notes || '')
+  const [created, setCreated] = useState(null)
+
+  // R4: currency follows the account on the transaction's leg (expense ->
+  // source, income -> destination, transfer -> source, destination must match).
+  const { user } = useAuth()
+  const defaultCurrency = user?.default_currency || 'INR'
+  const legAccount = accounts.find(
+    (a) => a.id === (type === 'income' ? destinationAccountId : sourceAccountId)
+  )
+  const currency = legAccount?.currency || transaction?.currency || defaultCurrency
+  const foreign = currency !== defaultCurrency
+
+  const [rate, setRate] = useState(transaction ? String(transaction.exchange_rate) : '')
+  const [rateEdited, setRateEdited] = useState(false)
+  const [rateInfo, setRateInfo] = useState({ loading: false, stale: false, error: '' })
+
+  useEffect(() => {
+    if (!foreign) {
+      setRate('1')
+      setRateEdited(false)
+      setRateInfo({ loading: false, stale: false, error: '' })
+      return undefined
+    }
+    // Editing without changing currency: keep the frozen historical rate.
+    if (isEdit && currency === transaction.currency) {
+      setRate(String(transaction.exchange_rate))
+      return undefined
+    }
+    let cancelled = false
+    setRateInfo({ loading: true, stale: false, error: '' })
+    setRateEdited(false)
+    getRates(currency)
+      .then((data) => {
+        if (cancelled) return
+        const fetched = data.rates?.[defaultCurrency]
+        if (fetched == null) {
+          setRate('')
+          setRateInfo({ loading: false, stale: false, error: 'No rate available. Enter an exchange rate.' })
+        } else {
+          setRate(String(fetched))
+          setRateInfo({ loading: false, stale: Boolean(data.stale), error: '' })
+        }
+      })
+      .catch(() => {
+        if (cancelled) return
+        setRate('')
+        setRateInfo({ loading: false, stale: false, error: 'Rate unavailable. Enter an exchange rate.' })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [currency, defaultCurrency]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const rateValid = !foreign || Number(rate) > 0
 
   useEffect(() => {
     if (componentsDirty || components.length !== 1) return
@@ -63,9 +127,14 @@ export default function TransactionForm({ accounts, categories, tags, transactio
     type === 'expense' ? Boolean(sourceAccountId) : type === 'income' ? true : Boolean(sourceAccountId)
   const destinationValid =
     type === 'income' ? Boolean(destinationAccountId) : type === 'transfer' ? Boolean(destinationAccountId) : true
-  const legsValid = sourceValid && destinationValid && sourceAccountId !== destinationAccountId
+  const destCurrencyOk =
+    type !== 'transfer' ||
+    !destinationAccountId ||
+    accounts.find((a) => a.id === destinationAccountId)?.currency === legAccount?.currency
+  const legsValid =
+    sourceValid && destinationValid && sourceAccountId !== destinationAccountId && destCurrencyOk
 
-  const step1Valid = description.trim().length > 0 && amountCents > 0 && legsValid
+  const step1Valid = description.trim().length > 0 && amountCents > 0 && legsValid && rateValid
 
   const componentsComplete =
     components.length > 0 && components.every((component) => component.category_id && toCents(component.amount) > 0)
@@ -77,6 +146,7 @@ export default function TransactionForm({ accounts, categories, tags, transactio
 
   function handleComponentsChange(next) {
     setComponentsDirty(true)
+    setComponentsChanged(true)
     setComponents(next)
   }
 
@@ -99,22 +169,36 @@ export default function TransactionForm({ accounts, categories, tags, transactio
         source_account_id: type === 'expense' || type === 'transfer' ? sourceAccountId : null,
         destination_account_id: type === 'income' || type === 'transfer' ? destinationAccountId : null,
         notes: notes.trim() || null,
-        components:
+        tag_ids: tagIds,
+      }
+      // On edit, send components only when the user actually changed them
+      // (or the total/type, which the backend validates against them).
+      const sendComponents =
+        !isEdit ||
+        componentsChanged ||
+        amountCents !== toCents(transaction.total_amount) ||
+        type !== transaction.type
+      if (sendComponents) {
+        payload.components =
           type === 'transfer'
             ? []
             : components.map((component) => ({
                 category_id: component.category_id,
                 amount: component.amount,
                 description: component.description.trim() || null,
-              })),
-        tag_ids: tagIds,
+              }))
       }
+      // Send exchange_rate only when the user typed one; otherwise the
+      // backend resolves (create / currency change) or keeps the frozen rate.
+      if (foreign && rateEdited && Number(rate) > 0) payload.exchange_rate = rate
       if (isEdit) {
         await updateTransaction(transaction.id, payload)
+        onSaved()
       } else {
-        await createTransaction(payload)
+        const saved = await createTransaction(payload)
+        if (type === 'transfer') onSaved()
+        else setCreated(saved)
       }
-      onSaved()
     } catch (err) {
       setError(err.response?.data?.detail || 'Could not save transaction.')
     } finally {
@@ -133,7 +217,27 @@ export default function TransactionForm({ accounts, categories, tags, transactio
   const sourceLabel = type === 'income' ? 'Deposited to' : 'Paid from'
   const sourceAccount = type === 'income' ? destinationAccountId : sourceAccountId
   const setSourceAccount = type === 'income' ? setDestinationAccountId : setSourceAccountId
-  const availableDestinationAccounts = accounts.filter((account) => account.id !== sourceAccountId)
+  const availableDestinationAccounts = accounts.filter(
+    (account) =>
+      account.id !== sourceAccountId && (!legAccount || account.currency === legAccount.currency)
+  )
+
+  async function refreshCreated() {
+    setCreated(await getTransaction(created.id))
+  }
+
+  if (created) {
+    return (
+      <Modal title="Transaction saved" onClose={onSaved}>
+        <SplitEditor transaction={created} onChanged={refreshCreated} />
+        <div className="modal__actions">
+          <button type="button" className="btn btn-primary" onClick={onSaved}>
+            Done
+          </button>
+        </div>
+      </Modal>
+    )
+  }
 
   return (
     <Modal title={isEdit ? 'Edit transaction' : 'New transaction'} onClose={onClose}>
@@ -151,12 +255,19 @@ export default function TransactionForm({ accounts, categories, tags, transactio
 
         {step === 0 && (
           <div className="txn-form__step">
+            {locked && (
+              <p className="txn-form__hint">
+                This transaction has a settled split, so its amount, type, accounts and rate are locked. You
+                can still edit the description, date, notes and tags.
+              </p>
+            )}
             <div className="txn-form__types">
               {TYPE_OPTIONS.map((option) => (
                 <button
                   key={option.value}
                   type="button"
                   className={`txn-form__type${type === option.value ? ' txn-form__type--active' : ''}`}
+                  disabled={hasSplits}
                   onClick={() => setType(option.value)}
                 >
                   {option.label}
@@ -168,6 +279,7 @@ export default function TransactionForm({ accounts, categories, tags, transactio
               <label htmlFor="txn-amount">Amount</label>
               <input
                 id="txn-amount"
+                disabled={hasSplits}
                 type="number"
                 step="0.01"
                 min="0"
@@ -202,13 +314,13 @@ export default function TransactionForm({ accounts, categories, tags, transactio
               </div>
               <div className="form-field">
                 <label htmlFor="txn-currency">Currency</label>
-                <input id="txn-currency" value={currency} disabled />
+                <CurrencyPicker id="txn-currency" value={currency} readOnly />
               </div>
             </div>
 
             <div className="form-field">
               <label htmlFor="txn-account">{type === 'transfer' ? 'From account' : sourceLabel}</label>
-              <select id="txn-account" value={sourceAccount} onChange={(e) => setSourceAccount(e.target.value)}>
+              <select id="txn-account" disabled={locked} value={sourceAccount} onChange={(e) => setSourceAccount(e.target.value)}>
                 <option value="">Select account</option>
                 {accounts.map((account) => (
                   <option key={account.id} value={account.id}>
@@ -217,6 +329,35 @@ export default function TransactionForm({ accounts, categories, tags, transactio
                 ))}
               </select>
             </div>
+
+            {foreign && (
+              <div className="txn-rate">
+                <label htmlFor="txn-rate">
+                  Exchange rate ({currency} to {defaultCurrency})
+                </label>
+                <input
+                  id="txn-rate"
+                  disabled={locked}
+                  type="number"
+                  step="any"
+                  min="0"
+                  value={rate}
+                  onChange={(e) => {
+                    setRate(e.target.value)
+                    setRateEdited(true)
+                  }}
+                  placeholder={rateInfo.loading ? 'Fetching rate…' : 'Enter rate'}
+                />
+                {rateInfo.stale && <span className="txn-rate__stale">Rate is stale (last cached value).</span>}
+                {rateInfo.error && <span className="form-error">{rateInfo.error}</span>}
+                {rateValid && amountCents > 0 && (
+                  <span className="txn-rate__converted">
+                    {formatMoney(amountCents / 100, currency)} ≈{' '}
+                    {formatMoney((amountCents / 100) * Number(rate), defaultCurrency)}
+                  </span>
+                )}
+              </div>
+            )}
           </div>
         )}
 
@@ -227,6 +368,7 @@ export default function TransactionForm({ accounts, categories, tags, transactio
                 <label htmlFor="txn-destination">To account</label>
                 <select
                   id="txn-destination"
+                  disabled={locked}
                   value={destinationAccountId}
                   onChange={(e) => setDestinationAccountId(e.target.value)}
                 >
@@ -240,14 +382,30 @@ export default function TransactionForm({ accounts, categories, tags, transactio
                 {sourceAccountId === destinationAccountId && (
                   <p className="txn-form__hint">Source and destination must differ.</p>
                 )}
+                <p className="txn-form__hint">Transfers need two accounts in the same currency ({currency}).</p>
               </div>
             ) : (
               <>
-                <ComponentEditor
-                  categories={categories}
-                  components={components}
-                  onChange={handleComponentsChange}
-                />
+                {hasSplits ? (
+                  <div className="component-editor">
+                    <span className="component-editor__label">Line items</span>
+                    {transaction.components.map((c) => (
+                      <div key={c.id} className="txn-form__hint">
+                        {c.category_name || 'Uncategorised'} · {formatMoney(c.amount, currency)}
+                      </div>
+                    ))}
+                    <p className="txn-form__hint">
+                      This transaction has splits. Remove its splits before changing its line items, amount or
+                      type.
+                    </p>
+                  </div>
+                ) : (
+                  <ComponentEditor
+                    categories={categories}
+                    components={components}
+                    onChange={handleComponentsChange}
+                  />
+                )}
                 <div
                   className={`txn-form__sum${sumMatches ? ' txn-form__sum--ok' : ' txn-form__sum--bad'}`}
                 >

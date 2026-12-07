@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from 'react'
 import { listTags, createTag, updateTag, deleteTag } from '../api/tags.js'
 import TagBadge from '../components/tags/TagBadge.jsx'
 import TagForm from '../components/tags/TagForm.jsx'
+import Skeleton from '../components/ui/Skeleton.jsx'
+import EmptyState from '../components/ui/EmptyState.jsx'
 import '../components/tags/Tags.css'
 
 export default function Tags() {
@@ -55,12 +57,15 @@ export default function Tags() {
 
       {error && <div className="form-error" style={{ marginBottom: 'var(--space-4)' }}>{error}</div>}
 
-      {!tags && !error && <p className="muted">Loading…</p>}
+      {!tags && !error && <Skeleton count={4} height={48} />}
 
       {tags && tags.length === 0 && (
-        <div className="glass" style={{ padding: 'var(--space-8)', textAlign: 'center', color: 'var(--text-muted)' }}>
-          No tags yet. Create one to label your transactions.
-        </div>
+        <EmptyState
+          title="No tags yet"
+          hint="Create one to label your transactions."
+          actionLabel="New tag"
+          onAction={() => setForm({ tag: null })}
+        />
       )}
 
       {tags && tags.length > 0 && (

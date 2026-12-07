@@ -1,5 +1,8 @@
 import { Link } from 'react-router-dom'
-import { dateKey, formatDate, formatMoney } from '../../utils/format.js'
+import { dateKey, formatDate } from '../../utils/format.js'
+import { formatDefaultEquivalent, formatMoney } from '../../utils/money.js'
+import SwipeActions from '../ui/SwipeActions.jsx'
+import EmptyState from '../ui/EmptyState.jsx'
 
 const TYPE_GLYPHS = { expense: '−', income: '+', transfer: '⇄' }
 
@@ -17,9 +20,16 @@ function groupByDate(transactions) {
   return groups
 }
 
-export default function TransactionList({ transactions }) {
+export default function TransactionList({ transactions, defaultCurrency, onEdit, onDelete, onAdd }) {
   if (transactions.length === 0) {
-    return <p className="muted">No transactions match your filters.</p>
+    return (
+      <EmptyState
+        title="No transactions"
+        hint="Nothing here yet, or nothing matches your filters."
+        actionLabel="Add transaction"
+        onAction={onAdd}
+      />
+    )
   }
 
   return (
@@ -29,8 +39,8 @@ export default function TransactionList({ transactions }) {
           <div className="transaction-group__date">{formatDate(group.key)}</div>
           <div className="transaction-group__items glass">
             {group.items.map((tx) => (
+              <SwipeActions key={tx.id} onEdit={() => onEdit(tx)} onDelete={() => onDelete(tx)}>
               <Link
-                key={tx.id}
                 to={`/transactions/${tx.id}`}
                 className={`transaction-row transaction-row--${tx.type}`}
               >
@@ -47,8 +57,12 @@ export default function TransactionList({ transactions }) {
                 <span className={`transaction-row__amount transaction-row__amount--${tx.type}`}>
                   {tx.type === 'expense' ? '−' : tx.type === 'income' ? '+' : ''}
                   {formatMoney(tx.total_amount, tx.currency)}
+                  <span className="transaction-row__native">
+                    {formatDefaultEquivalent(tx.amount_in_default, tx.currency, defaultCurrency)}
+                  </span>
                 </span>
               </Link>
+              </SwipeActions>
             ))}
           </div>
         </div>

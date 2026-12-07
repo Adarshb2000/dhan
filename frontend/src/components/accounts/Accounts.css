@@ -269,3 +269,20 @@
   font-size: var(--font-size-sm);
   padding: var(--space-2) 0;
 }
+
+.accounts-grid .swipe-row {
+  border-radius: var(--radius-lg);
+}
+
+.account-card__secondary {
+  display: block;
+  font-size: var(--font-size-xs);
+  font-weight: 400;
+  color: var(--text-muted);
+  text-align: right;
+}
+
+.accounts-header__note {
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+}

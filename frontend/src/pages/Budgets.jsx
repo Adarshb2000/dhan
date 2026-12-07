@@ -3,6 +3,8 @@ import { listBudgets, createBudget, updateBudget, deleteBudget } from '../api/bu
 import { listCategories } from '../api/categories.js'
 import BudgetCard from '../components/budgets/BudgetCard.jsx'
 import BudgetForm from '../components/budgets/BudgetForm.jsx'
+import Skeleton from '../components/ui/Skeleton.jsx'
+import EmptyState from '../components/ui/EmptyState.jsx'
 import '../components/budgets/Budgets.css'
 
 export default function Budgets() {
@@ -74,12 +76,15 @@ export default function Budgets() {
 
       {error && <div className="form-error">{error}</div>}
 
-      {!budgets && !error && <p className="muted">Loading…</p>}
+      {!budgets && !error && <Skeleton count={3} height={110} />}
 
       {budgets && budgets.length === 0 && (
-        <div className="glass" style={{ padding: 'var(--space-8)', textAlign: 'center', color: 'var(--text-muted)' }}>
-          No budgets yet. Create one to track spending by category.
-        </div>
+        <EmptyState
+          title="No budgets yet"
+          hint="Create one to track spending by category."
+          actionLabel="New budget"
+          onAction={() => setForm({ budget: null })}
+        />
       )}
 
       {budgets && budgets.length > 0 && (

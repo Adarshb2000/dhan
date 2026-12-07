@@ -48,7 +48,8 @@ Violating any of these is an automatic code-review rejection.
 - **Module pattern (backend):** each feature is a package with `router.py`, `schemas.py`, `service.py`. Routers contain no business logic; services contain no FastAPI types.
 - **All DB access is async.** `AsyncSession`, `await session.execute(...)`. No sync `Session`, no blocking I/O in request handlers.
 - **Task queue is the `ai_tasks` table**, claimed with `SELECT ... FOR UPDATE SKIP LOCKED`.
-- **Schema changes only via Alembic migrations.** Never `create_all()` in application startup. The `component_net_amounts` view is created by raw SQL inside a migration.
+- **Schema changes only via Alembic migrations.** Never `create_all()` in application startup. The `component_net_amounts` view is created by raw SQL inside a migration (`972529c8b3a5`).
+- **The test harness builds its schema from `Base.metadata.create_all`, which does not know about the view.** Any module that reads `component_net_amounts` must be accompanied by explicit view DDL in `backend/tests/conftest.py`, run after `create_all`. The view's SQLAlchemy `Table` object must live on a **separate `MetaData()`**, never on `Base.metadata`, or `create_all` will try to create it as a table.
 - **Secrets only via `.env`.** Commit `.env.example` with placeholder values; never commit `.env`, never hardcode a JWT secret, DB password, or API key in source.
 - **Shared `/data` volume** is mounted to `backend` and `ai-worker` only: `/data/receipts/`, `/data/ocr_outputs/`, `/data/models/` (GGUF files). Never commit model or receipt files.
 
@@ -69,6 +70,14 @@ Violating any of these is an automatic code-review rejection.
 - `docs/plan/phase-2-accounts-transactions.md` names frontend pages `AccountsPage.jsx` / `TransactionsPage.jsx`. **Phase 1 already shipped `pages/Accounts.jsx` and `pages/Transactions.jsx`** and `App.jsx` routes to them. The existing shorter names are authoritative; detail pages are `AccountDetail.jsx` and `TransactionDetail.jsx`. Do not rename Phase 1 files.
 - Phase 2 plan asks the transaction detail view to show "split info", and its filters include `tag_ids`. **Splits are Phase 4** — Phase 2 emits no split fields at all. **Tags CRUD is Phase 3** — Phase 2 may only read the seeded tags and attach/detach `tag_ids` on transactions.
 - Phase 2 needs a leaf-category picker and leaf validation, but categories CRUD is Phase 3. **Read-only `GET /categories` (flat list of the seeded tree) is in Phase 2 scope**; every mutation, drag-and-drop reorder, and net-amount aggregation stays in Phase 3.
+- `docs/plan/phase-3-categories-budgets-tags.md` names frontend pages `CategoriesPage.jsx` / `BudgetsPage.jsx` / `TagsPage.jsx`. **The repo convention (Phase 1 + Phase 2) is the shorter name**: `pages/Categories.jsx` already exists and is routed. Phase 3 uses `Categories.jsx`, `Budgets.jsx`, `Tags.jsx`.
+- Phase 3's category-tree node shows a spending limit bar, and `categories.spending_limit_period` exists in the schema, but the phase plan's aggregation endpoint takes an explicit `from`/`to` range. **The limit bar compares the requested range's total against `spending_limit`**; `spending_limit_period` is stored and editable but drives no server-side period math in Phase 3 (budgets own period computation).
+- `GET /categories` (flat, Phase 2) and `GET /categories/tree` (nested, Phase 3) coexist. **Do not change the flat endpoint's shape or ordering, or `GET /tags`' `created_at` ordering** — Phase 2 tests assert both.
+- `docs/plan/phase-4-splits-currency.md` says splits affect the Splits-account balance "via the same compute-on-read balance function from Phase 2 — no separate balance-tracking logic needed here", but `splits` rows are not transactions, so the Phase 2 formula alone cannot see them. **Resolution: extend `_balance_stmt` in `app/accounts/service.py` with a split-delta term that applies only to accounts of `type = 'splits'`.** Balance stays computed on read and `get_balances` stays the single source of truth (Invariant 1 intact); the splits module still writes no balance.
+- The same plan lists `POST /splits/{id}/settle` as "mark as settled" (backend) but "records settlement transaction" (frontend). **Resolution: settle does both** — see §6a for the exact ledger rule. Consequence: **the split delta counts every split regardless of `is_settled`** (mirroring how `component_net_amounts` ignores settlement), because the settlement transfer is what cancels it.
+- The plan asks for "cross-currency transfers with exchange rate". **The schema has no per-leg destination amount**, and `transactions.exchange_rate` is defined by `01-database-schema.md` as the rate to the *user's default currency* — overloading it as a source→destination transfer rate would make account balances silently wrong. **Resolution: a transfer whose two accounts have different currencies is rejected with 422** in V1, with a message telling the user to record the two legs separately. Revisit in V2 with a proper per-leg amount column; do not invent one now.
+- `00-architecture.md`'s Project Structure tree lists `currency/ {router,service}.py` with no `schemas.py`. **A `schemas.py` is allowed and expected there** — every other module has one and response models belong in it.
+- Frontend page naming continues the repo convention over the plan's: the plan says `SplitsPage.jsx`; **use `pages/Splits.jsx`**.
 
 ---
 
@@ -79,6 +88,26 @@ Violating any of these is an automatic code-review rejection.
 - Account-leg semantics by transaction type: `expense` → `source_account_id` only; `income` → `destination_account_id` only; `transfer` → both, and they must differ. These are enforced in the transactions service, not the router.
 - Money crosses the API as `Decimal` in Pydantic schemas (Pydantic v2 serializes it as a JSON string). Frontend parses with `Number(...)` at render time. No float arithmetic on money anywhere in the backend.
 - Every query is scoped by `current_user.id`. A resource owned by another user is a **404**, never a 403.
+- `app/categories/service.py::aggregate_net_by_category(session, user_id, date_from, date_to) -> dict[UUID, Decimal]` is the **single source of truth for "how much was spent"**. It reads `component_net_amounts` joined to `transactions`, scoped to the user, `status = 'confirmed'`, `type = 'expense'`, within the date range, grouped by `category_id`. Budgets, the dashboard (Phase 8), and casino (Phase 9) call it; no module writes its own spend SQL.
+- Category rollups are computed by prefix-matching the materialized `path` in Python over the result of that one aggregation query. A parent's total is the sum of its descendant leaves. **Never one query per node.**
+- **Materialized-path rule** (established Phase 3, must hold forever): `path` segments are slugs — lowercase, `&` → `and`, `/` → `-`, every other non-alphanumeric run → `-`, collapsed and stripped. A child's path is `parent.path + "/" + slug`. Slugs are unique among siblings (`-2`, `-3`… suffix on collision). `level` = number of `/` in `path`. Anything that changes a node's parent rewrites the whole subtree's `path` and `level`.
+- `app/budgets/service.py::compute_period_bounds(period_type, start_date, today) -> (period_start, period_end)` is a pure function (no DB, no FastAPI) and is the only place period math lives. Phase 9's leisure cap calls it plus `get_budget_progress`.
+- Money crosses module boundaries as `Decimal`. Percent-used figures are computed in the service and returned as `Decimal`/float in the schema; the frontend does no limit math beyond picking a colour band.
+- **Splits ledger rule** (established Phase 4, must hold forever):
+  - The Splits account's balance contribution is `SUM(owed_to_me) − SUM(i_owe)` over **all** of the user's splits, settled or not, each converted to the user's default currency with its parent transaction's stored `exchange_rate`.
+  - `POST /splits/{id}/settle` takes a real account, flips `is_settled`/`settled_date`, **and** writes a confirmed `transfer` transaction: `owed_to_me` → source = Splits account, destination = the named account; `i_owe` → the reverse. That transfer is what zeroes the receivable/payable. Transfers are excluded from spend and income aggregation, so settlement never touches category, budget, or dashboard totals.
+  - A transaction carrying splits cannot have its components or `type` changed (409). A transaction carrying a **settled** split is ledger-locked: it cannot be deleted, and its `total_amount`, `currency`, `exchange_rate`, `type`, account legs and components cannot change (409); only descriptive fields (description, date, notes, tags) stay editable. Splits are never allowed on `transfer` transactions (422). Split-delta and summary sums round **per split** to 2 dp, matching `settle()`.
+  - Known V2 gap: the settlement transfer itself is an ordinary transaction and can be edited or deleted, which brings back the receivable. Closing this needs a link column (V2).
+  - Account `currency` is immutable once the account has any transaction, and always for `type='splits'` (422).
+  - A settled split is immutable: `DELETE /splits/{id}` on it is a **409**, because the ledger transfer standing against it cannot be found and reversed (no `settlement_transaction_id` column exists, and Phase 4 adds no columns). Unsettle is a V2 item.
+  - `owed_to_me` splits **must** hang off a `component_id`, or they net against nothing — the view joins on `component_id`. When the caller omits it and the transaction has exactly one component, the service attaches it there; with more than one component it is a 422.
+- **Currency rules** (established Phase 4):
+  - `app/currency/service.py::convert(session, amount, from_currency, to_currency) -> Decimal` and `get_rate(session, base, target) -> Decimal` are the **single source of truth for FX**. No module does its own rate math.
+  - `fetch_latest_rates(base)` is the **only outbound HTTP call in the codebase**. It uses `httpx` (already a dependency), targets `settings.currency_api_url` (default `https://api.frankfurter.app`), and is the one function tests monkeypatch. Nothing else in the app may call the network.
+  - Rates cache in `currency_rates` with `fetched_at` written as **UTC midnight of the fetch day**, which is what makes the `(base, target, fetched_at)` unique constraint mean "one row per pair per day". Cache is good for 24h.
+  - `transactions.exchange_rate` is the rate to the **user's default currency**, resolved once at write time and **never recomputed** — historical transactions keep the rate they were booked at.
+  - A transaction's `currency` must equal the currency of the real account on its leg (`expense` → source, `income` → destination, `transfer` → both, which must therefore match). Account balances are summed in the account's own currency with no rate math; conversion to the default currency happens at the response layer.
+  - If a rate is needed and the API is unreachable with no cached row at all, the request fails loudly (503, or 422 asking for an explicit `exchange_rate`). **Never silently fall back to 1.0** for differing currencies.
 
 ---
 
@@ -87,7 +116,8 @@ Violating any of these is an automatic code-review rejection.
 1. Architect session plans a phase and writes `NEXT_TASK.md`.
 2. Implementing agent executes `NEXT_TASK.md`, then **stages** its work (`git add`) — it does not commit.
 3. Architect session reviews the staged diff against this file and `NEXT_TASK.md`; on approval it writes the conventional commit, on rejection it unstages and rewrites `NEXT_TASK.md` with the failure notes.
-4. The repo **is** git-initialized (Phase 1 did it). Work on the current branch; the architect writes every commit.
+4. The repo **is** git-initialized (Phase 1 did it). The architect writes every commit.
+5. **Branch layout:** each phase gets a branch `phase-N` and a worktree `.worktrees/phase-N`, created from `main`. On approval the architect commits on the phase branch and fast-forwards `main` to it. `main` always holds the latest approved phase.
 
 ---
 
@@ -96,9 +126,9 @@ Violating any of these is an automatic code-review rejection.
 | Phase | Scope | Status |
 |-------|-------|--------|
 | 1 | Docker (4 containers), Postgres, async models + Alembic, JWT auth + seed, React shell + design system | **Done** — commit `fcba0f5` |
-| 2 | Accounts CRUD (compute-on-read balance), Transactions CRUD + filtering | **In progress** — see `NEXT_TASK.md` |
-| 3 | Category tree (drag & drop), net-of-split aggregation, budgets, tags | Not started |
-| 4 | Splits, multi-currency (Frankfurter API), UI polish | Not started |
+| 2 | Accounts CRUD (compute-on-read balance), Transactions CRUD + filtering | **Done** — commit `1dfb1fa` (approved after one rejection round: `status` param shadowing `fastapi.status`, pagination defaults) |
+| 3 | Category tree (drag & drop), net-of-split aggregation, budgets, tags | **Done** — commit `246408a` (branch `phase-3`, approved after one rejection round: root-category sibling queries unscoped by `user_id` — cross-tenant `sort_order` corruption; `get_budget_progress` private with a different signature than the documented contract) |
+| 4 | Splits, multi-currency (Frankfurter API), UI polish | **Done** — branch `phase-4`, fast-forwarded to `main` (approved after four rejection rounds: cross-currency settlement, missing R3/R4 validation, edits orphaning splits, settled-split ledger corruption via delete/reprice, per-split rounding, settle row lock) |
 | 5 | AI: SMS/email ingestion, `ai_tasks` worker loop, regex + LLM parsing | Not started |
 | 6 | AI: receipts, PaddleOCR, PDF password inference, transaction matching | Not started |
 | 7 | AI review queue: approve/edit/discard, merge/unmerge | Not started |

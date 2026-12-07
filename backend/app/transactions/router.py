@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db
 from app.dependencies import get_current_user
 from app.models import User
+from app.splits.schemas import SplitOut
 from app.tags.schemas import TagOut
 from app.transactions import service
 from app.transactions.filters import TransactionFilters
@@ -27,12 +28,15 @@ from app.transactions.schemas import (
 
 router = APIRouter()
 
+ZERO = Decimal("0.00")
+
 
 def _component_out(entry: dict) -> ComponentOut:
     return ComponentOut(
         id=entry["component"].id,
         category_id=entry["component"].category_id,
         amount=entry["component"].amount,
+        net_amount=entry["net_amount"],
         description=entry["component"].description,
         category_name=entry["category_name"],
         category_path=entry["category_path"],
@@ -52,9 +56,15 @@ async def _account_names_for(
 
 
 async def _detail_out(session: AsyncSession, tx) -> TransactionDetailOut:
-    """Detail response — components (largest first) + tags + leg names."""
+    """Detail response — components (largest first, net from the view) +
+    tags + leg names + splits."""
     components = await service.components_with_categories(session, tx.id)
+    nets = await service.net_amounts_for_transaction(session, tx.id)
+    for entry in components:
+        entry["net_amount"] = nets.get(entry["component"].id, entry["component"].amount)
+
     tags = await service.tags_for_transaction(session, tx.id)
+    splits = await service.splits_for_transaction(session, tx.id)
     source_name, destination_name = await _account_names_for(session, tx)
     base = tx_out(
         tx,
@@ -62,10 +72,17 @@ async def _detail_out(session: AsyncSession, tx) -> TransactionDetailOut:
         source_account_name=source_name,
         destination_account_name=destination_name,
     )
+    # Component-less transactions (transfers) have nothing to net: net = gross.
+    net_amount = (
+        sum((entry["net_amount"] for entry in components), ZERO) if components else tx.total_amount
+    )
     return TransactionDetailOut(
         **base.model_dump(),
         components=[_component_out(entry) for entry in components],
         tags=[TagOut.model_validate(tag) for tag in tags],
+        splits=[SplitOut.model_validate(split) for split in splits],
+        gross_amount=tx.total_amount,
+        net_amount=net_amount,
     )
 
 
@@ -76,7 +93,13 @@ async def create_transaction(
     session: AsyncSession = Depends(get_db),
 ) -> TransactionDetailOut:
     try:
-        tx = await service.create_transaction(session, current_user.id, data)
+        tx = await service.create_transaction(
+            session, current_user.id, data, current_user.default_currency
+        )
+    except service.TransactionValidationError as exc:
+        raise HTTPException(
+            status_code=http_status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
     except service.TransactionError as exc:
         raise HTTPException(status_code=http_status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     return await _detail_out(session, tx)
@@ -174,9 +197,17 @@ async def update_transaction(
     session: AsyncSession = Depends(get_db),
 ) -> TransactionDetailOut:
     try:
-        tx = await service.update_transaction(session, current_user.id, transaction_id, data)
+        tx = await service.update_transaction(
+            session, current_user.id, transaction_id, data, current_user.default_currency
+        )
     except service.TransactionNotFound as exc:
         raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except service.TransactionConflict as exc:
+        raise HTTPException(status_code=http_status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except service.TransactionValidationError as exc:
+        raise HTTPException(
+            status_code=http_status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
     except service.TransactionError as exc:
         raise HTTPException(status_code=http_status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     return await _detail_out(session, tx)
@@ -192,6 +223,8 @@ async def delete_transaction(
         await service.delete_transaction(session, current_user.id, transaction_id)
     except service.TransactionNotFound as exc:
         raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except service.TransactionConflict as exc:
+        raise HTTPException(status_code=http_status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
 
 @router.post("/{transaction_id}/tags", response_model=TransactionDetailOut)

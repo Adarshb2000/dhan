@@ -25,6 +25,9 @@ class Settings(BaseSettings):
     n_gpu_layers: int = Field(default=0, alias="N_GPU_LAYERS")
     ai_worker_poll_interval: float = Field(default=15, alias="AI_WORKER_POLL_INTERVAL")
 
+    # Currency (Frankfurter — unauthenticated, no key)
+    currency_api_url: str = Field(default="https://api.frankfurter.app", alias="CURRENCY_API_URL")
+
     # Data
     data_dir: str = Field(default="/data", alias="DATA_DIR")
 

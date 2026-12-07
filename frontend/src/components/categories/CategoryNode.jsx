@@ -1,6 +1,6 @@
 import { Fragment } from 'react'
 import CategoryProgress from './CategoryProgress.jsx'
-import { formatMoney } from '../../utils/format.js'
+import { formatMoney } from '../../utils/money.js'
 
 // Smallest drag target: a gap inside a sibling list. Dropping here means
 // "place the dragged node at this index among these siblings" — either a

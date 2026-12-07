@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { listTransactions } from '../api/transactions.js'
+import { deleteTransaction, getTransaction, listTransactions } from '../api/transactions.js'
 import { listAccounts } from '../api/accounts.js'
 import { listCategories } from '../api/categories.js'
 import { listTags } from '../api/tags.js'
@@ -8,12 +8,16 @@ import SearchBar from '../components/transactions/SearchBar.jsx'
 import TransactionFilters from '../components/transactions/TransactionFilters.jsx'
 import TransactionList from '../components/transactions/TransactionList.jsx'
 import TransactionForm from '../components/transactions/TransactionForm.jsx'
+import Skeleton from '../components/ui/Skeleton.jsx'
+import PullToRefresh from '../components/ui/PullToRefresh.jsx'
+import { useAuth } from '../context/AuthContext.jsx'
 import '../components/transactions/Transactions.css'
 
 const PAGE_SIZE = 20
 
 export default function Transactions() {
   const [searchParams] = useSearchParams()
+  const { user } = useAuth()
   const [items, setItems] = useState(null)
   const [page, setPage] = useState(1)
   const [total, setTotal] = useState(0)
@@ -31,6 +35,7 @@ export default function Transactions() {
   const [tags, setTags] = useState([])
   const [error, setError] = useState('')
   const [showForm, setShowForm] = useState(false)
+  const [editing, setEditing] = useState(null)
   const [reloadKey, setReloadKey] = useState(0)
 
   useEffect(() => {
@@ -60,6 +65,27 @@ export default function Transactions() {
     load()
   }, [load, reloadKey])
 
+  async function handleEdit(tx) {
+    setError('')
+    try {
+      // The list row has no components/tags; the form needs the full detail.
+      setEditing(await getTransaction(tx.id))
+    } catch (err) {
+      setError(err.response?.data?.detail || 'Could not load transaction.')
+    }
+  }
+
+  async function handleDelete(tx) {
+    if (!window.confirm(`Delete "${tx.description}"?`)) return
+    setError('')
+    try {
+      await deleteTransaction(tx.id)
+      setReloadKey((prev) => prev + 1)
+    } catch (err) {
+      setError(err.response?.data?.detail || 'Could not delete transaction.')
+    }
+  }
+
   function applyFilters(next) {
     setFilters(next)
     setPage(1)
@@ -87,9 +113,19 @@ export default function Transactions() {
 
       {error && <div className="form-error">{error}</div>}
 
-      {!items && !error && <p className="muted">Loading…</p>}
+      <PullToRefresh onRefresh={load}>
+        {!items && !error && <Skeleton count={5} height={60} />}
 
-      {items && <TransactionList transactions={items} />}
+        {items && (
+          <TransactionList
+            transactions={items}
+            defaultCurrency={user?.default_currency}
+            onEdit={handleEdit}
+            onDelete={handleDelete}
+            onAdd={() => setShowForm(true)}
+          />
+        )}
+      </PullToRefresh>
 
       {items && totalPages > 1 && (
         <div className="pagination">
@@ -118,6 +154,20 @@ export default function Transactions() {
       <button type="button" className="fab" onClick={() => setShowForm(true)} aria-label="Add transaction">
         +
       </button>
+
+      {editing && (
+        <TransactionForm
+          accounts={accounts}
+          categories={categories}
+          tags={tags}
+          transaction={editing}
+          onClose={() => setEditing(null)}
+          onSaved={() => {
+            setEditing(null)
+            setReloadKey((prev) => prev + 1)
+          }}
+        />
+      )}
 
       {showForm && (
         <TransactionForm

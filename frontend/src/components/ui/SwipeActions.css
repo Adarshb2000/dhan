@@ -1,0 +1,86 @@
+.swipe-row {
+  position: relative;
+  overflow: hidden;
+}
+
+.swipe-row__bg {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 var(--space-4);
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+  opacity: 0;
+}
+
+.swipe-row--active .swipe-row__bg {
+  opacity: 1;
+}
+
+.swipe-row__bg-edit {
+  color: var(--accent-cyan);
+}
+
+.swipe-row__bg-delete {
+  color: var(--danger);
+}
+
+.swipe-row__content {
+  position: relative;
+  display: flex;
+  align-items: center;
+  background: var(--bg-base);
+  touch-action: pan-y;
+  transition: transform 0.2s ease;
+}
+
+.swipe-row__content--dragging {
+  transition: none;
+}
+
+.swipe-row__main {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Non-swipe fallback: visible for desktop/fine pointers, reachable by keyboard. */
+.swipe-row__fallback {
+  display: none;
+  gap: var(--space-1);
+  padding-right: var(--space-3);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .swipe-row__fallback {
+    display: flex;
+  }
+}
+
+.swipe-row:focus-within .swipe-row__fallback {
+  display: flex;
+}
+
+.swipe-row__btn {
+  padding: var(--space-1) var(--space-2);
+  font-size: var(--font-size-xs);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+}
+
+.swipe-row__btn:hover {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+.swipe-row__btn--danger:hover {
+  color: var(--danger);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .swipe-row__content {
+    transition: none;
+  }
+}

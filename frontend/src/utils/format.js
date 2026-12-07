@@ -18,9 +18,3 @@ export function formatDate(value) {
   if (!parts) return ''
   return `${parts.day} ${MONTHS[parts.month - 1]} ${parts.year}`
 }
-
-export function formatMoney(amount, currency = 'INR') {
-  const value = Number(amount)
-  if (!Number.isFinite(value)) return ''
-  return new Intl.NumberFormat('en-IN', { style: 'currency', currency }).format(value)
-}

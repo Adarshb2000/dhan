@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from 'react'
 import { getAggregatedTree, createCategory, updateCategory, moveCategory, deleteCategory } from '../api/categories.js'
 import CategoryTree from '../components/categories/CategoryTree.jsx'
 import CategoryForm from '../components/categories/CategoryForm.jsx'
+import Skeleton from '../components/ui/Skeleton.jsx'
+import EmptyState from '../components/ui/EmptyState.jsx'
 import '../components/categories/Categories.css'
 
 function todayIso() {
@@ -88,9 +90,16 @@ export default function Categories() {
 
       {error && <div className="form-error cat-error">{error}</div>}
 
-      {!tree && !error && <p className="muted">Loading…</p>}
+      {!tree && !error && <Skeleton count={5} height={44} />}
 
-      {tree && tree.length === 0 && <div className="cat-empty">No categories yet.</div>}
+      {tree && tree.length === 0 && (
+        <EmptyState
+          title="No categories yet"
+          hint="Create a root category to organise your spending."
+          actionLabel="New root category"
+          onAction={() => setForm({ mode: 'create', category: null, presetParentId: '' })}
+        />
+      )}
 
       {tree && tree.length > 0 && (
         <div className="glass animate-fade-in" style={{ padding: 'var(--space-3)' }}>

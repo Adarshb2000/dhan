@@ -21,8 +21,8 @@ from app.models import Account, User
 router = APIRouter()
 
 
-def _to_out(account: Account, balance: Decimal) -> AccountOut:
-    """Build the response — balance is computed, never read from a column."""
+def _to_out(account: Account, balance: Decimal, balance_in_default: Decimal | None) -> AccountOut:
+    """Build the response — balances are computed, never read from a column."""
     return AccountOut(
         id=account.id,
         name=account.name,
@@ -34,6 +34,7 @@ def _to_out(account: Account, balance: Decimal) -> AccountOut:
         icon=account.icon,
         is_active=account.is_active,
         balance=balance,
+        balance_in_default=balance_in_default,
     )
 
 
@@ -45,7 +46,12 @@ async def create_account(
 ) -> AccountOut:
     account = await service.create_account(session, current_user.id, data)
     balance = await service.get_account_balance(session, account.id)
-    return _to_out(account, balance)
+    in_default = await service.balances_in_default(
+        session, [account], {account.id: balance}, current_user.default_currency
+    )
+    # Persist any FX rates fetched while resolving (reads must cache them).
+    await session.commit()
+    return _to_out(account, balance, in_default[account.id])
 
 
 @router.get("", response_model=list[AccountOut])
@@ -56,7 +62,12 @@ async def list_accounts(
 ) -> list[AccountOut]:
     accounts = await service.list_accounts(session, current_user.id, include_inactive)
     balances = await service.get_balances(session, [a.id for a in accounts])
-    return [_to_out(account, balances[account.id]) for account in accounts]
+    in_default = await service.balances_in_default(
+        session, accounts, balances, current_user.default_currency
+    )
+    # Persist any FX rates fetched while resolving (reads must cache them).
+    await session.commit()
+    return [_to_out(account, balances[account.id], in_default[account.id]) for account in accounts]
 
 
 @router.get("/{account_id}", response_model=AccountDetailOut)
@@ -71,7 +82,12 @@ async def get_account(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     balance = await service.get_account_balance(session, account.id)
     recent = await service.get_recent_transactions(session, current_user.id, account.id)
-    out = _to_out(account, balance)
+    in_default = await service.balances_in_default(
+        session, [account], {account.id: balance}, current_user.default_currency
+    )
+    # Persist any FX rates fetched while resolving (reads must cache them).
+    await session.commit()
+    out = _to_out(account, balance, in_default[account.id])
     return AccountDetailOut(
         **out.model_dump(),
         recent_transactions=[TransactionSummary.model_validate(tx) for tx in recent],
@@ -89,10 +105,19 @@ async def update_account(
         account = await service.update_account(session, current_user.id, account_id, data)
     except service.AccountNotFound as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except service.AccountValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
     except service.AccountError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     balance = await service.get_account_balance(session, account.id)
-    return _to_out(account, balance)
+    in_default = await service.balances_in_default(
+        session, [account], {account.id: balance}, current_user.default_currency
+    )
+    # Persist any FX rates fetched while resolving (reads must cache them).
+    await session.commit()
+    return _to_out(account, balance, in_default[account.id])
 
 
 @router.delete("/{account_id}", status_code=status.HTTP_204_NO_CONTENT)
