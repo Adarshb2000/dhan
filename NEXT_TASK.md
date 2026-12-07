@@ -1,67 +1,139 @@
-# NEXT_TASK.md — Phase 8.2: Income Categories
+# NEXT_TASK.md — Phase 9.1: Investments core (brokerage accounts, holdings, prices, portfolio)
 
 > Ephemeral. Overwritten on every handoff. Read `PROJECT_STATE.md` first.
 
 ## Setup
 
-Work in `.worktrees/phase-8-2` on branch `phase-8-2`, created from `main` with `git worktree add .worktrees/phase-8-2 -b phase-8-2 main`.
+Work in `.worktrees/phase-9-1` on branch `phase-9-1`, created from `main` with `git worktree add .worktrees/phase-9-1 -b phase-9-1 main`.
 
-- **Backend:** venv as in earlier phases; `.venv/bin/pytest -q` against the standalone Postgres on `localhost:5432` (`paisa_test`). Other pytest runs may share that DB, so before every pytest invocation wait until `pgrep -f pytest` shows no other process.
+- **Backend:** reuse or create `backend/.venv` (python3.12); `.venv/bin/pytest -q` against the standalone Postgres on `localhost:5432` (`paisa_test`). Before EVERY pytest invocation wait until `pgrep -f pytest` shows no other process.
 - **Frontend:** `npm ci && npm run build`.
-- **Docker:** do not touch Docker. No new dependencies.
+- **Docker:** do not run Docker. One new dependency is allowed: `openpyxl` (pinned) in `backend/requirements.txt`.
 
-## Problem
+## Context and owner decisions (2026-12-07)
 
-Income has no categories, so a salary credit is booked under `expenses/miscellaneous/other`.
+- Investments are a new **account type**, not a category kind. Each broker is its own account (a Zerodha account, a Groww account). Holdings attach only to `brokerage` accounts.
+- The portfolio is built from **holdings snapshots** (what is held now: ISIN, quantity, average cost). It is not built from a trade history. Prices are fetched daily and separately, so a snapshot stays valid until the next trade.
+- Prices are end of day from free sources only:
+  - AMFI `NAVAll.txt` for mutual funds;
+  - the NSE daily CM bhavcopy for listed securities.
+- Few insights: value, invested amount, gain.
+- Phase 9.2 (not this task) adds:
+  - encrypted document passwords;
+  - PDF statements and CAS arriving by email;
+  - bank debits to a broker as transfers;
+  - dividends.
 
-**No schema change is needed.** A category's kind is its path root, `expenses` or `income`, and the UI already allows extra roots. Every spend figure is already expense-only (`_net_spend_stmt` filters `Transaction.type == "expense"`).
-
-Three things are actually broken:
-1. The seed creates only the `expenses` tree.
-2. Nothing ties a component's category root to the transaction type.
-3. The pickers offer every category regardless of type.
+  Do not build any of that here, but do not block it.
 
 ## Rulings
 
-- **K1. Seed.**
-  - New users get a second root `Income` (path `income`) with leaves `Salary`, `Interest`, `Refunds & Cashback`, `Other Income` (slugs `salary`, `interest`, `refunds-and-cashback`, `other-income`).
-  - The seed stays idempotent, and `is_default` marks it the same way the expense tree is marked.
-  - Update `test_categories_tags.py`: the count goes from 49 to 54 (1 root plus 4 leaves).
-- **K2. Data migration for existing users.** An Alembic revision with data only, no DDL:
-  - For every user, create the income root and any missing leaves. Skip any that already exist by path, because a user may have created an `Income` root themselves.
-  - Re-point existing **income** transactions' components that sit on that user's `expenses/miscellaneous/other` to `income/other-income`. Income is never in spend aggregation, so no figure changes.
-  - The downgrade reverses the re-pointing for exactly those components and deletes the seeded income categories only when they are unreferenced. Implement it, or document why it is a safe no-op.
-  - Test the migration logic: either call the migration's data function against the test DB, or factor it into a service function that both the migration and a test use.
-- **K3. Kind guard.**
-  - Define `category_kind(path) = "income" if path == "income" or path.startswith("income/") else "expense"`. Other user-created roots count as expense.
-  - In `transactions.service`, an `expense` transaction's components must all be of kind expense, and an `income` transaction's components must all be of kind income. A violation returns 422 (`TransactionValidationError`).
-  - The guard applies on create, and on update whenever `type` or components change. Review `edit` and `create` go through it automatically.
-  - Budgets: `category_ids` must all be expense kind (422 otherwise).
-  - Category CRUD: moving a category across kinds (re-parenting from the `income` tree to the `expenses` tree or back) is 422 if any transaction references it or its subtree. Otherwise it is allowed.
-  - The two roots cannot be deleted (existing rule).
-- **K4. AI.**
-  - Credits categorise among the `income/*` leaves; the `categorize_message` support for this already exists.
-  - Debits categorise among expense leaves only. History, rules and two-stage groups must never return an income path for a debit, and vice versa.
-  - The income fallback is `income/other-income`. If the user deleted it, use any income leaf. If the user has no income leaf at all, do not create a transaction and never bypass the K3 guard: complete the task as `unlinked` with the reason `no_income_category`, and add that reason's text to the review service and the UI.
-  - Add simple rules for credits: `salary|sal cr|payroll` → `income/salary`; `interest|int\.? cr|int pd` → `income/interest`; `refund|cashback|reversal` → `income/refunds-and-cashback`. Use token boundaries, linear patterns, and the existing rule machinery.
-- **K5. Frontend.**
-  - Every category picker filters by the transaction type: the transaction form, review edit, review create, and anything else that assigns a category to a component. Switching Expense/Income in the form clears components whose category no longer fits.
-  - The budget form shows only the expense tree.
-  - The Categories page shows both trees as they are. Spend figures on the income tree can stay 0; label the income root's figures "income, not counted as spend" or hide them, whichever is simpler and clear.
+- **I1. Account type.**
+  - Add `brokerage` to the `account_type` enum (Alembic, `ALTER TYPE ... ADD VALUE` inside an autocommit block; a downgrade cannot drop an enum value, so document it as a no-op).
+  - A brokerage account is an ordinary account for transactions: its transaction balance is its **cash** (money added minus money withdrawn).
+  - Frontend: account create/edit offers "Brokerage". Existing pickers allow brokerage accounts as transaction legs (cash moves in and out of the broker), except where Splits rules already apply.
+- **I2. Tables** (one DDL migration; every query scoped by `user_id`):
+  - **`holdings`:**
+    - columns: `id`, `user_id`, `account_id` (FK accounts, cascade), `isin` (String 12), `symbol`, `name`, `asset_class` enum (`equity`, `mutual_fund`, `etf`, `bond`, `other`), `quantity` Numeric(20,6), `avg_cost` Numeric(18,4) nullable, `as_of` date, `import_id` FK nullable, timestamps;
+    - unique (`account_id`, `isin`).
+  - **`holding_imports`:**
+    - columns: `id`, `user_id`, `account_id`, `source` (`zerodha_xlsx`, `groww_xlsx`, `generic_csv`, …), `filename`, `as_of`, `status` (`pending_review`, `applied`, `discarded`), `rows` JSONB (the parsed rows), `warnings` JSONB, `created_at`, `applied_at`.
+  - **`security_prices`:**
+    - columns: `isin`, `price_date`, `close` Numeric(18,4), `source` (`amfi`, `nse`, `manual`), `fetched_at`;
+    - primary key (`isin`, `price_date`);
+    - global, not per user (public market data).
+  - Money stays Decimal everywhere. No floats.
+- **I3. Guard.** Holdings and holding imports can only reference an account of type `brokerage` owned by the user. A violation is 422. Changing a brokerage account's type while it has holdings is 422.
+- **I4. File import.**
+  - `POST /investments/imports` takes multipart: `account_id`, `file` (XLSX or CSV, ≤5 MB), optional `as_of` (default today).
+  - Parsing:
+    - Use openpyxl `read_only=True, data_only=True`, and stdlib `csv`.
+    - Scan every sheet.
+    - The header row is the first row containing a cell that normalises to `isin`.
+    - Map columns by synonyms, case- and space-insensitive:
+      - name: `symbol`, `instrument`, `stock name`, `scheme name`, `name`;
+      - quantity: `quantity available`, `quantity`, `qty`, `units`;
+      - average cost: `average price`, `avg. cost`, `avg cost`, `average cost`, `avg price`.
+    - Read rows until a blank ISIN.
+    - Zerodha Console holdings has `Equity` and `Mutual Funds` sheets with metadata rows above the header; handle both.
+  - Validation:
+    - The ISIN must match `^IN[A-Z0-9]{9}[0-9]$` (non-IN ISINs allowed by `^[A-Z]{2}[A-Z0-9]{9}[0-9]$`; record a warning).
+    - The quantity must be > 0; zero rows are skipped.
+    - Duplicate ISINs within a file are summed, with a weighted average cost.
+  - `asset_class`:
+    - `INF…` ISINs are `mutual_fund`, unless the sheet or name says ETF/BeES;
+    - `INE…` and others are `equity`;
+    - a name containing `ETF` or `BEES` is `etf`.
+  - Never trust or evaluate formulas. Reject macro-enabled or encrypted files with a clear 422.
+  - The import is created as `pending_review` with a diff against the current holdings: added, changed (quantity or average cost), and removed (held now but absent in the snapshot).
+- **I5. Apply.**
+  - `POST /investments/imports/{id}/apply` replaces that account's holdings with the snapshot in one transaction: upsert present ISINs and delete absent ones. It also sets `as_of` and `import_id`.
+  - `POST /investments/imports/{id}/discard`.
+  - Applying an import older than the current holdings' `as_of` is 409, unless `?force=true`.
+- **I6. Prices.**
+  - `app/investments/prices.py` has three functions:
+    - `fetch_amfi()` parses `NAVAll.txt` (semicolon-separated; ISIN columns "ISIN Div Payout/ISIN Growth" and "ISIN Div Reinvestment"; NAV; date `DD-Mon-YYYY`);
+    - `fetch_nse(day)` downloads the UDiFF CM bhavcopy zip (`https://nsearchives.nseindia.com/content/cm/BhavCopy_NSE_CM_0_0_0_{YYYYMMDD}_F_0000.csv.zip`), reads columns `ISIN` and `ClsPric`, and uses rows with `SctySrs` in `EQ`/`BE`/`ETF`-like series (keep every ISIN; the last write wins);
+    - `refresh_prices(session)` only upserts ISINs that some user holds.
+  - Configuration:
+    - URLs come from settings (`AMFI_NAV_URL`, `NSE_BHAVCOPY_URL_TEMPLATE`).
+    - Use httpx with a 30 s timeout, `follow_redirects`, and a plain browser-like `User-Agent` plus `Accept` headers (no personal data).
+  - NSE falls back day by day up to 7 days back (holidays and weekends).
+  - A source failure is logged and leaves the old prices in place; it never raises out of the scheduler.
+  - Zip safety: open in memory, read only the single expected `.csv` member, cap uncompressed size at 50 MB.
+- **I7. Schedule.** The `ai-worker` loop calls `refresh_prices` at most once per calendar day (IST), after 20:00 IST, and also once at startup if today's or yesterday's prices are missing. It records the last run in a DB row (a small `job_runs` table, or a key in an existing settings table if one exists) so restarts don't refetch. `POST /investments/prices/refresh` (authenticated, rate-limited to once per 10 minutes per user) triggers it manually.
+- **I8. Valuation.** `app/investments/service.py::portfolio(session, user_id, account_id=None)` returns, per holding:
+  - `quantity`, `avg_cost`, `invested = quantity × avg_cost` (null if `avg_cost` is null);
+  - the latest `close` and its `price_date`, plus `value = quantity × close`;
+  - `gain` and `gain_pct`;
+  - `stale` (price older than 5 days, or none).
+
+  It also returns totals per account and overall, and `snapshot_as_of` per account. Holdings are assumed to be INR. Totals convert into the user's default currency via the existing currency service, with a graceful fallback (if the default is INR, no conversion). Quantise only at the output: value 2dp, gain_pct 2dp.
+- **I9. Accounts integration.**
+  - `GET /accounts` gains `holdings_value` (null for non-brokerage) alongside the existing cash balance. The account card shows "Cash ₹x · Holdings ₹y". Do not change how cash balances are computed (Invariant: computed on read).
+  - Dashboard: add an "Investments" tile showing total value and gain, only if the user has a brokerage account. Spend figures are untouched.
+- **I10. Frontend.**
+  - A new `Portfolio` page in the nav (route `/portfolio`) shows:
+    - total value, invested and gain (absolute and %);
+    - an account filter;
+    - a holdings table: name/symbol, quantity, avg cost, price (with date), value, gain; with a stale badge;
+    - the "Snapshot from <date>" text per account, with a hint when older than 14 days;
+    - an "Import holdings" button: pick a brokerage account, upload the file, then a diff preview (added, changed, removed) with Apply/Discard;
+    - "Refresh prices".
+  - An empty state explains how to download the holdings file from Zerodha Console (Portfolio → Holdings → Download) or Groww.
+  - It must be mobile-first and follow the existing CSS tokens.
 
 ## Tests
 
-- K1: the seed counts.
-- K2: migration creation is idempotent and an existing user `Income` root is respected; re-pointing touches only income transactions on the fallback; spend aggregates are unchanged before and after.
-- K3: each guard direction on create, update and review edit; budgets; cross-kind moves.
-- K4: a salary SMS/email goes to `income/salary` via a rule; a debit never gets an income path, and a credit never gets an expense path, with the mock LLM answering an out-of-kind path; `no_income_category`.
-- The full suite passes; `npm run build` is clean.
+- I1/I3: the enum value exists; the guards return 422.
+- I4:
+  - a generated Zerodha-style XLSX (metadata rows, two sheets, ETF row) parses;
+  - CSV parses;
+  - synonym headers are recognised;
+  - a bad ISIN gets a warning;
+  - duplicates are merged;
+  - formulas and encrypted or garbage files return 422;
+  - the size cap is enforced.
+- I5: the diff is correct; apply replaces the holdings; discard; the stale-import 409; user scoping (another user's import or account is 404).
+- I6/I7:
+  - the AMFI and NSE parsers work on small fixture texts and zips;
+  - the fallback over holidays;
+  - a failure keeps the old prices;
+  - only held ISINs are stored;
+  - the once-per-day gate;
+  - the zip cap.
+  - No network in tests: stub httpx like the currency tests do.
+- I8: Decimal math; a null `avg_cost`; stale; totals; a non-INR default currency.
+- I9: `holdings_value` on accounts; the cash balance is unchanged.
+- The full suite passes. `npm run build` is clean.
 
 ## Constraints
 
-- No DDL. Invariants 1–3 hold. No float money. User scoping everywhere.
+- Invariants 1–3 hold. No float money. User scoping everywhere.
+- No secrets in code or logs.
 - Do not touch `PROJECT_SUMMARY.md`, `docs/plan/**`, `PROJECT_STATE.md`, `NEXT_TASK.md`, `.claude/`, `.opencode/`, `opencode.json`.
+- README: a short "Investments" section (how to import; where prices come from; that prices are end of day and free sources may lag).
 
 ## When Done
 
-Run `git add -A` in the worktree. Do not commit. Report the files changed, the tests changed and why, and the summary lines.
+Run `git add -A` in the worktree. Do not commit. Report the files changed, the tests added or changed and why, the full pytest summary line, and the build result.
