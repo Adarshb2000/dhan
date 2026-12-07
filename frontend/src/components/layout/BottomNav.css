@@ -50,3 +50,7 @@
   font-weight: 600;
   color: var(--text-primary);
 }
+
+.bottom-nav__icon {
+  position: relative;
+}

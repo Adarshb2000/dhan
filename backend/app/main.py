@@ -16,6 +16,7 @@ from app.auth.router import router as auth_router
 from app.budgets.router import router as budgets_router
 from app.categories.router import router as categories_router
 from app.currency.router import router as currency_router
+from app.review.router import router as review_router
 from app.splits.router import router as splits_router
 from app.tags.router import router as tags_router
 from app.transactions.router import router as transactions_router
@@ -55,6 +56,7 @@ app.include_router(budgets_router, prefix="/budgets", tags=["budgets"])
 app.include_router(currency_router, prefix="/currency", tags=["currency"])
 app.include_router(splits_router, tags=["splits"])
 app.include_router(ai_router, prefix="/ai", tags=["ai"])
+app.include_router(review_router, prefix="/review", tags=["review"])
 
 
 @app.get("/health")

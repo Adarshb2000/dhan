@@ -1,88 +1,114 @@
-# NEXT_TASK.md — Phase 6: Receipts, OCR Plumbing, PDF Passwords, Transaction Matching
+# NEXT_TASK.md — Phase 7: AI Review Queue
 
 > Ephemeral. Overwritten on every handoff. Read `PROJECT_STATE.md` first.
 
-## FIX ROUND (2026-12-07)
+## REJECTED — Round 1 Review Feedback (2026-12-07)
 
-The reviewer **approved** Phase 6 (335 tests, clean build). Fix these, test each backend item, re-stage, and do not commit.
+371 tests pass and the build is clean. Unstaged for one blocker. Fix everything below, test every backend item, and re-stage.
 
-1. **Camera stream leak** (`CameraCapture.jsx`). A `getUserMedia` call that resolves after unmount, or a double click while the permission prompt is pending, leaves a live stream. Add a `mountedRef` and a `startingRef` guard, and disable the button while starting. After the await, if the component is unmounted or a stream already exists, stop the new stream's tracks and return.
-2. **Malformed AI output must never fail the task** (R5/R8).
-   - LLM dates outside 2000-01-01..today+1y are treated as missing, so the `date_assumed` path applies. Example: `"0001-01-02"` currently fails with an OverflowError in the matcher.
-   - Strip `\x00` in `app/ai/parsing.py::clean_text`, and from OCR text before storing it in `receipts.ocr_text`. Postgres rejects NUL in text and jsonb.
-   - Tests for both.
-3. **`merge_receipt_into` re-validates item categories.** Map any category id that is missing, not owned, or not a leaf to the fallback category, so a manual merge after a category deletion is not a 500. Test.
-4. **Auto-merge race.** Catch `MergeConflict` in the auto-merge path and fall back to the potential-match outcome (`completed`, `merge.merged=false`), not `failed`. Test by pre-merging the target.
-5. **Camera fallback after an await.** Do not call `fallbackRef.current.click()` after an await, because user activation may have expired. Show a visible "Use camera app" button instead.
-6. **`UploadStatus` polling.** Stop on 404, or after 5 consecutive errors, and show the error state.
+1. **Blocker: review discard ignores splits** (`review/service.py` `_change_status`).
+   - **Repro A, settled split:** discard returns 200 while `DELETE` returns 409. The settlement transfer then stands against an expense that no longer counts.
+   - **Repro B, unsettled split:** the Splits receivable survives for a discarded expense.
+   - **Ruling:** discard returns 409 when the transaction has **any** split ("remove its splits before discarding"). This runs under the existing row lock. Tests cover both cases and assert that both balances are unchanged.
+2. **Architect addition (a Phase 4 gap exposed by repro B): splits only count when their parent is confirmed.**
+   - `accounts/service.py::_balance_stmt` split delta and `splits/service.py::summary()` join the parent transaction and count only `status = 'confirmed'`. A pending AI expense with a split must not move the Splits balance until it is approved, the same as the bank leg.
+   - `POST /splits/{id}/settle` returns 409 when the parent transaction is not `confirmed`.
+   - Tests: a split on a pending transaction gives Splits balance 0 and is excluded from the summary. After approval, the balance moves by the split amount. Settling a split on a pending parent returns 409. Existing Phase 4 tests must pass unchanged, since they use confirmed transactions.
+3. **Should-fix: receipts whose matched transaction was deleted vanish** (`_classify`, `_potential_where`, `_unlinked_where`). Derive the state at read time:
+   - **Condition:** a receipt task with `matched_transaction_id IS NULL`, no `unlinked_reason`, not linked, and a `parsed_result.merge` record present.
+   - **Result:** it is `unlinked` with reason `target_deleted` ("The matched transaction was deleted."). Use the same predicate in count, pending and `_classify`, so create and dismiss accept it.
+   - **Auto-merged tab:** entries whose target is gone show no Undo button.
+   - Test this.
+4. **Should-fix: review edit always re-sends components**, which breaks unmerge on a manually merged pending target.
+   - **Frontend:** `ReviewEditForm` sends only changed fields, and omits `components` when they are unchanged.
+   - **Backend:** `edit_transaction` also drops `components` when they equal the stored multiset of `(category_id, amount, description)`.
+   - Test: manual merge, then a description-only edit with identical components, then unmerge returns 200.
+5. **Nit:** optimistic rollback re-inserts only the failed item (functional update), not the whole snapshot.
+6. **Nit:** the badge does not pulse on the first fetch, only on later increases.
 
 ## Setup
 
-Phases 1–5 are committed on `main`. Work in `.worktrees/phase-6` on branch `phase-6` from `main` (`git worktree add .worktrees/phase-6 -b phase-6 main` if missing). Backend tests: `cd backend && .venv/bin/pytest -q` against the standalone Postgres on `localhost:5432`. Do not start/stop/remove Docker containers. Frontend: `cd frontend && npm ci && npm run build`.
+Phases 1–6 are committed on `main`. Work in `.worktrees/phase-7` on branch `phase-7` (from `main`). Backend: `cd backend && python3.12 -m venv .venv && .venv/bin/pip install -q -r requirements.txt -r requirements-dev.txt`, then `.venv/bin/pytest -q` against the standalone Postgres on `localhost:5432` (`paisa_test`). Do not start, stop or remove Docker containers. Frontend: `cd frontend && npm ci && npm run build`. No new Python or npm dependencies.
 
 ## Current Goal
 
-Receipt upload → worker OCR → LLM structure + categorization → match against existing transactions → auto-merge or queue for review. **OCR and LLM output quality are out of scope** (owner tunes later). Everything around them — upload validation, file handling, PDF unlocking, the OCR/LLM provider seams, matching math, merge bookkeeping that Phase 7 can undo — must be production-correct, assuming OCR returns text and the LLM returns the asked-for JSON.
+Give the user one place to resolve everything the AI pipeline produced but did not finalise:
+- approve, edit or discard pending transactions
+- merge or dismiss potential receipt matches
+- turn unlinked tasks into transactions
+- undo auto-merges
+
+This includes a receipt viewer and a pending-count badge. AI output quality is still out of scope. Every action here is plain, deterministic ledger code and must be exact.
 
 ## Required Reading
 
-1. `PROJECT_STATE.md` (whole file, including the Phase 5 contracts in §6a).
-2. `docs/plan/phase-6-ai-receipts.md`.
-3. `docs/plan/01-database-schema.md` § `receipts`, § `ai_tasks`, § `transaction_components`, § `splits`.
-4. Existing `backend/app/ai/` (Phase 5: queue, service, parsers, llm/), `transactions/service.py`.
+1. `PROJECT_STATE.md`, the whole file: the ledger rules for splits and settled-split locks, the AI pipeline contracts, and the Phase 6 merge contract.
+2. `docs/plan/phase-7-ai-review.md`.
+3. Existing `backend/app/ai/` (queue, service, transaction_matcher with `merge_receipt_into` / `unmerge_receipt` and the merge-record contract in `PROJECT_STATE.md` §6a, receipt file endpoint), plus `transactions/service.py`.
 
 ## Rulings
 
-- **R1 — OCR seam.** `app/ai/ocr/` mirrors the LLM layer: `base.py` `OCRProvider` Protocol (`async extract_text(image_path) -> str`), `paddle_provider.py` (real PaddleOCR, imported lazily inside the class, blocking work in `asyncio.to_thread`), `mock_provider.py` (deterministic, test-injectable), factory `get_ocr_provider(settings)` on new setting `OCR_BACKEND` (`paddle` default | `mock`). Worker builds it once and injects it. `paddleocr`, `pdf2image` and HEIC support (`pillow-heif`) go in `requirements-ai.txt`; `poppler-utils` in the Dockerfile.
-- **R2 — Upload** (`POST /ai/receipt`, multipart, JWT). Detect type by **magic bytes**, not filename/MIME: PDF, JPEG, PNG, HEIC. Anything else → 415. Size cap `settings.max_attachment_bytes` → 413. Save to `{data_dir}/receipts/{user_id}/{uuid}.{ext}` (server-chosen name; original name only stored in `receipts.original_filename`). Create `ai_tasks(type='receipt')` + `receipts` row in one DB transaction; if the DB write fails, delete the file. Return 202. **HEIC → JPEG conversion happens in the worker**, not the upload request (keeps AI deps out of the request path); the converted file replaces `file_path`.
-- **R3 — Email attachments chain.** Phase 5 saved email attachments under `receipts/{task_id}/` and recorded their metadata (`filename`, `path`, `size`, `content_type`) in the email task's `raw_input` JSON, echoed into `parsed_result`, and flagged `has_receipt_attachment`. When an email task completes, each PDF/image attachment is enqueued as its own `receipt` task (+ `receipts` row) for the same user, moving/copying the file into the R2 layout. The email's own transaction (if any) is created first, so the receipt can match it.
-- **R4 — PDF pipeline** (`receipt_processor.py`): `pdfplumber` text extraction; if encrypted, try candidates in order: `""`, DOB as `DDMMYYYY`, `DD-MM-YYYY`, `YYYYMMDD`, `DDMM`, lowercase first name, lowercase full name without spaces, first-name+`DDMM`, first-name+`YYYY`, first-four-letters-of-name (upper)+`DDMM` (the common Indian bank-statement pattern). Generate candidates only from fields that exist. Record `is_password_protected`, and `password_used` = the **pattern name** (e.g. `"dob_ddmmyyyy"`), not the literal password — stricter than the schema note, deliberate. All candidates fail → task `completed` with `unlinked_reason="pdf_locked"`, no transaction. No text after unlock → rasterise (`pdf2image`) → OCR provider. `pdfplumber` and `pypdf` (to build encrypted fixtures in tests) are added to `requirements.txt` / `requirements-dev.txt` respectively — these are deterministic, not AI, and must be tested for real.
-- **R5 — LLM passes.** Pass 1 structure (`{store_name, date, total_amount, currency, items[{name, quantity, unit_price, total}], tax, discount}`), Pass 2 categorization (`categorizer.py`: user's **leaf** category paths as context; any returned path that is not one of the user's leaves → `expenses/miscellaneous/other`). Validate everything: amounts → `Decimal` or missing; never crash the task on malformed output.
-- **R6 — Matching** (`transaction_matcher.py`, pure scoring function + one query): candidates = same user, `type='expense'`, status `confirmed` or `pending_review`, **not** already merged with a receipt (see R7), amount within ±5% of receipt total, date within ±3 days, same account if one is determinable. Score per the plan table (exact+same day 0.99, exact+±1 day 0.95, otherwise within window 0.85); "exact" = equal after 2dp quantisation. Best score wins; ties → no auto-merge (send to review). One SQL query, scoring in Python.
-- **R7 — Merge bookkeeping (no schema change).** Merge must be reversible by Phase 7's unmerge, and there is no column for it. Therefore:
-  - The receipt's `ai_tasks` row is the merge record: `matched_transaction_id` = target, and `parsed_result.merge = {"merged": true, "auto": bool, "merged_at": iso, "previous_components": [{category_id, amount, description}], "previous_status": "...", "added_component_ids": [...]}`.
-  - Merge **replaces** the target's components with the receipt's categorized items. The target's `total_amount` (the bank amount) is authoritative and never changes: if items sum below it, add a balancing component (`description="Tax/fees/rounding"`, `expenses/miscellaneous/other`); if above, scale items down proportionally in `Decimal`, last item absorbing the rounding remainder, so components always sum exactly to `total_amount`.
-  - **A target with any splits is never merged** (splits FK its components). It goes to review as a potential match instead; Phase 7's manual merge returns 409 for it.
-  - Auto-merge (score ≥ 0.97) sets target status `confirmed`. Score 0.90–0.97: no merge; task completes with `matched_transaction_id` set and `parsed_result.merge.merged = false` (potential match for review), and **no** new transaction. Score < 0.90 or no candidate: create a new `pending_review` expense via `create_transaction` (R2 of Phase 5) with the categorized items as components; its account is the account matched by last four digits when the receipt text shows a card number (reuse Phase 5's matcher). Do **not** guess an account otherwise: complete with `unlinked_reason="no_account"` and no transaction. Phase 7's review queue lets the user pick the account.
-  - Write a pure helper `merge_receipt_into(session, task, target)` and `unmerge_receipt(session, task)` (the latter used by Phase 7 but implemented and tested now, since it is the proof R7 is reversible).
-- **R7b — Same queue rules as Phase 5.** Receipt processing uses the existing claim/complete/fail protocol and `commit=False` path so a task and its transaction or merge commit atomically.
-- **R8 — Statuses.** Receipt task `failed` only on exceptions (bad file, OCR crash, DB error). Every business outcome is `completed` with either `linked_transaction_id`, `matched_transaction_id`, or an `unlinked_reason`.
+- **R1: The review queue has three item kinds.** `GET /review/pending` returns one list, newest first, of:
+  - `transaction`: a `pending_review` transaction of the user. Include `ai_source`, `ai_confidence`, `low_confidence` (derived, `< 0.90`), components, account, the originating task id, and for receipts the receipt task id, so the viewer can load the file.
+  - `potential_match`: a `completed` receipt task with `matched_transaction_id` set and `parsed_result.merge.merged == false`, not dismissed. Include the parsed receipt and a summary of the matched transaction.
+  - `unlinked`: a `completed` task with `parsed_result.unlinked_reason` (Phase 5–6 values: `no_account_match`, `ambiguous_account_match`, `currency_mismatch`, `missing_amount`, `missing_type`, `no_account`, `pdf_locked`, `no_text`; Phase 7 adds `unmerged`; show each as a human-readable sentence), no `linked_transaction_id`, not dismissed. Include the reason and the parsed fields.
+  - `failed` tasks are **not** review items. They stay visible through `GET /ai/tasks`.
+- **R2: Endpoint namespaces.** The plan's single `/review/{id}/…` is ambiguous between transaction ids and task ids. Use explicit namespaces:
+  - `POST /review/transactions/{id}/approve`: status becomes `confirmed`. Only allowed from `pending_review` (409 otherwise).
+  - `POST /review/transactions/{id}/edit`: body is a `TransactionUpdate`. Apply it through `transactions.service.update_transaction` (all validation, split locks and currency rules apply), then confirm, **in one DB transaction**. A validation failure leaves the transaction pending and unchanged.
+  - `POST /review/transactions/{id}/discard`: status becomes `discarded`. Only allowed from `pending_review`. Discarded transactions are excluded from balances and aggregations by the existing `status='confirmed'` filters. Verify this with tests; do not add new filters.
+  - `POST /review/tasks/{id}/merge`: manual merge of a `potential_match` through `merge_receipt_into` with `auto=false`. Returns 409 if the target now carries splits, is no longer `pending_review`/`confirmed`, or is already merged with another receipt.
+  - `POST /review/tasks/{id}/create`: body `{account_id, overrides?}`. Builds a transaction from the task's parsed result plus overrides through `create_transaction` with `status='confirmed'`, `ai_source` = the task type and `ai_task_id`. Links the task, clears nothing else, and works for `unlinked` and `potential_match` items. Leg, currency and category validation all apply (a 422 surfaces to the UI).
+  - `POST /review/tasks/{id}/dismiss`: sets `parsed_result.dismissed = true` with a timestamp. No status change and no deletion.
+  - `POST /review/tasks/{id}/unmerge`: works for tasks whose `parsed_result.merge.merged == true`, auto or manual. Calls `unmerge_receipt`, which restores the target's exact prior components and status. The task becomes `unlinked` with `unlinked_reason="unmerged"`, so it reappears in the queue and the user can `create` or `dismiss` it. Returns 409 if the target has since gained splits (its components are pinned), was deleted, or **changed status since the merge**. Phase 6's `unmerge_receipt` already enforces this through `parsed_result.merge.status_after`. Any review action that changes a merged target's status (approve or discard of a pending target) must update `status_after` in the same transaction, so a deliberate status change made through review does not block a later unmerge. Example: a target discarded after the merge must not come back to life with its old status. The plan says "separate previously auto-merged transactions". This is that operation; there is no second transaction to "separate" back into.
+  - `GET /review/auto-merged?days=30`: receipt tasks with `merge.merged == true and merge.auto == true` within the window, each with its target transaction summary.
+  - `GET /review/count`: `{pending: n}`, the number of R1 items. **One query per kind at most**, no N+1.
+- **R3: Atomicity and concurrency.** Every review action runs in one DB transaction and locks the rows it mutates (`with_for_update()` on the task and/or transaction). Double-clicking approve, or merging while a worker finishes, must not double-apply. The second request sees the new state and gets a 409.
+- **R4: Scoping.** Everything is scoped to `current_user`. Another user's transaction or task is a 404. A `merge` whose target belongs to another user is impossible by construction; test it anyway.
+- **R5: JSONB mutation.** Mutating `parsed_result` must be persisted. Assign a new dict, or use `flag_modified`; in-place mutation of a JSONB dict is not tracked. Test that it persists across sessions.
+- **R6: Module shape.** Add `app/review/{router,schemas,service}.py`, mounted in `main.py`. Review service functions call the existing transactions and AI services. No duplicated ledger logic, and no second insert path.
 
-## Action Items
+## Frontend
 
-### Backend
-1. `POST /ai/receipt` (R2), `GET /ai/receipts/{task_id}/file` (stream the stored file to its owner only; 404 otherwise; used by Phase 7's viewer).
-2. `app/ai/ocr/` (R1). 3. `receipt_processor.py` (R4). 4. `categorizer.py` (R5). 5. `transaction_matcher.py` (R6, R7). 6. Wire `receipt` into `service.process_task` (replace the Phase 5 `NotImplementedError`), plus the email→receipt chain (R3).
-7. Config/env/compose: `OCR_BACKEND`, Dockerfile system deps.
+- `pages/Review.jsx` (route `/review`, repo naming convention) with two tabs, "Pending" and "Auto-merged". Components go in `components/review/{ReviewCard,ReviewEditForm,ReceiptViewer}.jsx` + `Review.css`.
+- **ReviewCard** by kind:
+  - all kinds: source badge (SMS/Email/Receipt), confidence with a colour band (≥0.97 green, 0.90–0.97 amber, <0.90 red and labelled "low confidence"), amount, date, merchant/description, account, categories
+  - `transaction`: Approve, Edit, Discard
+  - `potential_match`: "This may match an existing transaction" with the target's details; Merge, Create as new (account picker), Dismiss
+  - `unlinked`: a human-readable reason; Create (account picker, prefilled fields), Dismiss
+  - receipts: "View receipt"
+- **ReviewEditForm**: inline edit of amount, date, description and account, component category reassignment, add/remove components, tags. Reuse the existing transaction form pieces and pickers; do not fork `TransactionForm`. Save calls `/edit`. Server 409/422 messages show inline.
+- **ReceiptViewer**: side-by-side on desktop (≥768px), stacked on mobile.
+  - Load the file through the existing axios client as a blob (the file endpoint needs the auth header) into an object URL. Revoke the URL on unmount.
+  - Images: hand-rolled zoom (buttons + wheel/pinch via pointer events) and pan.
+  - PDFs: `<iframe>`/`<object>` on the blob URL.
+  - Parsed fields beside it; highlight a discrepancy when the receipt total ≠ the transaction total.
+- **Auto-merged tab**: list with target and receipt summary, "Undo merge" calls `/unmerge` with a confirm step. Confirm with an in-app dialog, never `window.confirm`.
+- **Badge**: `GET /review/count` on app load, after every review action and on window focus. Show it on the BottomNav **More** tab and on a new "Review" link in `More.jsx`. BottomNav stays at five tabs. The subtle pulse animation when the count increases respects `prefers-reduced-motion`.
+- Skeleton and EmptyState on both tabs (Phase 4 components). Haptics on approve/merge success only. Optimistic removal is allowed only with rollback on error.
+- API client: `frontend/src/api/review.js` on the existing `client.js`.
 
-### Frontend
-8. `pages/Upload.jsx` (route `/upload`, repo naming convention) with `components/upload/{CameraCapture,FileUpload,UploadStatus}.jsx` + one `Upload.css`: camera via `getUserMedia` (with a graceful fallback to `<input type="file" accept="image/*" capture="environment">` when unavailable/denied), library picker, drag-and-drop file picker (PDF/images), upload progress via axios `onUploadProgress`, then a status card polling `GET /ai/tasks/{id}` every 2s until `completed`/`failed` (stop polling on unmount), showing outcome: merged into X / potential match / new pending transaction / unlinked reason / error.
-9. Entry points: a floating action button in `AppShell` (hidden on `/upload`), and a link in `More.jsx`. BottomNav stays at five tabs.
-10. API client `frontend/src/api/ai.js` on the existing axios instance. No new npm deps.
+## Tests (backend)
 
-### Tests (mock OCR + mock LLM; no network, no model)
-11. Upload: magic-byte detection (a `.jpg`-named PDF is a PDF; a renamed text file → 415), size cap, storage path layout, receipts+task rows, file removed when the DB insert fails, auth/404 scoping on the file endpoint.
-12. PDF: plain text PDF extracts; encrypted fixtures (built with `pypdf` in the test) unlock with each candidate pattern and record the pattern name; unknown password → `pdf_locked`; text-less PDF falls through to the OCR provider (mock asserts it was called).
-13. Matching: each score band; ±5% / ±3 day boundaries inclusive; ties → no auto-merge; already-merged transactions and other users' transactions never candidates; split-bearing target never merged.
-14. Merge/unmerge: components replaced and sum exactly to `total_amount` in both under- and over-sum cases; category aggregation reflects the new components; `unmerge_receipt` restores the exact previous components and status, and aggregation returns to its prior values; balance unchanged throughout (total_amount untouched).
-15. Email with a PDF attachment → email transaction + chained receipt task that matches it.
-16. Every existing test still passes.
+1. Each item kind appears in `/review/pending` with the right fields. Dismissed and failed tasks don't appear. `/review/count` matches, and its query count is bounded (use `before_cursor_execute` counting, like `test_budgets.py`).
+2. Approve: a pending AI expense moves the account balance and category aggregation only after approval. A second approve returns 409. Discard keeps balance and aggregation unchanged, and a later approve returns 409.
+3. Edit: valid edit plus confirm is atomic. An invalid edit (category not a leaf, currency mismatch) returns 422 and the transaction stays pending and untouched.
+4. Merge: the potential match merges, components sum to the target total, and aggregation reflects the receipt items. Merging a split-bearing target returns 409. A target already merged with another receipt returns 409.
+5. Create from unlinked: the transaction is created confirmed and linked. A foreign `account_id` returns 404. A currency-mismatched account returns 422.
+6. Unmerge, auto and manual: exact prior components and status are restored, the aggregation returns to its prior values, and the balance never changes. The task reappears as `unlinked`/`unmerged`. Unmerge after the target gained a split returns 409.
+7. Concurrency: two concurrent approves or merges on the same item. Exactly one succeeds and the other returns 409 (two sessions, as in Phase 5's SKIP LOCKED tests).
+8. Cross-user: every endpoint returns 404 for another user's ids.
+9. Dismiss persists across sessions (R5).
+10. All existing tests pass unchanged.
 
 ## Constraints
 
-- No schema change/migration. No Redis/Celery. Invariants 1–4 hold.
-- OCR/LLM only through injected providers; heavy libs imported lazily, never needed by tests or the dev venv.
-- No float money. Async DB; blocking I/O in `asyncio.to_thread`.
-- User scoping everywhere; foreign resources 404; files served only to their owner.
-- No Phase 7 work beyond `unmerge_receipt` itself: no review endpoints, no review UI.
-- Do not touch `PROJECT_SUMMARY.md`, `docs/plan/**`, `PROJECT_STATE.md`, `NEXT_TASK.md`, `.claude/`, `.opencode/`.
-
-## Verification Before You Stage
-
-1. `pytest` green; `npm run build` clean.
-2. `python -c "import app.ai.worker_main"` in the dev venv without paddle/llama installed.
-3. Self-review the diff against Rulings/Constraints.
+- No schema change or migration, and no new dependencies. Invariants 1–4 hold.
+- No float money. Async DB only. User scoping everywhere.
+- Review code calls the existing transaction and AI services. No raw component or transaction inserts outside `transactions.service` and the Phase 6 merge helpers.
+- No Phase 8+ work (no dashboard charts, no PWA, no service worker).
+- Do not touch `PROJECT_SUMMARY.md`, `docs/plan/**`, `PROJECT_STATE.md`, `NEXT_TASK.md`, `.claude/` or `.opencode/`.
 
 ## When Done
 
-`git add -A` in `.worktrees/phase-6`. **Do not commit.**
+Run `git add -A` in `.worktrees/phase-7`. **Do not commit.**

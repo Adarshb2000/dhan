@@ -73,7 +73,7 @@ def _balance_stmt(account_ids: list[uuid.UUID]):
         )
         .select_from(Split)
         .join(Transaction, Transaction.id == Split.transaction_id)
-        .where(Transaction.user_id == Account.user_id)
+        .where(Transaction.user_id == Account.user_id, Transaction.status == "confirmed")
         .correlate(Account)
         .scalar_subquery()
     )

@@ -393,10 +393,13 @@ async def update_transaction(
     tx_id: uuid.UUID,
     data: TransactionUpdate,
     default_currency: str,
+    *,
+    commit: bool = True,
 ) -> Transaction:
     """Update a transaction. Components/tags are replaced only when supplied
     (a supplied empty list clears them); the merged final state is validated
-    with the same rules as create."""
+    with the same rules as create. ``commit=False`` only flushes, so a caller
+    (the Phase 7 review edit) can commit it atomically with its own change."""
     tx = await get_owned(session, user_id, tx_id)
     updates = data.model_dump(exclude_unset=True)
     # An explicit null exchange_rate means "not supplied" (the column is NOT NULL).
@@ -488,7 +491,10 @@ async def update_transaction(
         for tag_id in updates["tag_ids"] or []:
             session.add(TransactionTag(transaction_id=tx.id, tag_id=tag_id))
 
-    await session.commit()
+    if commit:
+        await session.commit()
+    else:
+        await session.flush()
     await session.refresh(tx)
     return tx
 

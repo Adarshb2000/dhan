@@ -1,0 +1,90 @@
+"""Review-queue request/response schemas."""
+
+import uuid
+from datetime import datetime
+from decimal import Decimal
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from app.transactions.schemas import ComponentCreate
+
+
+class ReviewComponent(BaseModel):
+    category_id: uuid.UUID | None
+    category_name: str | None
+    amount: Decimal
+    description: str | None
+
+
+class TransactionSummary(BaseModel):
+    id: uuid.UUID
+    date: datetime
+    description: str
+    total_amount: Decimal
+    currency: str
+    type: str
+    status: str
+    source_account_id: uuid.UUID | None
+    destination_account_id: uuid.UUID | None
+    account_name: str | None
+    ai_source: str
+    ai_confidence: Decimal | None
+    notes: str | None
+    tag_ids: list[uuid.UUID]
+    components: list[ReviewComponent]
+
+
+class ReviewItem(BaseModel):
+    kind: Literal["transaction", "potential_match", "unlinked"]
+    id: uuid.UUID  # transaction id for kind=transaction, else the task id
+    task_id: uuid.UUID | None
+    receipt_task_id: uuid.UUID | None
+    source: Literal["sms", "email", "receipt"] | None
+    confidence: Decimal | None
+    low_confidence: bool
+    created_at: datetime
+    amount: Decimal | None
+    currency: str | None
+    date: str | None
+    description: str | None
+    account_id: uuid.UUID | None
+    account_name: str | None
+    categories: list[str]
+    reason: str | None
+    reason_text: str | None
+    parsed: dict | None
+    transaction: TransactionSummary | None
+
+
+class AutoMergedItem(BaseModel):
+    task_id: uuid.UUID
+    merged_at: str | None
+    score: str | None
+    receipt: dict
+    transaction: TransactionSummary | None
+
+
+class ReviewCount(BaseModel):
+    pending: int
+
+
+class CreateOverrides(BaseModel):
+    date: datetime | None = None
+    description: str | None = Field(default=None, min_length=1, max_length=500)
+    total_amount: Decimal | None = Field(default=None, gt=0)
+    currency: str | None = Field(default=None, min_length=3, max_length=3)
+    type: Literal["expense", "income"] | None = None
+    notes: str | None = None
+    components: list[ComponentCreate] | None = None
+    tag_ids: list[uuid.UUID] | None = None
+
+
+class CreateFromTask(BaseModel):
+    account_id: uuid.UUID
+    overrides: CreateOverrides | None = None
+
+
+class ActionResult(BaseModel):
+    task_id: uuid.UUID | None
+    transaction: TransactionSummary | None

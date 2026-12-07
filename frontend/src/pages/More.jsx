@@ -1,9 +1,12 @@
 import { Link, useNavigate } from 'react-router-dom'
+import '../components/review/Review.css'
 import { useAuth } from '../context/AuthContext.jsx'
+import { useReviewCount } from '../context/ReviewCountContext.jsx'
 
 export default function More() {
   const { user, logout } = useAuth()
   const navigate = useNavigate()
+  const { count } = useReviewCount()
 
   function handleLogout() {
     logout()
@@ -26,6 +29,10 @@ export default function More() {
         )}
 
         <nav className="more-links" style={{ marginTop: 'var(--space-6)', display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
+          <Link to="/review" className="btn btn-ghost btn-block review-link">
+            Review
+            {count > 0 && <span className="review-badge review-badge--inline">{count > 99 ? '99+' : count}</span>}
+          </Link>
           <Link to="/upload" className="btn btn-ghost btn-block">
             Upload receipt
           </Link>

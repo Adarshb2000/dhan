@@ -1,0 +1,715 @@
+"""Review queue: approve / edit / discard pending transactions, merge / unmerge
+receipts, turn unlinked tasks into transactions. No FastAPI types.
+
+Every action runs in ONE DB transaction and takes row locks in a fixed order
+(transaction first, then task) so concurrent actions serialise instead of
+double-applying or deadlocking. Ledger writes go through
+``transactions.service`` and the Phase 6 merge helpers; this module has no
+insert path of its own. ``parsed_result`` (JSONB) is only ever mutated by
+reassigning a fresh dict.
+"""
+
+import uuid
+from datetime import date as Date, datetime, timedelta, timezone
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+
+from sqlalchemy import DateTime, and_, cast, exists, func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.ai import transaction_matcher as matcher
+from app.ai.service import _default_category_id
+from app.models import Account, AITask, Category, Split, Transaction, TransactionComponent, TransactionTag, User
+from app.review import schemas
+from app.transactions import service as tx_service
+from app.transactions.schemas import ComponentCreate, TransactionCreate, TransactionUpdate
+
+LOW_CONFIDENCE = Decimal("0.90")
+TWO_DP = Decimal("0.01")
+
+REASON_TEXT = {
+    "no_account_match": "No account matches the card or account number in this message.",
+    "ambiguous_account_match": "More than one account matches the card or account number.",
+    "currency_mismatch": "The currency does not match the account.",
+    "missing_amount": "No amount could be read.",
+    "missing_type": "Could not tell whether this was a debit or a credit.",
+    "no_account": "No account could be identified for this receipt.",
+    "pdf_locked": "The PDF is password protected and could not be opened.",
+    "no_text": "No text could be read from the file.",
+    "unmerged": "This receipt was unmerged from its transaction.",
+    "target_deleted": "The matched transaction was deleted.",
+}
+TARGET_DELETED = "target_deleted"
+
+
+class ReviewError(Exception):
+    """Base for review failures; the router maps subclasses to HTTP codes."""
+
+
+class ReviewNotFound(ReviewError):
+    """Missing, or owned by another user (404)."""
+
+
+class ReviewConflict(ReviewError):
+    """The item is not in a state that allows this action (409)."""
+
+
+class ReviewInvalid(ReviewError):
+    """Validation failure from the transaction rules (422)."""
+
+
+def _iso_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+# ------------------------------------------------------------------ item state
+
+
+def _reason(task: AITask) -> str | None:
+    """The unlinked reason, derived at read time for orphaned receipts: a
+    receipt whose matched transaction was deleted (FK SET NULL) keeps its merge
+    record but has no target."""
+    parsed = task.parsed_result or {}
+    reason = parsed.get("unlinked_reason")
+    if reason:
+        return None if (parsed.get("merge") or {}).get("merged") is True and task.matched_transaction_id else reason
+    if task.type == "receipt" and task.matched_transaction_id is None and "merge" in parsed:
+        return TARGET_DELETED
+    return None
+
+
+def _classify(task: AITask) -> str | None:
+    """'potential' | 'unlinked' | 'merged' | None (not a review item)."""
+    if task.status != "completed":
+        return None
+    parsed = task.parsed_result or {}
+    if parsed.get("dismissed") is True or task.linked_transaction_id is not None:
+        return None
+    merge = parsed.get("merge") or {}
+    if _reason(task):
+        return "unlinked"
+    if merge.get("merged") is True:
+        return "merged"
+    if task.type == "receipt" and task.matched_transaction_id is not None and merge.get("merged") is False:
+        return "potential"
+    return None
+
+
+def _task_conditions(user_id: uuid.UUID) -> list:
+    return [
+        AITask.user_id == user_id,
+        AITask.status == "completed",
+        AITask.linked_transaction_id.is_(None),
+        AITask.parsed_result["dismissed"].as_boolean().is_not(True),
+    ]
+
+
+def _potential_where(user_id: uuid.UUID) -> list:
+    return [
+        *_task_conditions(user_id),
+        AITask.type == "receipt",
+        AITask.matched_transaction_id.is_not(None),
+        AITask.parsed_result["merge"]["merged"].as_boolean().is_(False),
+        AITask.parsed_result["unlinked_reason"].astext.is_(None),
+    ]
+
+
+def _unlinked_where(user_id: uuid.UUID) -> list:
+    return [
+        *_task_conditions(user_id),
+        or_(
+            and_(
+                AITask.parsed_result["unlinked_reason"].astext.is_not(None),
+                AITask.parsed_result["merge"]["merged"].as_boolean().is_not(True),
+            ),
+            and_(
+                AITask.type == "receipt",
+                AITask.matched_transaction_id.is_(None),
+                AITask.parsed_result["unlinked_reason"].astext.is_(None),
+                AITask.parsed_result.has_key("merge"),
+            ),
+        ),
+    ]
+
+
+def _pending_tx_where(user_id: uuid.UUID) -> list:
+    return [Transaction.user_id == user_id, Transaction.status == "pending_review"]
+
+
+# ------------------------------------------------------------------ read side
+
+
+async def _summaries(session: AsyncSession, txs: list[Transaction]) -> dict[uuid.UUID, schemas.TransactionSummary]:
+    """Bulk transaction summaries: three queries however many rows."""
+    if not txs:
+        return {}
+    ids = [t.id for t in txs]
+    comp_rows = await session.execute(
+        select(TransactionComponent, Category.name)
+        .outerjoin(Category, Category.id == TransactionComponent.category_id)
+        .where(TransactionComponent.transaction_id.in_(ids))
+        .order_by(TransactionComponent.amount.desc(), TransactionComponent.id)
+    )
+    comps: dict[uuid.UUID, list[schemas.ReviewComponent]] = {}
+    for comp, name in comp_rows:
+        comps.setdefault(comp.transaction_id, []).append(
+            schemas.ReviewComponent(
+                category_id=comp.category_id, category_name=name, amount=comp.amount, description=comp.description
+            )
+        )
+    tag_rows = await session.execute(
+        select(TransactionTag.transaction_id, TransactionTag.tag_id).where(TransactionTag.transaction_id.in_(ids))
+    )
+    tags: dict[uuid.UUID, list[uuid.UUID]] = {}
+    for tx_id, tag_id in tag_rows:
+        tags.setdefault(tx_id, []).append(tag_id)
+    legs = [a for t in txs for a in (t.source_account_id, t.destination_account_id) if a is not None]
+    names = await tx_service.account_names(session, legs)
+    out = {}
+    for t in txs:
+        leg = t.source_account_id or t.destination_account_id
+        out[t.id] = schemas.TransactionSummary(
+            id=t.id,
+            date=t.date,
+            description=t.description,
+            total_amount=t.total_amount,
+            currency=t.currency,
+            type=t.type,
+            status=t.status,
+            source_account_id=t.source_account_id,
+            destination_account_id=t.destination_account_id,
+            account_name=names.get(leg),
+            ai_source=t.ai_source,
+            ai_confidence=t.ai_confidence,
+            notes=t.notes,
+            tag_ids=tags.get(t.id, []),
+            components=comps.get(t.id, []),
+        )
+    return out
+
+
+def _low(confidence) -> bool:
+    return confidence is not None and Decimal(str(confidence)) < LOW_CONFIDENCE
+
+
+def _parsed_fields(task: AITask) -> dict:
+    parsed = task.parsed_result or {}
+    receipt = task.type == "receipt"
+    categories = []
+    for item in parsed.get("items") or []:
+        path = item.get("category_path")
+        name = path.rsplit("/", 1)[-1].replace("-", " ").title() if path else None
+        if name and name not in categories:
+            categories.append(name)
+    account_id = parsed.get("account_id")
+    return {
+        "amount": parsed.get("total_amount" if receipt else "amount"),
+        "currency": parsed.get("currency"),
+        "date": parsed.get("date") or parsed.get("date_assumed"),
+        "description": parsed.get("store_name" if receipt else "merchant"),
+        "account_id": uuid.UUID(account_id) if account_id else None,
+        "categories": categories,
+    }
+
+
+def _tidy_amount(value) -> Decimal | None:
+    try:
+        return None if value is None else Decimal(str(value))
+    except InvalidOperation:
+        return None
+
+
+async def list_pending(session: AsyncSession, user_id: uuid.UUID) -> list[schemas.ReviewItem]:
+    txs = (
+        await session.execute(select(Transaction).where(*_pending_tx_where(user_id)).order_by(Transaction.created_at.desc()))
+    ).scalars().all()
+    potentials = (await session.execute(select(AITask).where(*_potential_where(user_id)))).scalars().all()
+    unlinked = (await session.execute(select(AITask).where(*_unlinked_where(user_id)))).scalars().all()
+
+    matched_ids = [t.matched_transaction_id for t in potentials]
+    matched = (
+        (await session.execute(select(Transaction).where(Transaction.user_id == user_id, Transaction.id.in_(matched_ids)))).scalars().all()
+        if matched_ids
+        else []
+    )
+    summaries = await _summaries(session, [*txs, *matched])
+
+    # Receipt task of each pending transaction: its own source task, or a receipt merged into it.
+    receipt_for: dict[uuid.UUID, uuid.UUID] = {}
+    tx_ids = [t.id for t in txs]
+    if tx_ids:
+        rows = await session.execute(
+            select(AITask.matched_transaction_id, AITask.id).where(
+                AITask.user_id == user_id,
+                AITask.type == "receipt",
+                AITask.matched_transaction_id.in_(tx_ids),
+                AITask.parsed_result["merge"]["merged"].as_boolean().is_(True),
+            )
+        )
+        receipt_for = {tx_id: task_id for tx_id, task_id in rows}
+
+    acct_ids = [f["account_id"] for f in map(_parsed_fields, [*potentials, *unlinked]) if f["account_id"]]
+    acct_names = await tx_service.account_names(session, acct_ids)
+
+    items: list[tuple[datetime, schemas.ReviewItem]] = []
+    for t in txs:
+        s = summaries[t.id]
+        receipt_id = t.ai_task_id if t.ai_source == "receipt" else receipt_for.get(t.id)
+        items.append(
+            (
+                t.created_at,
+                schemas.ReviewItem(
+                    kind="transaction",
+                    id=t.id,
+                    task_id=t.ai_task_id,
+                    receipt_task_id=receipt_id,
+                    source=t.ai_source if t.ai_source in ("sms", "email", "receipt") else None,
+                    confidence=t.ai_confidence,
+                    low_confidence=_low(t.ai_confidence),
+                    created_at=t.created_at,
+                    amount=t.total_amount,
+                    currency=t.currency,
+                    date=t.date.isoformat(),
+                    description=t.description,
+                    account_id=t.source_account_id or t.destination_account_id,
+                    account_name=s.account_name,
+                    categories=[c.category_name for c in s.components if c.category_name],
+                    reason=None,
+                    reason_text=None,
+                    parsed=None,
+                    transaction=s,
+                ),
+            )
+        )
+    for kind, tasks in (("potential_match", potentials), ("unlinked", unlinked)):
+        for task in tasks:
+            f = _parsed_fields(task)
+            reason = _reason(task)
+            when = task.processed_at or task.created_at
+            items.append(
+                (
+                    when,
+                    schemas.ReviewItem(
+                        kind=kind,
+                        id=task.id,
+                        task_id=task.id,
+                        receipt_task_id=task.id if task.type == "receipt" else None,
+                        source=task.type,
+                        confidence=task.confidence,
+                        low_confidence=_low(task.confidence),
+                        created_at=when,
+                        amount=_tidy_amount(f["amount"]),
+                        currency=f["currency"],
+                        date=f["date"],
+                        description=f["description"],
+                        account_id=f["account_id"],
+                        account_name=acct_names.get(f["account_id"]),
+                        categories=f["categories"],
+                        reason=reason,
+                        reason_text=REASON_TEXT.get(reason, reason) if reason else None,
+                        parsed=task.parsed_result,
+                        transaction=summaries.get(task.matched_transaction_id) if kind == "potential_match" else None,
+                    ),
+                )
+            )
+    items.sort(key=lambda pair: pair[0], reverse=True)
+    return [item for _, item in items]
+
+
+async def count_pending(session: AsyncSession, user_id: uuid.UUID) -> int:
+    total = 0
+    for model, where in (
+        (Transaction, _pending_tx_where(user_id)),
+        (AITask, _potential_where(user_id)),
+        (AITask, _unlinked_where(user_id)),
+    ):
+        total += (await session.execute(select(func.count()).select_from(model).where(*where))).scalar_one()
+    return total
+
+
+async def list_auto_merged(session: AsyncSession, user_id: uuid.UUID, days: int) -> list[schemas.AutoMergedItem]:
+    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+    merged_at = cast(AITask.parsed_result["merge"]["merged_at"].astext, DateTime(timezone=True))
+    tasks = (
+        await session.execute(
+            select(AITask)
+            .where(
+                AITask.user_id == user_id,
+                AITask.type == "receipt",
+                AITask.status == "completed",
+                AITask.parsed_result["merge"]["merged"].as_boolean().is_(True),
+                AITask.parsed_result["merge"]["auto"].as_boolean().is_(True),
+                merged_at >= cutoff,
+            )
+            .order_by(merged_at.desc())
+        )
+    ).scalars().all()
+    target_ids = [t.matched_transaction_id for t in tasks if t.matched_transaction_id]
+    targets = (
+        (await session.execute(select(Transaction).where(Transaction.user_id == user_id, Transaction.id.in_(target_ids)))).scalars().all()
+        if target_ids
+        else []
+    )
+    summaries = await _summaries(session, targets)
+    out = []
+    for task in tasks:
+        parsed = task.parsed_result or {}
+        merge = parsed.get("merge") or {}
+        out.append(
+            schemas.AutoMergedItem(
+                task_id=task.id,
+                merged_at=merge.get("merged_at"),
+                score=merge.get("score"),
+                receipt={
+                    k: parsed.get(k) for k in ("filename", "store_name", "date", "total_amount", "currency", "tax", "discount", "items")
+                },
+                transaction=summaries.get(task.matched_transaction_id),
+            )
+        )
+    return out
+
+
+# ------------------------------------------------------------------ locking
+
+
+async def _lock_tx(session: AsyncSession, user_id: uuid.UUID, tx_id: uuid.UUID) -> Transaction:
+    tx = (
+        await session.execute(
+            select(Transaction)
+            .where(Transaction.id == tx_id, Transaction.user_id == user_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if tx is None:
+        raise ReviewNotFound("Transaction not found")
+    return tx
+
+
+async def _lock_task(
+    session: AsyncSession, user_id: uuid.UUID, task_id: uuid.UUID, *, with_target: bool = False
+) -> tuple[AITask, Transaction | None]:
+    """Lock a task (and, with ``with_target``, its matched transaction FIRST, so
+    the order is always transaction -> task)."""
+    matched = (
+        await session.execute(select(AITask.matched_transaction_id).where(AITask.id == task_id, AITask.user_id == user_id))
+    ).first()
+    if matched is None:
+        raise ReviewNotFound("Task not found")
+    target = None
+    if with_target and matched[0] is not None:
+        target = (
+            await session.execute(
+                select(Transaction)
+                .where(Transaction.id == matched[0], Transaction.user_id == user_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        ).scalar_one_or_none()
+    task = (
+        await session.execute(
+            select(AITask)
+            .where(AITask.id == task_id, AITask.user_id == user_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if task is None:
+        raise ReviewNotFound("Task not found")
+    if task.matched_transaction_id != matched[0]:
+        raise ReviewConflict("Task changed while it was being processed")
+    return task, target
+
+
+async def _set_status(session: AsyncSession, tx: Transaction, new_status: str) -> None:
+    """Change a transaction's status through review. A receipt merged into it
+    keeps its record honest: both ``status_after`` (so unmerge is not blocked)
+    and ``previous_status`` (so a discarded target never comes back to life)
+    follow the deliberate change."""
+    tx.status = new_status
+    tasks = (
+        await session.execute(
+            select(AITask)
+            .where(
+                AITask.user_id == tx.user_id,
+                AITask.type == "receipt",
+                AITask.matched_transaction_id == tx.id,
+                AITask.parsed_result["merge"]["merged"].as_boolean().is_(True),
+            )
+            .with_for_update()
+        )
+    ).scalars().all()
+    for task in tasks:
+        parsed = dict(task.parsed_result or {})
+        parsed["merge"] = {**parsed["merge"], "status_after": new_status, "previous_status": new_status}
+        task.parsed_result = parsed
+    await session.flush()
+
+
+async def _summary_of(session: AsyncSession, tx: Transaction) -> schemas.TransactionSummary:
+    await session.refresh(tx)
+    return (await _summaries(session, [tx]))[tx.id]
+
+
+# ------------------------------------------------------------------ transaction actions
+
+
+async def _change_status(session: AsyncSession, user_id: uuid.UUID, tx_id: uuid.UUID, new_status: str) -> schemas.ActionResult:
+    try:
+        tx = await _lock_tx(session, user_id, tx_id)
+        if tx.status != "pending_review":
+            raise ReviewConflict("Transaction is not pending review")
+        if new_status == "discarded" and (
+            await session.execute(select(exists().where(Split.transaction_id == tx.id)))
+        ).scalar_one():
+            raise ReviewConflict("Transaction has splits; remove its splits before discarding")
+        await _set_status(session, tx, new_status)
+        await session.commit()
+    except BaseException:
+        await session.rollback()
+        raise
+    return schemas.ActionResult(task_id=tx.ai_task_id, transaction=await _summary_of(session, tx))
+
+
+async def approve_transaction(session: AsyncSession, user_id: uuid.UUID, tx_id: uuid.UUID) -> schemas.ActionResult:
+    return await _change_status(session, user_id, tx_id, "confirmed")
+
+
+async def discard_transaction(session: AsyncSession, user_id: uuid.UUID, tx_id: uuid.UUID) -> schemas.ActionResult:
+    return await _change_status(session, user_id, tx_id, "discarded")
+
+
+async def _without_unchanged_components(
+    session: AsyncSession, tx: Transaction, data: TransactionUpdate
+) -> TransactionUpdate:
+    """Drop ``components`` when they equal the stored multiset, so an edit that
+    does not change them never deletes and re-inserts the rows (which would
+    break the id check of a later unmerge)."""
+    if "components" not in data.model_fields_set or data.components is None:
+        return data
+    stored = (
+        await session.execute(select(TransactionComponent).where(TransactionComponent.transaction_id == tx.id))
+    ).scalars().all()
+    key = lambda cat, amount, desc: (str(cat), Decimal(amount), desc or "")  # noqa: E731
+    if sorted(key(c.category_id, c.amount, c.description) for c in stored) != sorted(
+        key(c.category_id, c.amount, c.description) for c in data.components
+    ):
+        return data
+    payload = data.model_dump(exclude_unset=True)
+    payload.pop("components")
+    return TransactionUpdate(**payload)
+
+
+async def edit_transaction(
+    session: AsyncSession, user: User, tx_id: uuid.UUID, data: TransactionUpdate
+) -> schemas.ActionResult:
+    """update_transaction (all validation and split locks) + confirm, one commit."""
+    try:
+        tx = await _lock_tx(session, user.id, tx_id)
+        if tx.status != "pending_review":
+            raise ReviewConflict("Transaction is not pending review")
+        data = await _without_unchanged_components(session, tx, data)
+        await tx_service.update_transaction(session, user.id, tx_id, data, user.default_currency, commit=False)
+        await _set_status(session, tx, "confirmed")
+        await session.commit()
+    except tx_service.TransactionConflict as exc:
+        await session.rollback()
+        raise ReviewConflict(str(exc)) from exc
+    except tx_service.TransactionNotFound as exc:
+        await session.rollback()
+        raise ReviewNotFound(str(exc)) from exc
+    except tx_service.TransactionError as exc:  # includes TransactionValidationError
+        await session.rollback()
+        raise ReviewInvalid(str(exc)) from exc
+    except BaseException:
+        await session.rollback()
+        raise
+    return schemas.ActionResult(task_id=tx.ai_task_id, transaction=await _summary_of(session, tx))
+
+
+# ------------------------------------------------------------------ task actions
+
+
+async def merge_task(session: AsyncSession, user_id: uuid.UUID, task_id: uuid.UUID) -> schemas.ActionResult:
+    try:
+        task, target = await _lock_task(session, user_id, task_id, with_target=True)
+        if _classify(task) != "potential":
+            raise ReviewConflict("Task is not a potential match")
+        if target is None:
+            raise ReviewConflict("The matched transaction no longer exists")
+        if target.status not in ("pending_review", "confirmed"):
+            raise ReviewConflict("The matched transaction is not pending or confirmed")
+        currency = (task.parsed_result or {}).get("currency")
+        if currency and currency != target.currency:
+            raise ReviewConflict("Receipt currency differs from the transaction")
+        try:
+            await matcher.merge_receipt_into(session, task, target, auto=False)
+        except matcher.MergeConflict as exc:
+            raise ReviewConflict(str(exc)) from exc
+        await session.commit()
+    except BaseException:
+        await session.rollback()
+        raise
+    return schemas.ActionResult(task_id=task_id, transaction=await _summary_of(session, target))
+
+
+async def unmerge_task(session: AsyncSession, user_id: uuid.UUID, task_id: uuid.UUID) -> schemas.ActionResult:
+    try:
+        task, target = await _lock_task(session, user_id, task_id, with_target=True)
+        if _classify(task) != "merged":
+            raise ReviewConflict("Receipt is not merged")
+        try:
+            target = await matcher.unmerge_receipt(session, task)
+        except matcher.MergeConflict as exc:
+            raise ReviewConflict(str(exc)) from exc
+        parsed = dict(task.parsed_result or {})
+        parsed["unlinked_reason"] = "unmerged"
+        parsed.pop("dismissed", None)
+        task.parsed_result = parsed
+        await session.commit()
+    except BaseException:
+        await session.rollback()
+        raise
+    return schemas.ActionResult(task_id=task_id, transaction=await _summary_of(session, target))
+
+
+async def dismiss_task(session: AsyncSession, user_id: uuid.UUID, task_id: uuid.UUID) -> schemas.ActionResult:
+    try:
+        task, _ = await _lock_task(session, user_id, task_id)
+        if _classify(task) not in ("potential", "unlinked"):
+            raise ReviewConflict("Task is not awaiting review")
+        parsed = dict(task.parsed_result or {})
+        parsed["dismissed"] = True
+        parsed["dismissed_at"] = _iso_now()
+        task.parsed_result = parsed
+        await session.commit()
+    except BaseException:
+        await session.rollback()
+        raise
+    return schemas.ActionResult(task_id=task_id, transaction=None)
+
+
+def _to_amount(value) -> Decimal | None:
+    d = _tidy_amount(value)
+    if d is None or not d.is_finite():
+        return None
+    d = d.quantize(TWO_DP, ROUND_HALF_UP)
+    return d if d > 0 else None
+
+
+def _to_datetime(value, fallback: datetime) -> datetime:
+    if value:
+        try:
+            day = Date.fromisoformat(str(value)[:10])
+            return datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
+        except ValueError:
+            pass
+    return fallback
+
+
+async def _task_components(
+    session: AsyncSession, task: AITask, total: Decimal, user_id: uuid.UUID
+) -> list[ComponentCreate]:
+    fallback = await _default_category_id(session, user_id)
+    items = (task.parsed_result or {}).get("items") or []
+    if task.type != "receipt" or not items:
+        return [ComponentCreate(category_id=fallback, amount=total)]
+    wanted = set()
+    for i in items:
+        try:
+            wanted.add(uuid.UUID(str(i.get("category_id"))))
+        except ValueError:
+            pass
+    valid = set(
+        (
+            await session.execute(
+                select(Category.id).where(Category.id.in_(wanted), Category.user_id == user_id, Category.is_leaf.is_(True))
+            )
+        ).scalars()
+    )
+
+    def category(raw) -> uuid.UUID:
+        try:
+            cid = uuid.UUID(str(raw))
+        except ValueError:
+            return fallback
+        return cid if cid in valid else fallback
+
+    pairs = []
+    for i in items:
+        amount = _to_amount(i.get("amount"))
+        if amount is not None:
+            pairs.append((category(i.get("category_id")), amount, i.get("description")))
+    built = matcher.build_components(pairs, total, fallback)
+    return [ComponentCreate(category_id=c, amount=a, description=d[:255] if d else None) for c, a, d in built]
+
+
+async def create_from_task(
+    session: AsyncSession, user: User, task_id: uuid.UUID, data: schemas.CreateFromTask
+) -> schemas.ActionResult:
+    """Build a confirmed transaction from the parsed result + overrides, through
+    ``create_transaction`` (commit=False), and link the task, in one commit."""
+    try:
+        task, _ = await _lock_task(session, user.id, task_id)
+        if _classify(task) not in ("potential", "unlinked"):
+            raise ReviewConflict("Task is not awaiting review")
+        account = (
+            await session.execute(select(Account).where(Account.id == data.account_id, Account.user_id == user.id))
+        ).scalar_one_or_none()
+        if account is None:
+            raise ReviewNotFound("Account not found")
+
+        parsed = task.parsed_result or {}
+        o = data.overrides.model_dump(exclude_unset=True) if data.overrides else {}
+        receipt = task.type == "receipt"
+        total = o.get("total_amount") or _to_amount(parsed.get("total_amount" if receipt else "amount"))
+        if total is None:
+            raise ReviewInvalid("An amount is required")
+        tx_type = o.get("type")
+        if tx_type is None:
+            if receipt:
+                tx_type = "expense"
+            else:
+                tx_type = {"debit": "expense", "credit": "income"}.get(parsed.get("type"))
+        if tx_type is None:
+            raise ReviewInvalid("Transaction type is required")
+        fallback_when = task.created_at or datetime.now(timezone.utc)
+        when = o.get("date") or _to_datetime(parsed.get("date") or parsed.get("date_assumed"), fallback_when)
+        description = o.get("description") or parsed.get("store_name" if receipt else "merchant") or f"{task.type.upper()} transaction"
+        components = o.get("components")
+        if components is None:
+            components = await _task_components(session, task, total, user.id)
+        else:
+            components = [ComponentCreate(**c) if isinstance(c, dict) else c for c in components]
+        is_expense = tx_type == "expense"
+        create = TransactionCreate(
+            date=when,
+            description=description[:500],
+            total_amount=total,
+            currency=o.get("currency") or parsed.get("currency") or account.currency,
+            type=tx_type,
+            source_account_id=account.id if is_expense else None,
+            destination_account_id=None if is_expense else account.id,
+            notes=o.get("notes"),
+            components=components,
+            tag_ids=o.get("tag_ids") or [],
+        )
+        tx = await tx_service.create_transaction(
+            session,
+            user.id,
+            create,
+            user.default_currency,
+            status="confirmed",
+            ai_source=task.type,
+            ai_confidence=task.confidence,
+            ai_task_id=task.id,
+            commit=False,
+        )
+        task.linked_transaction_id = tx.id
+        await session.commit()
+    except tx_service.TransactionError as exc:  # includes TransactionValidationError
+        await session.rollback()
+        raise ReviewInvalid(str(exc)) from exc
+    except BaseException:
+        await session.rollback()
+        raise
+    return schemas.ActionResult(task_id=task_id, transaction=await _summary_of(session, tx))

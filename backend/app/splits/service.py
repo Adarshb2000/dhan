@@ -178,7 +178,11 @@ async def summary(session: AsyncSession, user_id: uuid.UUID) -> list[dict]:
             func.count().label("split_count"),
         )
         .join(Transaction, Transaction.id == Split.transaction_id)
-        .where(Transaction.user_id == user_id, Split.is_settled.is_(False))
+        .where(
+            Transaction.user_id == user_id,
+            Transaction.status == "confirmed",
+            Split.is_settled.is_(False),
+        )
         .group_by(Split.person_name)
         .order_by(Split.person_name)
     )
@@ -253,6 +257,8 @@ async def settle(
     split, tx = await _get_owned_split(session, user_id, split_id, lock=True)
     if split.is_settled:
         raise SplitConflict("Split is already settled")
+    if tx.status != "confirmed":
+        raise SplitConflict("Transaction is not confirmed; approve it before settling")
 
     try:
         account = await get_owned_account(session, user_id, data.account_id)
