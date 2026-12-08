@@ -3,7 +3,7 @@
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 
@@ -82,3 +82,18 @@ async def health() -> dict:
         logger.exception("Health check DB failure")
         db_status = f"error: {exc.__class__.__name__}"
     return {"status": "ok" if db_status == "ok" else "degraded", "database": db_status}
+
+
+@app.get("/setup-check")
+async def setup_check(
+    request: Request,
+    response: Response,
+    token: str = Query(..., min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$"),
+) -> dict:
+    """Public, unauthenticated probe used by `./setup.sh check` to test the public URL.
+
+    Echoes the caller's token and the client address as uvicorn/nginx resolved it (the
+    requester's own address), so setup can tell whether X-Forwarded-For survives the proxy.
+    """
+    response.headers["Cache-Control"] = "no-store"
+    return {"service": "paisa", "token": token, "client_ip": request.client.host if request.client else ""}

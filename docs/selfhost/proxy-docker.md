@@ -4,7 +4,7 @@ For Nginx Proxy Manager, Traefik or similar. Paisa must trust the proxy's addres
 
 ## Yes: attach to paisa-network (recommended)
 
-Give the proxy a fixed address on Paisa's network and forward to `frontend:3000`. The address must be inside `172.28.0.0/16`, outside the dynamic pool Docker uses first, for example `172.28.255.240`.
+Give the proxy a fixed address on Paisa's network and forward to `paisa-frontend:3000`. The address must be inside `172.28.0.0/16`, outside the dynamic pool Docker uses first, for example `172.28.255.240`.
 
 ```yaml
 # in the proxy's compose file
@@ -27,4 +27,26 @@ The proxy forwards to `host:3426`, so Paisa sees the Docker gateway `172.28.0.1`
 
 Nginx Proxy Manager and Traefik both forward `X-Forwarded-For` by default. Behind Cloudflare, Traefik needs `forwardedHeaders.trustedIPs` set to the Cloudflare ranges, see [Cloudflare](cloudflare.md).
 
-Nginx Proxy Manager: add a Proxy Host, forward to `frontend` port `3000`, enable "Websockets Support" and SSL. Traefik: route to the `frontend` service on port `3000` over the shared network.
+Setup asks which software you use ("Which proxy software?") and prints the matching block. When the container is attached to `paisa-network` the upstream is `paisa-frontend:3000`. Otherwise it is the host's Docker gateway IP (often `172.17.0.1`; use the host's address on Docker Desktop) and port `3426`.
+
+Nginx Proxy Manager: add a Proxy Host with your domain, scheme `http`, forward host `paisa-frontend` and port `3000` (or the gateway IP and `3426`), enable "Websockets Support" and SSL.
+
+Traefik (file provider; use `http://paisa-frontend:3000`, or the gateway IP and `3426`, as the server URL):
+
+```
+# dynamic configuration (file provider)
+http:
+  routers:
+    paisa:
+      rule: Host(`paisa.example.com`)
+      entryPoints: [websecure]
+      tls: {}
+      service: paisa
+  services:
+    paisa:
+      loadBalancer:
+        servers:
+          - url: http://paisa-frontend:3000
+```
+
+The nginx, Caddy and HAProxy blocks in [proxy-host.md](proxy-host.md) work the same way with that upstream in place of `127.0.0.1:3426`.

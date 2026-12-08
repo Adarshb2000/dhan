@@ -11,7 +11,8 @@
 # Prompts are read from /dev/tty, so this also works as `curl ... | sh` via install.sh.
 # Without a terminal (or with PAISA_NONINTERACTIVE=1) answers come from environment
 # variables, then from the existing .env, then from defaults:
-#   PAISA_URL, PAISA_CLOUDFLARE (yes|no), PAISA_PROXY_MODE (none|caddy|host|docker|custom),
+#   PAISA_URL, PAISA_PROXY_MODE (none|caddy|host|docker|custom), PAISA_PROXY_SOFTWARE
+#   (nginx|caddy|haproxy|traefik|npm|other; host and docker only), PAISA_CLOUDFLARE (yes|no),
 #   PAISA_TRUSTED_PROXIES (docker, custom), PAISA_LLM (local|remote), PAISA_LLM_URL,
 #   PAISA_LLM_KEY, PAISA_LLM_MODEL, PAISA_LLM_GPU (nvidia|none, asked only for
 #   the local LLM), PAISA_MAIL (local|cloudflare|none), PAISA_MAIL_DOMAIN,
@@ -21,7 +22,12 @@
 # downloading them), PAISA_SKIP_UP=1 (write .env only: no Docker checks, no start),
 # PAISA_SKIP_PULL=1 (start without `docker compose pull`, for locally built images),
 # PAISA_BUNDLE_URL (use this deploy bundle, e.g. file:///tmp/paisa-deploy.tar.gz, for
-# tests; its checksum is read from the same URL plus ".sha256").
+# tests; its checksum is read from the same URL plus ".sha256"), PAISA_CHECK_ORIGIN=1
+# (also check the public URL after a non-interactive start), PAISA_CHECK_FORCE=1 (test
+# only: do not skip the check for localhost URLs), PAISA_CHECK_WAIT (seconds to retry the
+# bundled Caddy's certificate, default 90).
+#
+#   ./setup.sh check    tests whether the public URL reaches this Paisa (needs a finished setup)
 set -eu
 
 cd "$(dirname "$0")"
@@ -434,10 +440,10 @@ q_url() {
 q_cloudflare() {
   _def=no
   [ "$(get_val BEHIND_CLOUDFLARE)" != "true" ] || _def=yes
-  _label="2. Is the site behind the Cloudflare proxy (orange cloud)? (yes/no)"
+  _label="3. Is the site behind the Cloudflare proxy (orange cloud)? (yes/no)"
   if [ "$DET_CF" = yes ]; then
     _def=yes
-    _label="2. Detected: the domain points to Cloudflare. Behind the Cloudflare proxy? (Y/n)"
+    _label="3. Detected: the domain points to Cloudflare. Behind the Cloudflare proxy? (Y/n)"
   fi
   ask "$_label" "$_def" PAISA_CLOUDFLARE
   if is_yes "$ANS"; then CF=true; else CF=false; fi
@@ -449,10 +455,10 @@ q_proxy() {
   [ -n "$_def" ] || _def=none
   if [ "$NONINT" -eq 0 ]; then
     cat <<'MENU'
-3. Which reverse proxy is in front of Paisa?
+2. Which reverse proxy is in front of Paisa?
      caddy   - the bundled Caddy (automatic HTTPS; needs ports 80 and 443)
-     host    - your own proxy on this machine (nginx, Caddy, HAProxy)
-     docker  - your own proxy in another container (Nginx Proxy Manager, Traefik)
+     host    - your own proxy on this machine (nginx, Caddy, HAProxy, Traefik)
+     docker  - your own proxy in another container (Nginx Proxy Manager, Traefik, ...)
      custom  - something else (you give its IPs)
      none    - none; Paisa listens on port 3426 directly
 MENU
@@ -464,6 +470,20 @@ MENU
       *) bad "Choose one of: caddy, host, docker, custom, none." ;;
     esac
   done
+  SOFT=""
+  case $PROXY in
+    host|docker)
+      _sdef=$(get_val PROXY_SOFTWARE)
+      if [ -z "$_sdef" ]; then _sdef=nginx; [ "$PROXY" != docker ] || _sdef=npm; fi
+      while :; do
+        ask "   Which proxy software? (nginx, caddy, haproxy, traefik, npm = Nginx Proxy Manager, other)" "$_sdef" PAISA_PROXY_SOFTWARE
+        case $ANS in
+          nginx|caddy|haproxy|traefik|npm|other) SOFT=$ANS; break ;;
+          *) bad "Choose one of: nginx, caddy, haproxy, traefik, npm, other." ;;
+        esac
+      done
+      ;;
+  esac
   BIND=0.0.0.0
   case $PROXY in
     none) TRUSTED=""; _g=proxy-none.md ;;
@@ -732,8 +752,8 @@ questions() {
   CF=false; PROXY=none; TRUSTED=""; LLM_LOCAL=0; BIND=0.0.0.0; MAIL=none; MAIL_LOCAL=0
   q_url
   detect_setup
-  q_cloudflare
   q_proxy
+  q_cloudflare
   if [ "$CF" = true ] && [ "$PROXY" = none ]; then
     echo "   Warning: Cloudflare does not proxy port 3426, so visitors cannot reach Paisa this way."
     echo "   The bundled Caddy (answer \"caddy\") serves ports 80/443, which Cloudflare does proxy."
@@ -743,6 +763,7 @@ questions() {
 
   set_val BEHIND_CLOUDFLARE "$CF"
   set_val PROXY_MODE "$PROXY"
+  set_val PROXY_SOFTWARE "$SOFT"
   set_val TRUSTED_PROXIES "$TRUSTED"
   if [ "$CF" = true ]; then
     if [ -n "$CF_CACHE" ]; then cf_list=$CF_CACHE; else cf_list=$(fetch_cf_ranges) || die "Could not determine Cloudflare's IP ranges."; fi
@@ -766,16 +787,444 @@ questions() {
 }
 
 show_answers() {
+  _sw=$(get_val PROXY_SOFTWARE)
   echo "Current answers in .env:"
   echo "  Public URL:       $(get_val CORS_ORIGINS)"
   echo "  Cloudflare proxy: $(get_val BEHIND_CLOUDFLARE)"
-  echo "  Reverse proxy:    $(get_val PROXY_MODE) (trusted: $(get_val TRUSTED_PROXIES))"
+  echo "  Reverse proxy:    $(get_val PROXY_MODE)${_sw:+ ($_sw)} (trusted: $(get_val TRUSTED_PROXIES))"
   if has_profile llm; then echo "  LLM:              local models (profile llm), NVIDIA GPU: $(get_val LLM_GPU | sed 's/^nvidia$/yes/; s/^none$/no/; s/^$/no/')"
   elif [ "$(get_val LLM_BACKEND)" = "openai_compat" ]; then echo "  LLM:              remote, $(get_val OPENAI_COMPAT_BASE_URL)"
   else echo "  LLM:              default ($(get_val LLM_BACKEND))"; fi
   if has_profile mail; then echo "  Mail:             received on this server for $(get_val MAIL_DOMAIN) (profile mail)"
   elif [ -n "$(get_val MAIL_INBOUND_TOKEN)" ]; then echo "  Mail:             Cloudflare Email Worker for $(get_val MAIL_DOMAIN)"
   else echo "  Mail:             off"; fi
+}
+
+# --- origin instructions and public URL check -------------------------------------------
+
+# env_domain: the host of the public URL in .env (no port, no brackets handling needed here).
+url_host() {
+  _h=${1#*://}
+  _h=${_h%%/*}
+  case $_h in
+    \[*\]*) _h="${_h%%]*}]" ;;
+    *) _h=${_h%%:*} ;;
+  esac
+  printf '%s' "$_h"
+}
+
+# is_local_host HOST: localhost and loopback addresses, which no public check can reach.
+is_local_host() {
+  case $1 in
+    localhost|127.0.0.1|'[::1]') return 0 ;;
+  esac
+  return 1
+}
+
+# origin_url: the public URL from .env (the first one when several are listed).
+origin_url() {
+  _u=$(get_val CORS_ORIGINS | cut -d, -f1)
+  _u=${_u%/}
+  printf '%s' "${_u:-http://localhost:3426}"
+}
+
+app_port() {
+  _p=$(get_val PAISA_PORT)
+  printf '%s' "${_p:-3426}"
+}
+
+# upstream_text: where your own proxy must forward to, from the answers in .env.
+upstream_text() {
+  case $(get_val PROXY_MODE) in
+    docker)
+      if [ "$(get_val TRUSTED_PROXIES)" != "172.28.0.1" ]; then echo "paisa-frontend:3000"
+      else echo "<the host's Docker gateway IP>:$(app_port)"; fi
+      ;;
+    *) echo "127.0.0.1:$(app_port)" ;;
+  esac
+}
+
+# proxy_block SOFTWARE DOMAIN UPSTREAM [SCHEME]: the config for your own proxy. The same text is in
+# docs/selfhost/proxy-*.md (with paisa.example.com and 127.0.0.1:3426); keep them in step.
+proxy_block() {
+  case $1 in
+    nginx)
+      cat <<'EOF'
+server {
+    @LISTEN@
+    server_name @DOMAIN@;
+    @CERT@
+    location / {
+        proxy_pass http://@UP@;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        client_max_body_size 25m;
+    }
+}
+EOF
+      ;;
+    caddy)
+      cat <<'EOF'
+@DOMAIN@ {
+    reverse_proxy @UP@
+}
+EOF
+      ;;
+    haproxy)
+      cat <<'EOF'
+# in your https frontend: use_backend paisa if { hdr(host) -i @DOMAIN@ }
+backend paisa
+    option forwardfor
+    http-request set-header X-Forwarded-Proto https
+    server app @UP@
+EOF
+      ;;
+    traefik)
+      cat <<'EOF'
+# dynamic configuration (file provider)
+http:
+  routers:
+    paisa:
+      rule: Host(`@DOMAIN@`)
+      entryPoints: [websecure]
+      tls: {}
+      service: paisa
+  services:
+    paisa:
+      loadBalancer:
+        servers:
+          - url: http://@UP@
+EOF
+      ;;
+  esac | if [ "${4:-https}" = http ]; then
+    sed "/@CERT@/d; s|@LISTEN@|listen 80;|; s|@DOMAIN@|$2|g; s|@UP@|$3|g"
+  else
+    sed "s|@CERT@|# ssl_certificate ... (for example from certbot)|; s|@LISTEN@|listen 443 ssl;|; s|@DOMAIN@|$2|g; s|@UP@|$3|g"
+  fi
+}
+
+# forward_lines SOFTWARE: the header lines your proxy must send (for the client IP warning).
+forward_lines() {
+  case $1 in
+    nginx)
+      echo "     proxy_set_header Host \$host;"
+      echo "     proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;"
+      echo "     proxy_set_header X-Forwarded-Proto \$scheme;"
+      ;;
+    caddy) echo "     Caddy sends them itself. Behind Cloudflare it needs trusted_proxies for the Cloudflare ranges (see the Cloudflare guide)." ;;
+    haproxy)
+      echo "     option forwardfor"
+      echo "     http-request set-header X-Forwarded-Proto https"
+      ;;
+    traefik) echo "     Traefik sends them by default. Behind Cloudflare set forwardedHeaders.trustedIPs to the Cloudflare ranges." ;;
+    npm) echo "     Nginx Proxy Manager sends them by default. Remove any custom config that overrides X-Forwarded-For." ;;
+    *) echo "     Send Host, X-Forwarded-For (the visitor's address) and X-Forwarded-Proto (https)." ;;
+  esac
+}
+
+# print_instructions: what to set up at the domain and the proxy before Paisa is reachable.
+# Reads everything from .env.
+print_instructions() {
+  _url=$(origin_url)
+  _dom=$(url_host "$_url")
+  _mode=$(get_val PROXY_MODE)
+  _soft=$(get_val PROXY_SOFTWARE)
+  _cflabel=$_soft
+  [ -n "$_soft" ] || { _soft=other; _cflabel="your proxy"; }
+  _port=$(app_port)
+  _up=$(upstream_text)
+  echo
+  echo "Before Paisa starts: set up your domain and proxy"
+  echo "1. DNS: create an A record (and AAAA if the server has IPv6) for $_dom pointing to this server's public IP."
+  if [ "$(get_val BEHIND_CLOUDFLARE)" = true ]; then
+    echo "   Cloudflare: turn the orange cloud on. Set SSL/TLS mode to \"Full (strict)\" when the origin has a certificate."
+    if [ "$_mode" = caddy ]; then
+      echo "   With the bundled Caddy use Full or Full (strict), never Flexible (Flexible causes a redirect loop)."
+    fi
+    echo "   Guide: $(guide_url cloudflare.md)"
+  fi
+  case $_mode in
+    caddy) echo "2. Ports: open 80 and 443 (TCP) and 443 (UDP) on the firewall. The bundled Caddy gets the certificate itself." ;;
+    none)
+      echo "2. Ports: open $_port (TCP) on the firewall."
+      echo "   Warning: without HTTPS the Inbox cannot decrypt mail, and logins cross the network unencrypted."
+      ;;
+    *) echo "2. Ports: open the ports your proxy listens on (443 for https) on the firewall." ;;
+  esac
+  case $_mode in
+    host|docker)
+      echo "3. Proxy config for $_cflabel, forwarding to $_up:"
+      case $_soft in
+        nginx|caddy|haproxy|traefik)
+          proxy_block "$_soft" "$_dom" "$_up" "${_url%%:*}" | sed 's/^/     /'
+          ;;
+        npm)
+          echo "     Proxy Host: domain $_dom, scheme http, forward host/IP and port: ${_up%:*} and ${_up##*:}"
+          echo "     Enable Websockets Support and SSL. The Docker gateway IP is often 172.17.0.1 (use the host's address on Docker Desktop)."
+          ;;
+        *) echo "     Forward $_dom to http://$_up and send Host, X-Forwarded-For and X-Forwarded-Proto." ;;
+      esac
+      ;;
+    custom) echo "3. Proxy config: forward $_dom to http://$_up and send Host, X-Forwarded-For and X-Forwarded-Proto." ;;
+    caddy) echo "3. Proxy config: none needed, the bundled Caddy is already set up for $_dom." ;;
+  esac
+  if [ "$(get_val BEHIND_CLOUDFLARE)" = true ] && [ "$_mode" = host ]; then
+    case $_soft in
+      caddy) echo "   Behind Cloudflare, Caddy needs trusted_proxies static <ranges from TRUSTED_PROXIES_CF in .env> in its global servers block." ;;
+      traefik) echo "   Behind Cloudflare, set forwardedHeaders.trustedIPs on the entrypoint to the ranges in TRUSTED_PROXIES_CF in .env." ;;
+    esac
+  fi
+  case $_mode in
+    host) echo "   Guide: $(guide_url proxy-host.md)" ;;
+    docker) echo "   Guide: $(guide_url proxy-docker.md)" ;;
+    custom) echo "   Guide: $(guide_url proxy-host.md)" ;;
+    caddy) echo "   Guide: $(guide_url proxy-caddy-bundled.md)" ;;
+    *) echo "   Guide: $(guide_url proxy-none.md)" ;;
+  esac
+}
+
+# probe URL: one GET with a 15 s limit. Redirects are not followed and proxy environment
+# variables are ignored. Sets P_KIND (resp, dns, conn, tls, other, nocli), P_CODE (resp only),
+# P_LOC (redirect target), P_BODY (resp only, first 4 KB) and P_NOTE.
+probe() {
+  P_KIND=other; P_CODE=""; P_LOC=""; P_BODY=""; P_NOTE=""
+  if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
+    P_KIND=nocli
+    return 0
+  fi
+  _f=$(mktemp)
+  _rc=0
+  if command -v curl >/dev/null 2>&1; then
+    _w=$(curl -sS --noproxy '*' --max-time 15 -o "$_f" -w '%{http_code} %{redirect_url}' "$1" 2>/dev/null) || _rc=$?
+    P_CODE=${_w%% *}
+    P_LOC=${_w#* }
+    [ "$P_LOC" != "$_w" ] || P_LOC=""
+    case $_rc in
+      0) P_KIND=resp ;;
+      6) P_KIND=dns ;;
+      7|52|55|56) P_KIND=conn; P_NOTE="connection refused or reset" ;;
+      28) P_KIND=conn; P_NOTE="timed out" ;;
+      35|51|53|54|58|59|60|64|66|77|80|82|83|90|91) P_KIND=tls ;;
+      *) P_KIND=other; P_NOTE="curl error $_rc" ;;
+    esac
+  else
+    _e=$(mktemp)
+    wget -q -S --no-proxy -T 15 --max-redirect=0 -O "$_f" "$1" 2>"$_e" || _rc=$?
+    P_CODE=$(sed -n 's/^ *HTTP\/[0-9.]* \([0-9][0-9][0-9]\).*/\1/p' "$_e" | tail -n 1)
+    P_LOC=$(sed -n 's/^ *[Ll]ocation: *\(.*[^[:space:]]\)[[:space:]]*$/\1/p' "$_e" | tail -n 1)
+    rm -f "$_e"
+    case $_rc in
+      0) P_KIND=resp; [ -n "$P_CODE" ] || P_CODE=200 ;;
+      5) P_KIND=tls ;;
+      4)
+        P_KIND=conn; P_NOTE="connection failed"
+        _wh=$(url_host "$1")
+        if ! printf '%s' "$_wh" | grep -Eq '^[0-9.]+$|^\['; then
+          if [ -z "$(resolve_host "$_wh")" ]; then P_KIND=dns; fi
+        fi
+        ;;
+      *) if [ -n "$P_CODE" ]; then P_KIND=resp; else P_KIND=other; P_NOTE="wget error $_rc"; fi ;;
+    esac
+  fi
+  if [ "$P_KIND" = resp ]; then P_BODY=$(dd if="$_f" bs=4096 count=1 2>/dev/null | tr -d '\0' || true); fi
+  rm -f "$_f"
+  return 0
+}
+
+# json_str KEY: the string value of KEY in the JSON text in $P_BODY.
+json_str() {
+  printf '%s' "$P_BODY" | sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p" | head -n 1
+}
+
+# body_ok TOKEN: P_BODY is the setup-check answer of Paisa for this token.
+body_ok() {
+  [ "$P_CODE" = 200 ] || return 1
+  [ "$(json_str service)" = paisa ] || return 1
+  [ "$(json_str token)" = "$1" ] || return 1
+}
+
+# ip_in_list IP LIST: yes/no/unknown, LIST comma separated addresses or CIDRs.
+ip_in_list() {
+  [ -n "$2" ] || { echo no; return 0; }
+  printf '%s\n' "$1" | all_in_cidrs "$2"
+}
+
+# client_ip_verdict IP: prints one of ok, proxy (a proxy address), cf (a Cloudflare address).
+client_ip_verdict() {
+  [ -n "$1" ] || { echo noip; return 0; }
+  case $1 in
+    127.*|::1) echo proxy; return 0 ;;
+    172.1[6-9].*|172.2[0-9].*|172.3[01].*) echo proxy; return 0 ;;
+  esac
+  [ "$(ip_in_list "$1" "$(get_val TRUSTED_PROXIES)")" != yes ] || { echo proxy; return 0; }
+  if [ "$(get_val BEHIND_CLOUDFLARE)" = true ] && [ "$(ip_in_list "$1" "$(get_val TRUSTED_PROXIES_CF)")" = yes ]; then
+    echo cf; return 0
+  fi
+  echo ok
+}
+
+# check_hint: the ports and the upstream that matter for this setup, for failure messages.
+check_ports() {
+  case $(get_val PROXY_MODE) in
+    caddy) echo "80 and 443" ;;
+    none) app_port ;;
+    *) echo "the ports your proxy listens on (443 for an https URL, 80 for http)" ;;
+  esac
+}
+
+# run_check: the whole check. Returns 0 when the public URL works, 1 otherwise.
+run_check() {
+  _url=$(origin_url)
+  _dom=$(url_host "$_url")
+  _mode=$(get_val PROXY_MODE)
+  _soft=$(get_val PROXY_SOFTWARE)
+  [ -n "$_soft" ] || _soft=other
+  _port=$(app_port)
+  if command -v openssl >/dev/null 2>&1; then _tok=$(rand_hex 8); else _tok="t$(date +%s)$$"; fi
+  echo "Checking that $_url reaches this Paisa ..."
+  probe "http://127.0.0.1:$_port/api/setup-check?token=$_tok"
+  if [ "$P_KIND" = nocli ]; then
+    echo "Neither curl nor wget is installed, so the public URL cannot be tested. Install one and run ./setup.sh check."
+    return 1
+  fi
+  if [ "$P_KIND" != resp ] || ! body_ok "$_tok"; then
+    echo "Paisa is not answering locally on 127.0.0.1:$_port. Containers:"
+    docker compose ps 2>&1 || true
+    echo "Look at the logs with: docker compose logs --tail 50 backend frontend"
+    return 1
+  fi
+  echo "Paisa answers locally."
+  _wait=${PAISA_CHECK_WAIT:-90}
+  case $_wait in ""|*[!0-9]*) _wait=90 ;; esac
+  _start=$(date +%s)
+  while :; do
+    probe "$_url/api/setup-check?token=$_tok"
+    [ "$P_KIND" != nocli ] || { echo "Neither curl nor wget is installed, so the public URL cannot be tested. Install one and run ./setup.sh check."; return 1; }
+    _retry=0
+    if [ "$_mode" = caddy ]; then
+      case $P_KIND in
+        tls|conn) _retry=1 ;;
+        resp) case $P_CODE in 521|522|525|526) _retry=1 ;; esac ;;
+      esac
+    fi
+    _left=$((_wait - ($(date +%s) - _start)))
+    if [ "$_retry" -eq 1 ] && [ "$_left" -gt 0 ]; then
+      echo "Not reachable yet (the certificate may still be issuing). Retrying ..."
+      if [ "$_left" -gt 5 ]; then sleep 5; else sleep "$_left"; fi
+      continue
+    fi
+    break
+  done
+  _addrs=""
+  if ! printf '%s' "$_dom" | grep -Eq '^[0-9.]+$|^\['; then _addrs=$(resolve_host "$_dom" | paste -sd' ' - || true); fi
+  case $P_KIND in
+    dns)
+      echo "The name $_dom does not resolve."
+      echo "Resolved addresses: ${_addrs:-none}."
+      echo "Create an A record for $_dom pointing to this server's public IP. With the Cloudflare proxy on, Cloudflare addresses are expected here."
+      return 1
+      ;;
+    conn)
+      echo "Could not connect to $_url ($P_NOTE)."
+      [ -z "$_addrs" ] || echo "$_dom resolves to: $_addrs."
+      echo "Nothing is listening there, or a firewall blocks it. Open $(check_ports) on the server."
+      return 1
+      ;;
+    tls)
+      echo "The TLS handshake with $_url failed: the certificate is missing or invalid."
+      if [ "$_mode" = caddy ]; then echo "The bundled Caddy may still be requesting it. Check: docker compose logs caddy"; fi
+      if [ "$(get_val BEHIND_CLOUDFLARE)" = true ]; then echo "Cloudflare: check the SSL/TLS mode (Full or Full (strict), never Flexible)."; fi
+      return 1
+      ;;
+    resp) ;;
+    *)
+      echo "The request to $_url failed ($P_NOTE)."
+      return 1
+      ;;
+  esac
+  if body_ok "$_tok"; then
+    echo "Public URL works."
+    _ip=$(json_str client_ip)
+    case $(client_ip_verdict "$_ip") in
+      noip) echo "Warning: could not read the client IP from the answer, so X-Forwarded-For was not checked." ;;
+      proxy)
+        echo "Warning: Paisa sees the visitor as $_ip, an address of your proxy. X-Forwarded-For does not arrive or is not trusted."
+        echo "Every visitor then shares one login rate limit. Make your proxy send these headers:"
+        forward_lines "$_soft"
+        echo "TRUSTED_PROXIES in .env is \"$(get_val TRUSTED_PROXIES)\"; it must list your proxy's address as Paisa sees it. Then run: docker compose up -d"
+        if [ "$_mode" = caddy ]; then echo "With the bundled Caddy on Docker Desktop this is expected (see $(guide_url proxy-caddy-bundled.md))."; fi
+        ;;
+      cf)
+        echo "Warning: Paisa sees the visitor as $_ip, a Cloudflare address. Cloudflare's X-Forwarded-For is not trusted end to end."
+        echo "Make sure TRUSTED_PROXIES_CF in .env holds the Cloudflare ranges (run ./setup.sh and change answers) and your proxy passes the header. Guide: $(guide_url cloudflare.md)"
+        echo "Your proxy must send these headers:"
+        forward_lines "$_soft"
+        ;;
+      *) echo "Client IP passes through correctly." ;;
+    esac
+    return 0
+  fi
+  case $P_CODE in
+    301|302|303|307|308)
+      echo "The URL redirects to ${P_LOC:-another address}."
+      case $_url:$P_LOC in
+        http://*:https://"$_dom"|http://*:https://"$_dom"/*|http://*:https://"$_dom":*)
+          echo "Set the public URL to https://$_dom (run ./setup.sh, choose change)."
+          ;;
+      esac
+      ;;
+    525|526)
+      echo "Got HTTP $P_CODE: the origin certificate is missing or invalid."
+      echo "Wait for Caddy to get its certificate (docker compose logs caddy), and make sure the Cloudflare SSL/TLS mode is not Flexible."
+      ;;
+    502|504|52[0-9])
+      echo "Got HTTP $P_CODE: the proxy cannot reach Paisa."
+      case $_mode in
+        caddy) echo "Check that the bundled Caddy is running: docker compose logs caddy" ;;
+        none) echo "Nothing should sit in front; check what answers on $_dom." ;;
+        *) echo "Your proxy must forward to $(upstream_text)." ;;
+      esac
+      ;;
+    *)
+      echo "Got HTTP $P_CODE with an unexpected answer: $_dom points to something else, or the proxy sends the request to another service."
+      [ -z "$_addrs" ] || echo "$_dom resolves to: $_addrs."
+      ;;
+  esac
+  return 1
+}
+
+# origin_check: run the check; after a failure ask what to do (interactive). EXPLICIT=1:
+# ./setup.sh check or menu option 4. Returns 0, or 1 only for a failed explicit
+# non-interactive check.
+origin_check() {
+  _d=$(url_host "$(origin_url)")
+  if is_local_host "$_d" && [ "${PAISA_CHECK_FORCE:-0}" != 1 ]; then
+    [ "$1" != explicit ] || echo "The public URL is local ($(origin_url)): nothing to check."
+    return 0
+  fi
+  if [ "$NONINT" -eq 1 ] && [ "$1" != explicit ] && [ "${PAISA_CHECK_ORIGIN:-0}" != 1 ]; then return 0; fi
+  echo
+  while :; do
+    if run_check; then return 0; fi
+    if [ "$NONINT" -eq 1 ]; then
+      echo "The check failed. Fix the issue above and run: ./setup.sh check"
+      [ "$1" = explicit ] && return 1
+      return 0
+    fi
+    while :; do
+      ask "[r]etry, [i]nstructions again, [s]kip" "r" PAISA_CHECK_ACTION
+      case $ANS in
+        r|R|retry) break ;;
+        i|I|instructions) print_instructions ;;
+        s|S|skip)
+          echo "Skipped. Paisa keeps running. Run ./setup.sh check when your domain and proxy are ready."
+          return 0
+          ;;
+        *) echo "Type r, i or s." ;;
+      esac
+    done
+  done
 }
 
 # --- update ----------------------------------------------------------------------------
@@ -845,6 +1294,24 @@ do_update() {
 
 if [ "${PAISA_TEST_CLASSIFY:-0}" = "1" ]; then classify_services; exit 0; fi
 
+# instructions_step: interactive only, and only for a public URL: show what to set up at the
+# domain and the proxy, then wait for Enter.
+instructions_step() {
+  [ "$NONINT" -eq 0 ] || return 0
+  is_local_host "$(url_host "$(origin_url)")" && return 0
+  print_instructions
+  echo
+  printf 'Press Enter when this is done (you can also do it later and run ./setup.sh check). '
+  IFS= read -r ANS </dev/tty || ANS=""
+}
+
+if [ "${1:-}" = check ]; then
+  [ -f .env ] || die ".env not found. Run ./setup.sh first."
+  [ -z "$(get_val CORS_ORIGINS)" ] && die "CORS_ORIGINS is not set in .env. Run ./setup.sh first."
+  origin_check explicit
+  exit $?
+fi
+
 # --- main ------------------------------------------------------------------------------
 
 preflight
@@ -889,6 +1356,7 @@ if [ "$NEW_ENV" -eq 1 ]; then
   echo
   questions
   q_admin
+  instructions_step
 else
   echo "Found an existing .env (the database password is never changed)."
   echo
@@ -897,19 +1365,22 @@ else
   echo "  1) keep these answers and restart"
   echo "  2) change answers"
   echo "  3) update Paisa (download a release) and restart"
+  echo "  4) check that the public URL reaches Paisa (no restart)"
   while :; do
     if [ "${PAISA_UPDATED:-0}" = "1" ]; then ANS=keep; else ask "Choose" "1" PAISA_ACTION; fi
     case $ANS in
       1|keep) action=keep ;;
       2|change) action=change ;;
       3|update) action=update ;;
-      *) bad "Choose 1, 2 or 3."; continue ;;
+      4|check) action=check ;;
+      *) bad "Choose 1, 2, 3 or 4."; continue ;;
     esac
     break
   done
   case $action in
-    change) questions ;;
+    change) questions; instructions_step ;;
     update) do_update ;;
+    check) origin_check explicit; exit $? ;;
   esac
 fi
 
@@ -954,6 +1425,8 @@ else
     fi
   fi
 fi
+
+if [ "${PAISA_SKIP_UP:-0}" != "1" ]; then origin_check auto; fi
 
 url=$(get_val CORS_ORIGINS)
 echo

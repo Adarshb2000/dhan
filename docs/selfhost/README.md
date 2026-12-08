@@ -33,21 +33,33 @@ It downloads the release's deploy bundle (a small archive of compose files and s
 The questions, in order:
 
 1. **Public URL.** The address people type, such as `https://paisa.example.com`. Use `http://localhost:3426` only to try it on your own machine.
-2. **Cloudflare.** Whether the site sits behind the Cloudflare proxy (orange cloud). Setup detects it from DNS and suggests an answer. [Cloudflare guide](cloudflare.md).
-3. **Reverse proxy.** Who provides HTTPS and sits in front of paisa:
+2. **Reverse proxy.** Who provides HTTPS and sits in front of paisa:
    - `caddy`: the bundled Caddy gets certificates automatically (needs ports 80 and 443). The easiest choice. [Guide](proxy-caddy-bundled.md).
    - `host`: your own proxy on this machine ([guide](proxy-host.md)).
    - `docker`: your own proxy in another container ([guide](proxy-docker.md)).
    - `custom`: something else; you give its IP addresses.
    - `none`: no proxy, paisa on port 3426 ([guide](proxy-none.md)).
+
+   For `host` and `docker` setup also asks "Which proxy software?" (nginx, caddy, haproxy, traefik, npm for Nginx Proxy Manager, or other) so it can print a ready config block.
+3. **Cloudflare.** Whether the site sits behind the Cloudflare proxy (orange cloud). Setup detects it from DNS and suggests an answer. [Cloudflare guide](cloudflare.md).
 4. **Local language model.** `yes` runs the models on this server (6 GB RAM, [guide](llm-local.md)); `no` asks for the address, key and model name of a remote OpenAI-compatible service ([guide](llm-remote.md)).
    - **NVIDIA GPU.** Asked only when you chose local models: is an NVIDIA GPU already set up for Docker (driver plus NVIDIA Container Toolkit, so `docker run --rm --gpus all ubuntu nvidia-smi` works)? The default is no, and paisa never detects it for you. `yes` makes the models run on the GPU ([guide](llm-gpu.md)).
 5. **Mail.** `local` receives forwarded mail on this server (port 25, MX record, [guide](mail-local.md)); `cloudflare` uses a Cloudflare Email Worker and needs no open port ([guide](mail-cloudflare.md)); `none` skips it. You can add mail later by running `./setup.sh` again.
 6. **Admin password.** Leave blank to get a random one.
 
+For a public URL setup then prints **"Before Paisa starts: set up your domain and proxy"**: the DNS record to create (and the Cloudflare settings), the ports to open, and a config block for your proxy software that forwards to the right upstream (`127.0.0.1:3426`, or `paisa-frontend:3000` for a container attached to `paisa-network`). It waits for Enter. You can also do this later.
+
+Once Paisa is running setup tests the public URL (`<your URL>/api/setup-check`) and tells you what is wrong, if anything. After a failure it offers retry, show the instructions again, or skip; the stack keeps running either way. Run the same test any time with:
+
+```
+./setup.sh check
+```
+
+In non-interactive mode it exits with an error when the check fails. The check is skipped for localhost URLs, and in non-interactive mode unless `PAISA_CHECK_ORIGIN=1`. It also tells you when your proxy does not pass the visitor's address on (`X-Forwarded-For`), which would give all visitors one shared login rate limit.
+
 ### Without a terminal
 
-For automation, set `PAISA_NONINTERACTIVE=1` and give the answers as environment variables: `PAISA_URL`, `PAISA_CLOUDFLARE`, `PAISA_PROXY_MODE`, `PAISA_LLM` (`local` or `remote`), `PAISA_LLM_GPU` (`nvidia` or `none`, local models only), `PAISA_MAIL` and so on (the names are listed at the top of `setup.sh`):
+For automation, set `PAISA_NONINTERACTIVE=1` and give the answers as environment variables: `PAISA_URL`, `PAISA_PROXY_MODE`, `PAISA_PROXY_SOFTWARE` (host and docker only), `PAISA_CLOUDFLARE`, `PAISA_LLM` (`local` or `remote`), `PAISA_LLM_GPU` (`nvidia` or `none`, local models only), `PAISA_MAIL` and so on (the names are listed at the top of `setup.sh`):
 
 ```
 curl -fsSL https://raw.githubusercontent.com/Adarshb2000/dhan/v1.2.0/install.sh | \
@@ -104,6 +116,20 @@ docker compose logs --tail 100 backend
 Replace `backend` with `postgres`, `frontend`, `ai-worker`, `caddy`, `llm`, `ocr` or `mail` (services exist only for the options you chose). `docker compose logs -f backend` follows the log live.
 
 **The site does not open or Caddy has no certificate.** The domain must resolve to this server's public IP (`dig +short paisa.example.com`), and ports 80 and 443 must be open in the firewall and your provider's security group. Caddy logs say why a certificate failed: `docker compose logs caddy`.
+
+**What `./setup.sh check` says, and what to do.**
+
+| Message | Fix |
+| --- | --- |
+| Paisa is not answering locally | The stack is not healthy. Run `docker compose ps` and `docker compose logs --tail 50 backend frontend`. |
+| The name ... does not resolve | Create an A (and AAAA) record for the domain pointing to this server's public IP. With the Cloudflare proxy on, Cloudflare addresses are expected. |
+| Could not connect | Nothing listens on the port, or a firewall blocks it. Open 80/443 (bundled Caddy), your proxy's port, or 3426 (no proxy). |
+| The TLS handshake failed | The certificate is missing or invalid. Bundled Caddy: wait and read `docker compose logs caddy`. Cloudflare: check the SSL/TLS mode. |
+| HTTP 502 / 504 / 52x: the proxy cannot reach Paisa | Point the proxy at the upstream setup printed (`127.0.0.1:3426`, or `paisa-frontend:3000`). |
+| HTTP ... with an unexpected answer | The domain or the proxy points to another service. |
+| Paisa sees the visitor as ..., an address of your proxy | The proxy does not send `X-Forwarded-For`, or `TRUSTED_PROXIES` in `.env` lacks its address. See the proxy guide. |
+| ... a Cloudflare address | `TRUSTED_PROXIES_CF` is empty or your proxy drops the header. See [Cloudflare](cloudflare.md). |
+| Public URL works. Client IP passes through correctly. | Nothing to do. |
 
 **Port 25 is blocked.** Many home connections and some clouds block inbound port 25. From another network run `nc -vz paisa.example.com 25`; a timeout means blocked. Ask your provider to unblock it, or switch to the Cloudflare Email Worker (`./setup.sh`, change answers, mail = `cloudflare`). See [mail-local.md](mail-local.md).
 
