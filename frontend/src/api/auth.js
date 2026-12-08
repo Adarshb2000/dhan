@@ -30,3 +30,9 @@ export async function countTransactions() {
   const { data } = await api.get('/transactions', { params: { per_page: 1 } })
   return data.total
 }
+
+// Idempotent. Marks the first sign-in Set up page as done and returns the updated user.
+export async function completeSetup() {
+  const { data } = await api.post('/auth/me/setup-complete')
+  return data
+}

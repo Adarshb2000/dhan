@@ -21,6 +21,7 @@ import ChangeCredentials from './pages/ChangeCredentials.jsx'
 import AdminUsers from './pages/AdminUsers.jsx'
 import Inbox from './pages/Inbox.jsx'
 import InboxMessage from './pages/InboxMessage.jsx'
+import Setup from './pages/Setup.jsx'
 import ConnectEmail from './pages/ConnectEmail.jsx'
 
 function RequireAuth({ children }) {
@@ -28,6 +29,8 @@ function RequireAuth({ children }) {
   if (!isAuthenticated) return <Navigate to="/login" replace />
   // Temporary password: nothing else is reachable until it is changed.
   if (user?.must_change_password) return <Navigate to="/change-credentials" replace />
+  // First sign-in: the Set up page comes before anything else, once.
+  if (user && user.setup_completed === false) return <Navigate to="/setup" replace />
   return children
 }
 
@@ -83,6 +86,15 @@ export default function App() {
         element={
           <RequireChangeAuth>
             <ChangeCredentials />
+          </RequireChangeAuth>
+        }
+      />
+
+      <Route
+        path="/setup"
+        element={
+          <RequireChangeAuth>
+            <Setup />
           </RequireChangeAuth>
         }
       />

@@ -77,6 +77,8 @@ class User(Base):
     # Embedded in the JWT as "ver"; bumping it ends every session of the user.
     token_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
     disabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # NULL until the user finishes or skips the first sign-in Set up page.
+    setup_completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # Mail key pair (Phase 12). The public key seals incoming mail; the private key is wrapped by a key
     # derived from the login password and only ever unwrapped in the browser. See app/mail/crypto.py.
     mail_key_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
@@ -84,6 +86,10 @@ class User(Base):
     mail_key_wrapped: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
     mail_key_salt: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
     mail_key_iterations: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+    @property
+    def setup_completed(self) -> bool:
+        return self.setup_completed_at is not None
 
     accounts: Mapped[list[Account]] = relationship(back_populates="user", cascade="all, delete-orphan")
     categories: Mapped[list[Category]] = relationship(back_populates="user", cascade="all, delete-orphan")

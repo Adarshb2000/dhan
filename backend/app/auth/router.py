@@ -1,5 +1,7 @@
 """Auth endpoints. Thin layer — logic lives in service.py."""
 
+from datetime import datetime, timezone
+
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -91,6 +93,18 @@ async def update_me(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
         ) from exc
     return UserOut.model_validate(user)
+
+
+@router.post("/me/setup-complete", response_model=UserOut)
+async def setup_complete(
+    current_user: User = Depends(get_active_user),
+    session: AsyncSession = Depends(get_db),
+) -> UserOut:
+    if current_user.setup_completed_at is None:
+        current_user.setup_completed_at = datetime.now(timezone.utc)
+        await session.commit()
+        await session.refresh(current_user)
+    return UserOut.model_validate(current_user)
 
 
 @router.post("/change-credentials", response_model=TokenOut)

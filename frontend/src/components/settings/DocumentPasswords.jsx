@@ -128,7 +128,7 @@ export default function DocumentPasswords() {
         kind="pdf_password"
         title="Add PDF password"
         defaultLabel=""
-        hint="For a statement from a provider that uses its own password."
+        hint="For a credit-card statement, an insurance PDF or any other locked file. Give each one its own label. You can add as many as you need."
         disabled={disabled}
         onAdded={load}
       />

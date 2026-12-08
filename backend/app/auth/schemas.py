@@ -44,6 +44,7 @@ class UserOut(BaseModel):
     is_admin: bool
     must_change_password: bool
     created_at: datetime
+    setup_completed: bool
 
 
 class MailKeyOut(BaseModel):
