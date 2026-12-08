@@ -33,6 +33,9 @@ export default function More() {
             Review
             {count > 0 && <span className="review-badge review-badge--inline">{count > 99 ? '99+' : count}</span>}
           </Link>
+          <Link to="/processing" className="btn btn-ghost btn-block">
+            Processing
+          </Link>
           <Link to="/inbox" className="btn btn-ghost btn-block">
             Inbox
           </Link>

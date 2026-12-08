@@ -130,3 +130,14 @@
   z-index: 90;
   -webkit-tap-highlight-color: transparent;
 }
+
+.upload-processing-chip {
+  display: inline-block;
+  margin-bottom: var(--space-3);
+  padding: 2px var(--space-3);
+  border-radius: var(--radius-full);
+  border: 1px solid var(--accent-cyan);
+  font-size: var(--font-size-xs);
+  color: var(--accent-cyan);
+  text-decoration: none;
+}

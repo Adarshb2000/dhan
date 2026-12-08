@@ -7,9 +7,9 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, 
 from fastapi.responses import FileResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.ai import service
+from app.ai import processing, service
 from app.config import settings
-from app.ai.schemas import AITaskOut, EmailIn, SmsIn
+from app.ai.schemas import AIStatusOut, AITaskItem, AITaskOut, EmailIn, SmsIn
 from app.database import get_db
 from app.dependencies import get_active_user
 from app.models import User
@@ -75,7 +75,7 @@ async def get_receipt_file(
     return FileResponse(path, media_type=media_type, headers={"X-Content-Type-Options": "nosniff"})
 
 
-@router.get("/tasks", response_model=list[AITaskOut])
+@router.get("/tasks", response_model=list[AITaskItem])
 async def list_tasks(
     task_status: Literal["queued", "processing", "completed", "failed"] | None = Query(default=None, alias="status"),
     type: Literal["sms", "email", "receipt"] | None = None,
@@ -83,17 +83,41 @@ async def list_tasks(
     offset: int = Query(default=0, ge=0),
     current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
-) -> list[AITaskOut]:
-    return await service.list_tasks(session, current_user.id, task_status, type, limit, offset)
+) -> list[dict]:
+    return await processing.list_items(session, current_user.id, task_status, type, limit, offset)
 
 
-@router.get("/tasks/{task_id}", response_model=AITaskOut)
+@router.get("/tasks/{task_id}", response_model=AITaskItem)
 async def get_task(
     task_id: uuid.UUID,
     current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
-) -> AITaskOut:
+) -> dict:
     try:
-        return await service.get_task(session, current_user.id, task_id)
+        return await processing.get_item(session, current_user.id, task_id)
     except service.AITaskNotFound as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.post("/tasks/{task_id}/retry", response_model=AITaskItem)
+async def retry_task(
+    task_id: uuid.UUID,
+    current_user: User = Depends(get_active_user),
+    session: AsyncSession = Depends(get_db),
+) -> dict:
+    try:
+        return await processing.retry_task(session, current_user.id, task_id)
+    except service.AITaskNotFound as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except processing.NotRetryable as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except processing.RetryLimited as exc:
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)) from exc
+
+
+@router.get("/status", response_model=AIStatusOut)
+async def ai_status(
+    current_user: User = Depends(get_active_user),
+    session: AsyncSession = Depends(get_db),
+) -> dict:
+    return await processing.get_status(session, current_user.id)

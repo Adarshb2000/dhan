@@ -99,6 +99,30 @@ def _classify(task: AITask) -> str | None:
     return None
 
 
+def task_outcome(task: AITask, *, needs_password: bool = False, tx_confirmed: bool = True) -> str | None:
+    """What became of a task, for the Processing page. None while it is still queued or running.
+    One of: transaction, review, merged, receipts, needs_password, dismissed, failed, none. Built on _classify,
+    so Review and Processing never disagree."""
+    if task.status == "failed":
+        return "failed"
+    if task.status != "completed":
+        return None
+    if needs_password:
+        return "needs_password"
+    if (task.parsed_result or {}).get("dismissed") is True:
+        return "dismissed"
+    if task.linked_transaction_id is not None:
+        return "transaction" if tx_confirmed else "review"
+    if task.type == "email" and (task.parsed_result or {}).get("receipt_task_ids"):
+        return "receipts"
+    kind = _classify(task)
+    if kind == "merged":
+        return "merged"
+    if kind in ("potential", "unlinked"):
+        return "review"
+    return "none"
+
+
 def _task_conditions(user_id: uuid.UUID) -> list:
     return [
         AITask.user_id == user_id,

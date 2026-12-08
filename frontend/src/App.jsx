@@ -15,6 +15,7 @@ import Tags from './pages/Tags.jsx'
 import Splits from './pages/Splits.jsx'
 import Upload from './pages/Upload.jsx'
 import Review from './pages/Review.jsx'
+import Processing from './pages/Processing.jsx'
 import More from './pages/More.jsx'
 import Settings from './pages/Settings.jsx'
 import ChangeCredentials from './pages/ChangeCredentials.jsx'
@@ -118,6 +119,7 @@ export default function App() {
         <Route path="/splits" element={<Splits />} />
         <Route path="/upload" element={<Upload />} />
         <Route path="/review" element={<Review />} />
+        <Route path="/processing" element={<Processing />} />
         <Route path="/inbox" element={<Inbox />} />
         <Route path="/inbox/connect" element={<ConnectEmail />} />
         <Route path="/inbox/:id" element={<InboxMessage />} />

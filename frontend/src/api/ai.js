@@ -28,3 +28,18 @@ export async function enqueueSms({ sender, body }) {
   })
   return data
 }
+
+export async function listAiTasks({ limit = 100, signal } = {}) {
+  const { data } = await api.get('/ai/tasks', { params: { limit }, signal })
+  return data
+}
+
+export async function getAiStatus({ signal } = {}) {
+  const { data } = await api.get('/ai/status', { signal })
+  return data
+}
+
+export async function retryAiTask(taskId) {
+  const { data } = await api.post(`/ai/tasks/${taskId}/retry`)
+  return data
+}

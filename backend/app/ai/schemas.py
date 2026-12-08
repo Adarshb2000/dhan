@@ -47,3 +47,20 @@ class AITaskOut(BaseModel):
     error_message: str | None
     created_at: datetime
     processed_at: datetime | None
+
+
+class AITaskItem(AITaskOut):
+    """AITaskOut plus what the Processing page shows."""
+
+    summary: str
+    outcome: Literal["transaction", "review", "merged", "receipts", "needs_password", "dismissed", "failed", "none"] | None
+    transaction_id: uuid.UUID | None
+    reason: str | None = None  # plain-words cause of a failure; error_message keeps the raw text
+
+
+class AIStatusOut(BaseModel):
+    queued: int
+    processing: int
+    oldest_queued_age_seconds: int | None
+    models: dict[str, Literal["ready", "idle", "down"]]
+    models_healthy: bool

@@ -1,5 +1,6 @@
-import { useRef, useState } from 'react'
-import { uploadReceipt } from '../api/ai.js'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
+import { getAiStatus, uploadReceipt } from '../api/ai.js'
 import CameraCapture from '../components/upload/CameraCapture.jsx'
 import FileUpload from '../components/upload/FileUpload.jsx'
 import UploadStatus from '../components/upload/UploadStatus.jsx'
@@ -18,6 +19,17 @@ export default function Upload() {
   const [error, setError] = useState('')
   const busy = progress !== null
   const inFlight = useRef(false)
+  const [working, setWorking] = useState(0)
+
+  const refreshWorking = useCallback(() => {
+    getAiStatus()
+      .then((st) => setWorking(st.queued + st.processing))
+      .catch(() => {})
+  }, [])
+
+  useEffect(() => {
+    refreshWorking()
+  }, [refreshWorking])
 
   async function handleFile(file) {
     if (inFlight.current) return
@@ -27,6 +39,7 @@ export default function Upload() {
     try {
       const task = await uploadReceipt(file, { onProgress: setProgress })
       setTaskId(task.id)
+      refreshWorking()
     } catch (err) {
       setError(uploadErrorMessage(err))
     } finally {
@@ -44,8 +57,19 @@ export default function Upload() {
     <div className="page-container">
       <h1 className="section-title">Upload receipt</h1>
 
+      {working > 0 && (
+        <Link to="/processing" className="upload-processing-chip">
+          {working} processing
+        </Link>
+      )}
+
       {taskId ? (
-        <UploadStatus taskId={taskId} onReset={reset} />
+        <>
+          <p className="upload-status__detail">
+            Sent. <Link to="/processing">Track it in Processing</Link>
+          </p>
+          <UploadStatus taskId={taskId} onReset={reset} />
+        </>
       ) : (
         <div className="upload-options">
           <CameraCapture onFile={handleFile} disabled={busy} />
