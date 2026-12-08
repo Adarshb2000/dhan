@@ -71,14 +71,14 @@ def test_question_order_is_url_proxy_cloudflare(tmp_path):
     text = (ROOT / "setup.sh").read_text()
     order = [text.index(f"  {q}\n") for q in ("q_url", "q_proxy", "q_cloudflare")]
     assert order == sorted(order)
-    assert '"1. Public URL' in text and "2. Which reverse proxy" in text and '"3. Is the site behind' in text
+    assert 'info "1. Public URL"' in text and 'info "2. Reverse proxy"' in text and 'info "3. Cloudflare"' in text
 
 
 def test_noninteractive_setup_prints_no_instructions_and_skips_the_check(tmp_path):
     d = _setup_dir(tmp_path)
     proc = _run_setup(d, PAISA_PROXY_MODE="none", **BASE)
     assert proc.returncode == 0
-    assert "Before Paisa starts" not in proc.stdout and "Checking that" not in proc.stdout
+    assert "Records and settings" not in proc.stdout and "Checking that" not in proc.stdout
 
 
 @pytest.mark.parametrize("script", ["setup.sh"])
@@ -101,7 +101,7 @@ def test_guides_hold_the_same_snippets_as_setup(tmp_path):
         assert _run_setup(d, PAISA_PROXY_MODE="host", PAISA_PROXY_SOFTWARE=soft,
                           **{**BASE, "PAISA_URL": "https://DOM"}).returncode == 0
         out = _instructions(d)
-        lines = [ln.strip() for ln in out.split("3. Proxy config", 1)[1].splitlines()[1:] if ln.startswith("     ")]
+        lines = [ln.strip() for ln in out.split("Proxy config for", 1)[1].splitlines()[1:] if ln.startswith("     ")]
         assert lines, soft
         for ln in lines:
             assert ln in guide, (soft, ln)
@@ -127,12 +127,13 @@ def test_instructions_content_per_proxy(tmp_path):
     assert _run_setup(d, PAISA_PROXY_MODE="caddy", **{**BASE, "PAISA_CLOUDFLARE": "yes",
                       "PAISA_CF_IPS_FILE": ""}).returncode == 0
     out = _instructions(d)
-    assert "Before Paisa starts: set up your domain and proxy" in out
-    assert "A record" in out and "orange cloud" in out and "80 and 443" in out
+    assert "Records and settings to create" in out
+    assert "orange cloud" in out and "80 and 443" in out
+    assert re.search(r"^\s+A\s+paisa\.example\.com\s+this server's public IP\s+Proxied \(orange cloud\)", out, re.M)
     d = _setup_dir(_mk(tmp_path, "none"))
     assert _run_setup(d, PAISA_PROXY_MODE="none", **BASE).returncode == 0
     out = _instructions(d)
-    assert "open 3426" in out and "cannot decrypt mail" in out
+    assert "firewall: 3426" in out and "cannot decrypt mail" in out
     d = _setup_dir(_mk(tmp_path, "npm"))
     assert _run_setup(d, PAISA_PROXY_MODE="docker", PAISA_PROXY_SOFTWARE="npm", PAISA_DOCKER_ATTACHED="yes",
                       PAISA_TRUSTED_PROXIES="172.28.255.240", **BASE).returncode == 0
@@ -404,10 +405,10 @@ def test_cloudflare_wording_and_trusted_hint(tmp_path):
     d = _setup_dir(_mk(tmp_path, "c1"))
     assert _run_setup(d, PAISA_PROXY_MODE="caddy", **{**BASE, "PAISA_CLOUDFLARE": "yes"}).returncode == 0
     out = _instructions(d)
-    assert "never Flexible" in out
+    assert "Never Flexible" in out
     d = _setup_dir(_mk(tmp_path, "c2"))
     assert _run_setup(d, PAISA_PROXY_MODE="host", PAISA_PROXY_SOFTWARE="caddy",
                       **{**BASE, "PAISA_CLOUDFLARE": "yes"}).returncode == 0
     out = _instructions(d)
-    assert "never Flexible" not in out and "trusted_proxies static" in out
+    assert "Never Flexible" in out and "trusted_proxies static" in out
     assert "never Flexible" in (ROOT / "docs/selfhost/cloudflare.md").read_text()

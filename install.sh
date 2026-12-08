@@ -141,6 +141,7 @@ main() {
   rm -rf "$WORK"
   trap - EXIT
 
+  echo "Unpacked into $DIR. All guides are in $DIR/docs/selfhost/ (start with README.md)."
   cd "$DIR"
   export PAISA_REPO PAISA_REF="$REF"
   # The pipe feeds this script, not setup.sh: give setup.sh the terminal for its prompts.

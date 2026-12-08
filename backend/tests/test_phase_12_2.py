@@ -46,7 +46,8 @@ def test_setup_mail_local(tmp_path):
     assert env["MAIL_SMTP_PORT"] == "2526"
     assert env["MAIL_INBOUND_TOKEN"] == ""
     assert "mail" in env["COMPOSE_PROFILES"].split(",")
-    assert "paisa.example.com.  MX  10  paisa.example.com." in proc.stdout
+    assert re.search(r"^\s+MX\s+paisa\.example\.com\s+paisa\.example\.com\s+-\s+10$", proc.stdout, re.M)
+    assert env["MAIL_MX_HOST"] == "paisa.example.com"  # no Cloudflare: the app host is the MX target
     assert "mail-local.md" in proc.stdout
 
 
@@ -57,7 +58,7 @@ def test_setup_mail_local_with_own_domain_and_default_port(tmp_path):
     env = _env(d)
     assert env["MAIL_DOMAIN"] == "mail.example.com"
     assert env["MAIL_SMTP_PORT"] == "25"
-    assert "mail.example.com.  MX  10  paisa.example.com." in proc.stdout
+    assert re.search(r"^\s+MX\s+mail\.example\.com\s+paisa\.example\.com\s+-\s+10$", proc.stdout, re.M)
 
 
 def test_setup_mail_cloudflare_token_is_generated_kept_and_never_printed(tmp_path):
@@ -124,7 +125,10 @@ def test_setup_mail_local_behind_cloudflare_warns_about_grey_cloud(tmp_path):
         **{**BASE, "PAISA_CLOUDFLARE": "yes", "PAISA_PROXY_MODE": "caddy"},
     )
     assert proc.returncode == 0, proc.stderr
-    assert "DNS-only (grey cloud)" in proc.stdout
+    assert re.search(r"^\s+A\s+mail\.paisa\.example\.com\s+this server's public IP\s+DNS only \(grey cloud\)", proc.stdout, re.M)
+    assert re.search(r"^\s+MX\s+paisa\.example\.com\s+mail\.paisa\.example\.com\s+-\s+10$", proc.stdout, re.M)
+    assert _env(d)["MAIL_MX_HOST"] == "mail.paisa.example.com"
+    assert "nc -vz mail.paisa.example.com 25" in proc.stdout
     d2 = _setup_dir(_sub(tmp_path, "plain"))
     proc = _run_setup(d2, PAISA_MAIL="local", **BASE)
     assert "grey cloud" not in proc.stdout

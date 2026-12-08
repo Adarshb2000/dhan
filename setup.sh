@@ -40,6 +40,7 @@ CF_FALLBACK="173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 141.1
 TMP=""
 STTY_SAVED=""
 ANS=""
+ASK_EOF=0
 
 cleanup() {
   if [ -n "$STTY_SAVED" ]; then stty "$STTY_SAVED" 2>/dev/null </dev/tty || true; fi
@@ -107,6 +108,7 @@ fetch_bundle() {
 
 # get_val KEY: current value in .env (empty if missing), surrounding single quotes removed.
 get_val() {
+  [ -f .env ] || return 0
   _v=$(grep -E "^$1=" .env | head -n 1 | cut -d= -f2- || true)
   case $_v in
     \'*\') _v=${_v#\'}; _v=${_v%\'} ;;
@@ -171,6 +173,7 @@ has_profile() {
 guide_url() {
   _repo=${PAISA_REPO:-https://github.com/Adarshb2000/dhan.git}
   _ref=${PAISA_REF:-$(get_val PAISA_VERSION)}
+  if [ -z "$_ref" ] && [ -f VERSION ]; then _ref=$(head -n 1 VERSION); fi
   case $_repo in
     *OWNER*) echo "docs/selfhost/$1" ;;
     *) echo "${_repo%.git}/blob/${_ref:-main}/docs/selfhost/$1" ;;
@@ -190,7 +193,8 @@ ask() {
     return 0
   fi
   if [ -n "$2" ]; then printf '%s [%s]: ' "$1" "$2"; else printf '%s: ' "$1"; fi
-  IFS= read -r ANS </dev/tty || ANS=""
+  ASK_EOF=0
+  IFS= read -r ANS </dev/tty || { ANS=""; ASK_EOF=1; }
   [ -n "$ANS" ] || ANS=$2
 }
 
@@ -221,6 +225,86 @@ is_yes() {
     [Yy]|[Yy][Ee][Ss]|true|1) return 0 ;;
   esac
   return 1
+}
+
+# info LINE: an explanation line, shown only when a person is answering.
+info() { [ "$NONINT" -eq 1 ] || printf '%s\n' "$1"; }
+
+# read_more FILE...: where to read more before a question: the local path and the URL.
+read_more() {
+  [ "$NONINT" -eq 0 ] || return 0
+  _lead="Read more:"
+  for _f in "$@"; do
+    echo "   $_lead docs/selfhost/$_f"
+    _u=$(guide_url "$_f")
+    [ "$_u" = "docs/selfhost/$_f" ] || echo "              $_u"
+    _lead="          "
+  done
+}
+
+# pick ENVNAME DEFAULT NAME...: asks "Your choice [N = default]" and sets ANS to the chosen
+# name. The answer may be the number (the position in NAME...) or the name itself.
+pick() {
+  _penv=$1; _pdef=$2; shift 2
+  _pn=0; _pdn=0; _plist=""; _plast=""
+  for _w in "$@"; do
+    _pn=$((_pn + 1))
+    [ "$_w" != "$_pdef" ] || _pdn=$_pn
+    _plist="${_plist:+$_plist, }$_w"
+    _plast=$_w
+  done
+  # A default that is not one of the options (for example a stale value in .env): use the last option.
+  if [ "$_pdn" -eq 0 ]; then _pdef=$_plast; _pdn=$_pn; fi
+  while :; do
+    ask "   Your choice [$_pdn = $_pdef]" "" "$_penv"
+    if [ "$ASK_EOF" -eq 1 ]; then die "Could not read an answer from the terminal (end of input). Run ./setup.sh again in a terminal, or set PAISA_NONINTERACTIVE=1 and the PAISA_* answers."; fi
+    [ -n "$ANS" ] || ANS=$_pdef
+    case $ANS in
+      ""|*[!0-9]*) ;;
+      *)
+        _i=0
+        for _w in "$@"; do
+          _i=$((_i + 1))
+          if [ "$_i" = "$ANS" ]; then ANS=$_w; break; fi
+        done
+        ;;
+    esac
+    for _w in "$@"; do
+      if [ "$_w" = "$ANS" ]; then return 0; fi
+    done
+    bad "Choose one of: $_plist (or its number)."
+  done
+}
+
+# dns_name_note: how to type the record name at different DNS providers.
+dns_name_note() {
+  echo "   Cloudflare accepts the full name. Providers that add your domain themselves want only the part"
+  echo "   before it (for example paisa, mail.paisa, or @ for the domain itself)."
+}
+
+# lan_ips: this machine's own IPv4 addresses (not loopback), space separated. Local tools only.
+lan_ips() {
+  _o=""
+  if command -v ip >/dev/null 2>&1; then
+    _o=$(ip -4 -o addr show scope global 2>/dev/null | awk '$2 !~ /^(docker0|br-|veth)/ { split($4, a, "/"); print a[1] }' || true)
+  fi
+  if [ -z "$_o" ] && command -v hostname >/dev/null 2>&1; then _o=$(hostname -I 2>/dev/null || true); fi
+  if [ -z "$_o" ] && command -v ifconfig >/dev/null 2>&1; then
+    _o=$(ifconfig 2>/dev/null | awk '$1 == "inet" { sub(/^addr:/, "", $2); print $2 }' || true)
+  fi
+  # Never list loopback or Docker's own networks (the default bridge and paisa-network).
+  printf '%s\n' "$_o" | tr ' ' '\n' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | grep -Ev '^127\.|^172\.17\.|^172\.28\.' | paste -sd' ' - || true
+}
+
+# lan_ip_text: "192.168.1.5 (or 10.0.0.2)", or a hint when none was found.
+lan_ip_text() {
+  _ips=$(lan_ips)
+  if [ -z "$_ips" ]; then echo "<this server's LAN IP: run hostname -I>"; return 0; fi
+  _first=${_ips%% *}
+  case $_ips in
+    *' '*) echo "$_first (other addresses of this server: ${_ips#* })" ;;
+    *) echo "$_first" ;;
+  esac
 }
 
 # --- CIDR lists ------------------------------------------------------------------------
@@ -334,7 +418,9 @@ detect_cloudflare() {
   is_public_name "$DOMAIN" || return 0
   _addrs=$(resolve_host "$DOMAIN")
   if [ -z "$_addrs" ]; then
-    echo "   Warning: $DOMAIN does not resolve yet. Point its DNS record at this server before you use it."
+    echo "   Warning: $DOMAIN does not resolve yet. Create an A record: name $DOMAIN, value: this server's public IP."
+    dns_name_note
+    echo "   (Setup lists every DNS record at the end, with the Cloudflare proxy setting.)"
     return 0
   fi
   CF_CACHE=$(fetch_cf_ranges) || CF_CACHE=""
@@ -413,8 +499,12 @@ classify_services() {
 q_url() {
   _def=$(get_val CORS_ORIGINS)
   [ -n "$_def" ] || _def="http://localhost:3426"
+  info "1. Public URL"
+  info "   The address people type to open Paisa, for example https://paisa.example.com."
+  info "   Use http://localhost:3426 only to try Paisa on this machine. If unsure: your domain, starting with https://."
+  read_more README.md
   while :; do
-    ask "1. Public URL of this server (https://paisa.example.com, or http://localhost:3426 for local use)" "$_def" PAISA_URL
+    ask "   Public URL" "$_def" PAISA_URL
     url=${ANS%/}
     case $url in
       http://?*|https://?*) ;;
@@ -440,67 +530,89 @@ q_url() {
 q_cloudflare() {
   _def=no
   [ "$(get_val BEHIND_CLOUDFLARE)" != "true" ] || _def=yes
-  _label="3. Is the site behind the Cloudflare proxy (orange cloud)? (yes/no)"
+  info ""
+  info "3. Cloudflare"
+  info "   Cloudflare can sit between your visitors and this server: the orange cloud next to the DNS record."
+  info "   Say yes only if you use that for this domain. If unsure, say no."
+  _label="   Behind the Cloudflare proxy (orange cloud)? (yes/no)"
   if [ "$DET_CF" = yes ]; then
     _def=yes
-    _label="3. Detected: the domain points to Cloudflare. Behind the Cloudflare proxy? (Y/n)"
+    info "   Detected: this domain already points to Cloudflare addresses, so the default is yes."
+    _label="   Behind the Cloudflare proxy (orange cloud)? (yes/no)"
   fi
+  read_more cloudflare.md
   ask "$_label" "$_def" PAISA_CLOUDFLARE
   if is_yes "$ANS"; then CF=true; else CF=false; fi
-  echo "   Guide: $(guide_url cloudflare.md)"
+  set_val BEHIND_CLOUDFLARE "$CF"
 }
 
 q_proxy() {
   _def=$(get_val PROXY_MODE)
   [ -n "$_def" ] || _def=none
-  if [ "$NONINT" -eq 0 ]; then
-    cat <<'MENU'
-2. Which reverse proxy is in front of Paisa?
-     caddy   - the bundled Caddy (automatic HTTPS; needs ports 80 and 443)
-     host    - your own proxy on this machine (nginx, Caddy, HAProxy, Traefik)
-     docker  - your own proxy in another container (Nginx Proxy Manager, Traefik, ...)
-     custom  - something else (you give its IPs)
-     none    - none; Paisa listens on port 3426 directly
-MENU
-  fi
-  while :; do
-    ask "   Proxy" "$_def" PAISA_PROXY_MODE
-    case $ANS in
-      caddy|host|docker|custom|none) PROXY=$ANS; break ;;
-      *) bad "Choose one of: caddy, host, docker, custom, none." ;;
-    esac
-  done
+  info ""
+  info "2. Reverse proxy"
+  info "   A reverse proxy sits in front of Paisa and serves it over HTTPS."
+  info "   If unsure and you have a domain, pick 1: Paisa brings its own Caddy (it needs ports 80 and 443)."
+  info "     1  caddy   - the Caddy that comes with Paisa; gets HTTPS certificates by itself"
+  info "     2  host    - a proxy you already run on this machine (nginx, Caddy, HAProxy, Traefik)"
+  info "     3  docker  - a proxy you already run in another container (Nginx Proxy Manager, Traefik, ...)"
+  info "     4  custom  - something else; you give its IP addresses"
+  info "     5  none    - no proxy; Paisa listens on port 3426 directly (no HTTPS)"
+  info "   Each choice has its own guide in docs/selfhost/: proxy-caddy-bundled.md, proxy-host.md, proxy-docker.md, proxy-none.md."
+  read_more README.md
+  pick PAISA_PROXY_MODE "$_def" caddy host docker custom none
+  PROXY=$ANS
+  case $PROXY:$url in
+    none:https://*) echo "   Warning: with no proxy, Paisa serves plain HTTP; an https:// URL needs a proxy for HTTPS (choose 1 = caddy for automatic HTTPS)." ;;
+  esac
   SOFT=""
   case $PROXY in
     host|docker)
       _sdef=$(get_val PROXY_SOFTWARE)
       if [ -z "$_sdef" ]; then _sdef=nginx; [ "$PROXY" != docker ] || _sdef=npm; fi
-      while :; do
-        ask "   Which proxy software? (nginx, caddy, haproxy, traefik, npm = Nginx Proxy Manager, other)" "$_sdef" PAISA_PROXY_SOFTWARE
-        case $ANS in
-          nginx|caddy|haproxy|traefik|npm|other) SOFT=$ANS; break ;;
-          *) bad "Choose one of: nginx, caddy, haproxy, traefik, npm, other." ;;
-        esac
-      done
+      info ""
+      info "   Which proxy software do you run? Setup prints a ready config block for it."
+      info "     1  nginx"
+      info "     2  caddy"
+      info "     3  haproxy"
+      info "     4  traefik"
+      info "     5  npm     - Nginx Proxy Manager (the web UI)"
+      info "     6  other"
+      read_more "proxy-$PROXY.md"
+      pick PAISA_PROXY_SOFTWARE "$_sdef" nginx caddy haproxy traefik npm other
+      SOFT=$ANS
       ;;
   esac
   BIND=0.0.0.0
   case $PROXY in
-    none) TRUSTED=""; _g=proxy-none.md ;;
-    caddy) TRUSTED="172.28.255.250"; BIND=127.0.0.1; _g=proxy-caddy-bundled.md ;;
-    host)
-      TRUSTED="172.28.0.1"; BIND=127.0.0.1; _g=proxy-host.md
-      ;;
+    none) TRUSTED="" ;;
+    caddy) TRUSTED="172.28.255.250"; BIND=127.0.0.1 ;;
+    host) TRUSTED="172.28.0.1"; BIND=127.0.0.1 ;;
     docker)
-      _g=proxy-docker.md
       _cur=$(get_val TRUSTED_PROXIES)
       [ "$(get_val PROXY_MODE)" = docker ] && [ "$_cur" != "172.28.0.1" ] || _cur=""
       _att=no
       [ -z "$_cur" ] || _att=yes
-      ask "   Is the proxy container attached to paisa-network with a fixed IP? (yes/no)" "$_att" PAISA_DOCKER_ATTACHED
-      if is_yes "$ANS"; then
+      info ""
+      info "   How will your proxy container reach Paisa?"
+      info "     1  Through this server's port 3426 (simplest; works for Nginx Proxy Manager)."
+      info "     2  By joining Paisa's Docker network with a fixed IP (advanced)."
+      info "   If unsure, pick 1."
+      read_more proxy-docker.md
+      if [ "$NONINT" -eq 1 ]; then
+        ask "" "$_att" PAISA_DOCKER_ATTACHED
+        if is_yes "$ANS"; then ATTACHED=yes; else ATTACHED=no; fi
+      else
+        [ "$_att" = yes ] && _attname=network || _attname="port 3426"
+        pick PAISA_DOCKER_ATTACHED "$_attname" "port 3426" network
+        if [ "$ANS" = network ]; then ATTACHED=yes; else ATTACHED=no; fi
+      fi
+      if [ "$ATTACHED" = yes ]; then
+        info ""
+        info "   Give the proxy container a fixed address on Paisa's network (inside 172.28.0.0/16,"
+        info "   for example 172.28.255.240) and forward to paisa-frontend:3000. Paisa trusts only that address."
         while :; do
-          ask "   Its fixed IPv4 address on paisa-network (inside 172.28.0.0/16)" "$_cur" PAISA_TRUSTED_PROXIES
+          ask "   The proxy container's fixed IPv4 address" "$_cur" PAISA_TRUSTED_PROXIES
           case $ANS in
             */*|*,*|*' '*) bad "Enter a single IPv4 address, not a range."; continue ;;
           esac
@@ -514,22 +626,28 @@ MENU
         BIND=127.0.0.1
       else
         TRUSTED="172.28.0.1"
-        echo "   Warning: Paisa will trust the Docker gateway, so port 3426 must not be reachable from other machines."
+        echo "   In your proxy, enter this upstream:"
+        echo "     Forward host: this server's LAN IP: $(lan_ip_text)"
+        echo "       (not localhost or 127.0.0.1: inside the proxy container that address is the proxy itself)"
+        echo "     Port: $(app_port)     Scheme: http"
+        echo "   Warning: Paisa will trust the Docker gateway, so port $(app_port) must not be reachable from other machines."
         echo "   Block it in your firewall, or set PAISA_BIND=127.0.0.1 in .env if your proxy can still reach it."
       fi
       ;;
     custom)
-      _g=proxy-host.md
       _cur=$(get_val TRUSTED_PROXIES)
       [ "$_cur" != "172.28.0.1" ] || _cur=""
+      info ""
+      info "   Paisa must know your proxy's address, so it can trust the visitor address the proxy forwards."
+      info "   Enter one or more IPs or CIDRs, comma separated (for example 10.0.0.5 or 10.0.0.0/24)."
+      read_more proxy-host.md
       while :; do
-        ask "   IPs/CIDRs of your proxy, comma separated" "$_cur" PAISA_TRUSTED_PROXIES
+        ask "   IPs/CIDRs of your proxy" "$_cur" PAISA_TRUSTED_PROXIES
         if TRUSTED=$(cidr_list "$ANS"); then break; fi
         bad "Enter valid IPv4/IPv6 addresses or CIDRs, comma separated."
       done
       ;;
   esac
-  echo "   Guide: $(guide_url "$_g")"
 }
 
 # valid_mail_domain VALUE: a plain DNS name (letters, digits, dots, dashes; no IP-only or bracketed values).
@@ -541,29 +659,39 @@ valid_mail_domain() {
   return 0
 }
 
+# rec_row TYPE NAME CONTENT PROXY PRIORITY: one line of a DNS records table.
+rec_row() { printf '   %-5s %-30s %-28s %-24s %s\n' "$1" "$2" "$3" "$4" "$5"; }
+
+# mail_rows MAILDOMAIN MXHOST APPHOST CF: the DNS rows for mail on this server. A separate
+# mail host (MXHOST differing from APPHOST) needs its own DNS-only A record.
+mail_rows() {
+  if [ "$2" != "$3" ]; then
+    if [ "$4" = true ]; then _pr="DNS only (grey cloud)"; else _pr="-"; fi
+    rec_row A "$2" "this server's public IP" "$_pr" "-"
+  fi
+  rec_row MX "$1" "$2" "-" "10"
+}
+
 q_mail() {
   if has_profile mail; then _def=local
   elif [ -n "$(get_val MAIL_INBOUND_TOKEN)" ]; then _def=cloudflare
   else _def=none; fi
-  if [ "$NONINT" -eq 0 ]; then
-    cat <<'MENU'
-5. Should Paisa receive your forwarded bank and receipt mail?
-     local       - receive mail on this server (needs port 25 open and an MX record)
-     cloudflare  - use a Cloudflare Email Worker (no open port needed)
-     none        - no mail for now
-MENU
-  fi
-  while :; do
-    ask "   Mail" "$_def" PAISA_MAIL
-    case $ANS in
-      local|cloudflare|none) MAIL=$ANS; break ;;
-      *) bad "Choose one of: local, cloudflare, none." ;;
-    esac
-  done
+  info ""
+  info "5. Mail"
+  info "   Paisa gives each user a private address like k3x9...@<mail domain>. Forward your bank and receipt"
+  info "   mail there and Paisa reads it. Using your app domain ($DOMAIN) as the mail domain is fine."
+  info "     1  local       - receive mail on this server (open TCP port 25 and add DNS records)"
+  info "     2  cloudflare  - a Cloudflare Email Worker passes mail on; no open port, domain must be on Cloudflare"
+  info "     3  none        - no mail for now; you can add it later by running ./setup.sh again"
+  info "   If unsure, pick 3."
+  read_more mail-local.md mail-cloudflare.md mail-forwarding.md
+  pick PAISA_MAIL "$_def" local cloudflare none
+  MAIL=$ANS
   MAIL_LOCAL=0
   if [ "$MAIL" = none ]; then
     set_val MAIL_DOMAIN ""
     set_val MAIL_INBOUND_TOKEN ""
+    set_val MAIL_MX_HOST ""
     return 0
   fi
   # Mail is sealed and its attachments are processed with keys derived from SECRETS_KEY, which setup always generates.
@@ -574,12 +702,15 @@ MENU
     _mdef=$DOMAIN
     printf '%s\n' "$_mdef" | grep -Eq '^[0-9.]+$|^\[' && _mdef=""
   fi
+  info ""
+  info "   Mail domain: the part after the @ in the private addresses."
+  if [ "$MAIL" = local ]; then
+    info "   Press Enter to use your app domain; no extra setup beyond the records below."
+  else
+    info "   It is the domain whose Cloudflare Email Routing sends to the Worker."
+  fi
   while :; do
-    if [ "$MAIL" = local ]; then
-      ask "   Domain that receives mail (its MX record will point to this server)" "$_mdef" PAISA_MAIL_DOMAIN
-    else
-      ask "   Domain whose Cloudflare Email Routing sends to the Worker" "$_mdef" PAISA_MAIL_DOMAIN
-    fi
+    ask "   Mail domain" "$_mdef" PAISA_MAIL_DOMAIN
     _m=$(printf '%s' "$ANS" | tr 'A-Z' 'a-z')
     _m=${_m%.}
     if valid_mail_domain "$_m"; then break; fi
@@ -591,6 +722,8 @@ MENU
     set_val MAIL_INBOUND_TOKEN ""
     _pdef=$(get_val MAIL_SMTP_PORT)
     [ -n "$_pdef" ] || _pdef=25
+    info ""
+    info "   Other mail servers deliver to port 25. Change the port Paisa publishes only if 25 is taken on this machine."
     while :; do
       ask "   SMTP port to publish on this host" "$_pdef" PAISA_MAIL_SMTP_PORT
       case $ANS in
@@ -600,18 +733,33 @@ MENU
       bad "The port must be between 1 and 65535."
     done
     set_val MAIL_SMTP_PORT "$ANS"
-    echo "   Create this DNS record (and an A or AAAA record for the host):"
-    echo "     $_m.  MX  10  $DOMAIN."
-    case $DOMAIN in
-      *[!0-9.]*) ;;
-      *) echo "   Warning: an MX record needs a host name, not the IP address $DOMAIN." ;;
-    esac
-    if [ "$CF" = true ]; then
-      echo "   Warning: Cloudflare does not proxy port 25. The MX target ($DOMAIN) must be a DNS-only (grey cloud) record pointing at this server."
+    # Where the MX record points. With the Cloudflare proxy (or an IP-only URL) the app host
+    # cannot be it, so a separate DNS-only mail host is used.
+    _isip=0
+    printf '%s\n' "$DOMAIN" | grep -Eq '^[0-9.]+$|^\[' && _isip=1
+    if [ "$CF" = true ] || [ "$_isip" -eq 1 ]; then
+      _mx="mail.$_m"
+      # The app host itself must stay proxied (orange), so it cannot also be the grey mail host.
+      [ "$_mx" != "$DOMAIN" ] || _mx="smtp.$_m"
+    else _mx=$DOMAIN; fi
+    set_val MAIL_MX_HOST "$_mx"
+    echo "   Create these DNS records (Cloudflare: DNS > Records > Add record):"
+    rec_row Type Name Content Proxy Priority
+    mail_rows "$_m" "$_mx" "$DOMAIN" "$CF"
+    if [ "$_mx" = "$DOMAIN" ]; then
+      echo "   The MX record points at your app host, which already has an A record for this server."
+    elif [ "$CF" = true ]; then
+      echo "   The MX target must be DNS only (grey cloud): Cloudflare does not proxy mail. Your app host stays orange."
+    else
+      echo "   An MX record needs a host name, not an IP address, so it points at $_mx."
     fi
-    echo "   Guide: $(guide_url mail-local.md)"
+    echo "   Open TCP port 25 to this server. Many home internet providers block it: if yours does, choose 2 (cloudflare) instead."
+    [ "$ANS" = 25 ] || echo "   Forward external TCP 25 to port $ANS on this server (other mail servers always deliver to 25)."
+    dns_name_note
+    echo "   Test it from another machine once Paisa runs: nc -vz $_mx 25"
     return 0
   fi
+  set_val MAIL_MX_HOST ""
   _tok=$(get_val MAIL_INBOUND_TOKEN)
   if [ -z "$_tok" ]; then
     _tok=$(rand_hex 32)
@@ -623,7 +771,7 @@ MENU
   echo "     PAISA_INBOUND_TOKEN (secret) = the MAIL_INBOUND_TOKEN line in .env. It is not printed here."
   echo "   To set the secret without showing it, run this in deploy/cloudflare-email-worker/:"
   echo "     grep '^MAIL_INBOUND_TOKEN=' ../../.env | cut -d= -f2- | npx wrangler secret put PAISA_INBOUND_TOKEN"
-  echo "   Guide: $(guide_url mail-cloudflare.md)"
+  echo "   Full steps: docs/selfhost/mail-cloudflare.md"
 }
 
 # set_gpu nvidia|none: stores LLM_GPU and, for nvidia, adds the GPU compose override through
@@ -644,6 +792,10 @@ q_gpu() {
     nvidia) PAISA_LLM_GPU=yes ;;
     none) PAISA_LLM_GPU=no ;;
   esac
+  info ""
+  info "   An NVIDIA graphics card makes the models much faster. Say yes only if Docker can already use it."
+  info "   If unsure, say no. Paisa never detects this for you."
+  read_more llm-gpu.md
   while :; do
     ask "   Is an NVIDIA GPU already set up for Docker (driver plus NVIDIA Container Toolkit, so \`docker run --rm --gpus all ubuntu nvidia-smi\` works)? (yes/no)" "$_def" PAISA_LLM_GPU
     case $ANS in
@@ -652,7 +804,6 @@ q_gpu() {
       *) bad "Answer yes or no." ;;
     esac
   done
-  echo "   Guide: $(guide_url llm-gpu.md)"
 }
 
 q_llm() {
@@ -665,8 +816,14 @@ q_llm() {
   [ -n "$_def" ] || _def=no
   [ "$_def" != local ] || _def=yes
   [ "$_def" != remote ] || _def=no
+  info ""
+  info "4. Language model"
+  info "   Paisa uses a language model to read SMS, email and receipts."
+  info "   Yes runs a small model on this server (about 4 GB RAM, a 2.5 GB download once)."
+  info "   No uses an online service you have an account with (OpenRouter, OpenAI, ...). If unsure: yes with 6 GB RAM or more, otherwise no."
+  read_more llm-local.md llm-remote.md
   while :; do
-    ask "4. Run the local LLM on this machine (needs about 4 GB RAM, downloads about 2.5 GB once)? (yes/no)" "$_def" PAISA_LLM
+    ask "   Run the language model on this server? (yes/no)" "$_def" PAISA_LLM
     case $ANS in
       local) ANS=yes ;;
       remote) ANS=no ;;
@@ -687,7 +844,6 @@ q_llm() {
     set_val OCR_VLM_MODEL "glm-ocr"
     set_val OCR_VLM_PROMPT "Text Recognition:"
     set_val OCR_VLM_TIMEOUT 300
-    echo "   Guide: $(guide_url llm-local.md)"
     q_gpu
     return 0
   fi
@@ -696,6 +852,10 @@ q_llm() {
   _url=$(get_val OPENAI_COMPAT_BASE_URL)
   case $_url in "http://llm:8080/v1") _url="" ;; esac
   [ -n "$_url" ] || _url="https://openrouter.ai/api/v1"
+  info ""
+  info "   Paisa needs three things from your service: its base URL, an API key and a model name."
+  info "   The URL usually ends in /v1; the default is OpenRouter's."
+  read_more llm-remote.md
   while :; do
     ask "   OpenAI-compatible base URL" "$_url" PAISA_LLM_URL
     case $ANS in
@@ -731,12 +891,16 @@ q_llm() {
   set_quoted OPENAI_COMPAT_MODEL "$llm_model"
   set_val OCR_BACKEND paddle
   llm_key=""
-  echo "   Guide: $(guide_url llm-remote.md)"
 }
 
 q_admin() {
+  info ""
+  info "6. Admin password"
+  info "   You sign in as \"admin\" with this password, and must choose your own username and password at first login."
+  info "   Leave it blank for a random one, shown once at the end. At least 8 characters."
+  read_more README.md
   while :; do
-    ask_secret "6. Admin password (blank = random, shown once at the end)" PAISA_ADMIN_PASSWORD
+    ask_secret "   Admin password (hidden; blank = random)" PAISA_ADMIN_PASSWORD
     [ -n "$ANS" ] || return 0
     is_quotable "$ANS" || { bad "The password must not contain a single quote."; continue; }
     if [ "${#ANS}" -lt 8 ]; then bad "The password must be at least 8 characters."; continue; fi
@@ -756,12 +920,11 @@ questions() {
   q_cloudflare
   if [ "$CF" = true ] && [ "$PROXY" = none ]; then
     echo "   Warning: Cloudflare does not proxy port 3426, so visitors cannot reach Paisa this way."
-    echo "   The bundled Caddy (answer \"caddy\") serves ports 80/443, which Cloudflare does proxy."
+    echo "   The bundled Caddy (proxy choice 1) serves ports 80/443, which Cloudflare does proxy."
   fi
   q_llm
   q_mail
 
-  set_val BEHIND_CLOUDFLARE "$CF"
   set_val PROXY_MODE "$PROXY"
   set_val PROXY_SOFTWARE "$SOFT"
   set_val TRUSTED_PROXIES "$TRUSTED"
@@ -838,7 +1001,12 @@ upstream_text() {
   case $(get_val PROXY_MODE) in
     docker)
       if [ "$(get_val TRUSTED_PROXIES)" != "172.28.0.1" ]; then echo "paisa-frontend:3000"
-      else echo "<the host's Docker gateway IP>:$(app_port)"; fi
+      else
+        _lip=$(lan_ips)
+        _lip=${_lip%% *}
+        [ -n "$_lip" ] || _lip="<LAN IP of this server>"
+        echo "$_lip:$(app_port)"
+      fi
       ;;
     *) echo "127.0.0.1:$(app_port)" ;;
   esac
@@ -923,8 +1091,8 @@ forward_lines() {
   esac
 }
 
-# print_instructions: what to set up at the domain and the proxy before Paisa is reachable.
-# Reads everything from .env.
+# print_instructions: the records and settings to create at the domain, the firewall and the
+# proxy before Paisa is reachable. Reads everything from .env.
 print_instructions() {
   _url=$(origin_url)
   _dom=$(url_host "$_url")
@@ -934,54 +1102,94 @@ print_instructions() {
   [ -n "$_soft" ] || { _soft=other; _cflabel="your proxy"; }
   _port=$(app_port)
   _up=$(upstream_text)
+  _cf=$(get_val BEHIND_CLOUDFLARE)
+  _isip=0
+  printf '%s\n' "$_dom" | grep -Eq '^[0-9.]+$|^\[' && _isip=1
+  _mail=0
+  has_profile mail && _mail=1
+  _n=1
   echo
-  echo "Before Paisa starts: set up your domain and proxy"
-  echo "1. DNS: create an A record (and AAAA if the server has IPv6) for $_dom pointing to this server's public IP."
-  if [ "$(get_val BEHIND_CLOUDFLARE)" = true ]; then
-    echo "   Cloudflare: turn the orange cloud on. Set SSL/TLS mode to \"Full (strict)\" when the origin has a certificate."
-    if [ "$_mode" = caddy ]; then
-      echo "   With the bundled Caddy use Full or Full (strict), never Flexible (Flexible causes a redirect loop)."
+  echo "Records and settings to create"
+  echo "(The same list, with more detail, is in docs/selfhost/README.md under \"DNS records\".)"
+  echo
+  echo "$_n. DNS records at your DNS provider (Cloudflare: DNS > Records > Add record)"
+  if [ "$_isip" -eq 1 ] && [ "$_mail" -eq 0 ]; then
+    echo "   None: the URL uses an IP address."
+  else
+    rec_row Type Name Content Proxy Priority
+    if [ "$_isip" -eq 0 ]; then
+      if [ "$_cf" = true ]; then _pr="Proxied (orange cloud)"; else _pr="-"; fi
+      rec_row A "$_dom" "this server's public IP" "$_pr" "-"
     fi
-    echo "   Guide: $(guide_url cloudflare.md)"
+    if [ "$_mail" -eq 1 ]; then
+      _mdom=$(get_val MAIL_DOMAIN)
+      _mx=$(get_val MAIL_MX_HOST)
+      [ -n "$_mx" ] || _mx=$_dom
+      mail_rows "$_mdom" "$_mx" "$_dom" "$_cf"
+    fi
+    echo "   Add an AAAA record the same way if the server has IPv6."
+    dns_name_note
   fi
+  _n=$((_n + 1))
+  echo
   case $_mode in
-    caddy) echo "2. Ports: open 80 and 443 (TCP) and 443 (UDP) on the firewall. The bundled Caddy gets the certificate itself." ;;
+    caddy) echo "$_n. Ports to open on the firewall: 80 and 443 (TCP) and 443 (UDP). The bundled Caddy gets the certificate itself." ;;
     none)
-      echo "2. Ports: open $_port (TCP) on the firewall."
+      echo "$_n. Ports to open on the firewall: $_port (TCP)."
       echo "   Warning: without HTTPS the Inbox cannot decrypt mail, and logins cross the network unencrypted."
       ;;
-    *) echo "2. Ports: open the ports your proxy listens on (443 for https) on the firewall." ;;
+    *) echo "$_n. Ports to open on the firewall: 80 and 443 (80 is needed for Let's Encrypt HTTP challenges)." ;;
   esac
+  if [ "$_mail" -eq 1 ]; then
+    _sp=$(get_val MAIL_SMTP_PORT)
+    if [ "${_sp:-25}" = 25 ]; then echo "   Also 25 (TCP) for mail; many home providers block 25. Test: nc -vz ${_mx:-$_dom} 25"
+    else echo "   Forward external TCP 25 to port $_sp on this server for mail. Test: nc -vz ${_mx:-$_dom} 25"; fi
+  fi
+  _n=$((_n + 1))
+  if [ "$_cf" = true ] && [ "$_mode" != none ]; then
+    echo
+    echo "$_n. Cloudflare SSL/TLS mode (SSL/TLS > Overview): Full, or Full (strict) when the origin has a valid certificate."
+    echo "   Never Flexible: it causes a redirect loop. Read more: docs/selfhost/cloudflare.md"
+    _n=$((_n + 1))
+  fi
+  echo
   case $_mode in
     host|docker)
-      echo "3. Proxy config for $_cflabel, forwarding to $_up:"
+      echo "$_n. Proxy config for $_cflabel, forwarding to $_up:"
       case $_soft in
         nginx|caddy|haproxy|traefik)
           proxy_block "$_soft" "$_dom" "$_up" "${_url%%:*}" | sed 's/^/     /'
           ;;
         npm)
-          echo "     Proxy Host: domain $_dom, scheme http, forward host/IP and port: ${_up%:*} and ${_up##*:}"
-          echo "     Enable Websockets Support and SSL. The Docker gateway IP is often 172.17.0.1 (use the host's address on Docker Desktop)."
+          echo "     Details tab: domain $_dom, scheme http, Forward Hostname/IP ${_up%:*}, Forward Port ${_up##*:}. Turn on Websockets Support."
+          case $_up in
+            paisa-frontend*) ;;
+            *) echo "     (Use this server's LAN IP: localhost or 127.0.0.1 inside the proxy container is the proxy itself.)" ;;
+          esac
+          echo "     SSL tab: a Let's Encrypt certificate (behind Cloudflare use the DNS challenge, or a Cloudflare Origin Certificate), then Force SSL."
           ;;
         *) echo "     Forward $_dom to http://$_up and send Host, X-Forwarded-For and X-Forwarded-Proto." ;;
       esac
       ;;
-    custom) echo "3. Proxy config: forward $_dom to http://$_up and send Host, X-Forwarded-For and X-Forwarded-Proto." ;;
-    caddy) echo "3. Proxy config: none needed, the bundled Caddy is already set up for $_dom." ;;
+    custom) echo "$_n. Proxy config: forward $_dom to http://$_up and send Host, X-Forwarded-For and X-Forwarded-Proto." ;;
+    caddy) echo "$_n. Proxy config: none needed, the bundled Caddy is already set up for $_dom." ;;
+    *) echo "$_n. Proxy config: none; nothing sits in front of Paisa." ;;
   esac
-  if [ "$(get_val BEHIND_CLOUDFLARE)" = true ] && [ "$_mode" = host ]; then
+  if [ "$_cf" = true ] && [ "$_mode" = host ]; then
     case $_soft in
       caddy) echo "   Behind Cloudflare, Caddy needs trusted_proxies static <ranges from TRUSTED_PROXIES_CF in .env> in its global servers block." ;;
       traefik) echo "   Behind Cloudflare, set forwardedHeaders.trustedIPs on the entrypoint to the ranges in TRUSTED_PROXIES_CF in .env." ;;
     esac
   fi
   case $_mode in
-    host) echo "   Guide: $(guide_url proxy-host.md)" ;;
-    docker) echo "   Guide: $(guide_url proxy-docker.md)" ;;
-    custom) echo "   Guide: $(guide_url proxy-host.md)" ;;
-    caddy) echo "   Guide: $(guide_url proxy-caddy-bundled.md)" ;;
-    *) echo "   Guide: $(guide_url proxy-none.md)" ;;
+    host|custom) _pg=proxy-host.md ;;
+    docker) _pg=proxy-docker.md ;;
+    caddy) _pg=proxy-caddy-bundled.md ;;
+    *) _pg=proxy-none.md ;;
   esac
+  echo
+  echo "All guides: docs/selfhost/README.md in this folder, or $(guide_url README.md)"
+  echo "Proxy guide: docs/selfhost/$_pg"
 }
 
 # probe URL: one GET with a 15 s limit. Redirects are not followed and proxy environment
@@ -1314,6 +1522,24 @@ fi
 
 # --- main ------------------------------------------------------------------------------
 
+if [ "$NONINT" -eq 0 ] && [ ! -f .env ] && [ "${PAISA_UPDATED:-0}" != "1" ]; then
+  cat <<EOF
+Before you start
+
+You need:
+  - a domain name, for example paisa.example.com
+  - access to its DNS settings (for example in Cloudflare)
+  - the ports to open on this server: 80 and 443, plus 25 if Paisa receives your mail
+  - about 10 minutes
+
+Every guide is in $(pwd)/docs/selfhost/ (start with README.md) and online:
+  $(guide_url README.md)
+Each question tells you which guide has more detail ("Read more").
+Press Ctrl-C at any time; nothing is started until the last question.
+
+EOF
+fi
+
 preflight
 
 if [ ! -f .env ]; then
@@ -1443,6 +1669,7 @@ if [ "$NEW_ENV" -eq 1 ] && [ "${PAISA_SKIP_UP:-0}" != "1" ]; then
 fi
 
 echo
+echo "All guides are in $(pwd)/docs/selfhost/ (start with README.md) and online."
 echo "Guides for your setup:"
 echo "  $(guide_url README.md)"
 [ "$(get_val BEHIND_CLOUDFLARE)" != "true" ] || echo "  $(guide_url cloudflare.md)"
@@ -1452,7 +1679,7 @@ case $(get_val PROXY_MODE) in
   docker) echo "  $(guide_url proxy-docker.md)" ;;
   *) echo "  $(guide_url proxy-none.md)" ;;
 esac
-if has_profile llm; then echo "  $(guide_url llm-local.md)"; else echo "  $(guide_url llm-remote.md)"; fi
+if has_profile llm; then echo "  $(guide_url llm-local.md)"; [ "$(get_val LLM_GPU)" != nvidia ] || echo "  $(guide_url llm-gpu.md)"; else echo "  $(guide_url llm-remote.md)"; fi
 if has_profile mail; then echo "  $(guide_url mail-local.md)"; fi
 if [ -n "$(get_val MAIL_INBOUND_TOKEN)" ] && [ -n "$(get_val MAIL_DOMAIN)" ]; then echo "  $(guide_url mail-cloudflare.md)"; fi
 if [ -n "$(get_val MAIL_DOMAIN)" ]; then echo "  $(guide_url mail-forwarding.md)"; fi

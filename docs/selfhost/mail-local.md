@@ -6,21 +6,37 @@ Setup adds the `mail` compose profile and writes `MAIL_DOMAIN` and `MAIL_SMTP_PO
 
 ## DNS
 
-For `MAIL_DOMAIN` (for example `mail.example.com`) and a server named `paisa.example.com`:
+Paisa gives each user a private address like `k3x9...@<mail domain>`. Mail to any address at the mail domain must reach this server, so the mail domain needs an MX record. Using your app domain as the mail domain is fine and is the default.
 
-```
-paisa.example.com.  A   203.0.113.10
-mail.example.com.   MX  10  paisa.example.com.
-```
+Setup prints the exact records for your answers, and stores the MX target as `MAIL_MX_HOST` in `.env`. In Cloudflare: **DNS > Records > Add record**.
 
-The MX target must be a host name with an A or AAAA record. It cannot be an IP address, and it must not be behind the Cloudflare proxy (grey cloud only, because Cloudflare does not proxy port 25). If your app host is proxied, keep it that way and add a separate DNS-only record such as `smtp.example.com` for the MX target, or use the Cloudflare Email Worker instead ([guide](mail-cloudflare.md)).
+Without the Cloudflare proxy (app `paisa.example.com`, mail domain `paisa.example.com`):
+
+| Type | Name | Content | Proxy | Priority |
+| --- | --- | --- | --- | --- |
+| MX | `paisa.example.com` | `paisa.example.com` | - | 10 |
+
+The app's A record already points at this server, so no other record is needed.
+
+With the Cloudflare proxy (orange cloud on the app host):
+
+| Type | Name | Content | Proxy | Priority |
+| --- | --- | --- | --- | --- |
+| A | `mail.paisa.example.com` | this server's public IP | DNS only (grey cloud) | - |
+| MX | `paisa.example.com` | `mail.paisa.example.com` | - | 10 |
+
+The MX target must be a host name with an A or AAAA record. It cannot be an IP address, and it must be **grey cloud (DNS only)**: Cloudflare does not proxy port 25, so a proxied (orange) host would send mail to Cloudflare's servers, which do not accept it. That is why, with Cloudflare, the app host stays orange and a separate grey `mail.` host is the MX target. If `mail.<mail domain>` would be the app host itself, setup uses `smtp.<mail domain>` instead.
+
+The Name column shows full host names. Cloudflare accepts the full name. Providers that add your domain themselves want only the part before it (for example `paisa`, `mail.paisa`, or `@` for the domain itself).
+
+Or use the Cloudflare Email Worker instead ([guide](mail-cloudflare.md)).
 
 ## Port 25
 
 Many home ISPs and some cloud providers block inbound port 25. Forward it to this machine on your router and allow it in the firewall. Check from a machine outside your network:
 
 ```
-nc -vz paisa.example.com 25
+nc -vz <MAIL_MX_HOST from .env> 25
 ```
 
 "succeeded" or "open" means it is reachable. A timeout means it is blocked. Some providers unblock it on request.
