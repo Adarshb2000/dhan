@@ -11,7 +11,7 @@ The `backend` container runs `alembic upgrade head` before starting and exits if
 Everything you need to run paisa on a server is in the [production guide](docs/selfhost/README.md): requirements, DNS, the one-line install, first login, email, upgrades, backups and troubleshooting. To publish your own copy of the repository, see [publishing](docs/selfhost/publishing.md).
 
 ```
-curl -fsSL https://raw.githubusercontent.com/Adarshb2000/dhan/v1.2.0/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/Adarshb2000/dhan/v1.2.1/install.sh | sh
 ```
 
 Notes:

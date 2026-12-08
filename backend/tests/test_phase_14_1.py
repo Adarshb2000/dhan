@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import re
 import pathlib
 import shutil
 import subprocess
@@ -106,9 +107,10 @@ def test_install_from_a_bundle_end_to_end(tmp_path):
 
 
 def test_install_uses_the_default_ref_when_none_is_given(tmp_path):
-    bundle = _make_bundle(tmp_path, "v1.2.0")
     default = [l for l in (ROOT / "install.sh").read_text().splitlines() if l.startswith("PAISA_DEFAULT_REF=")][0]
-    assert default == 'PAISA_DEFAULT_REF="v1.2.0"'
+    m = re.fullmatch(r'PAISA_DEFAULT_REF="(v\d+\.\d+\.\d+)"', default)
+    assert m, default
+    bundle = _make_bundle(tmp_path, m.group(1))
     proc = _run_install(tmp_path, bundle, PAISA_DIR=str(tmp_path / "i"), **ANSWERS)
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
@@ -293,7 +295,9 @@ def _compose_config(tmp_path, *files, **env):
     cmd = ["docker", "compose", "--project-directory", str(ROOT)]
     for f in files:
         cmd += ["-f", str(ROOT / f)]
-    cmd += ["--profile", "mail", "config", "--format", "json"]
+    # An empty env file, so a developer's own .env next to the compose files is never read.
+    (tmp_path / "empty.env").write_text("")
+    cmd += ["--env-file", str(tmp_path / "empty.env"), "--profile", "mail", "config", "--format", "json"]
     full = {k: v for k, v in os.environ.items() if k not in ("HUGGING_FACE_TOKEN", "PAISA_VERSION")}
     full.update(env)
     return subprocess.run(cmd, cwd=tmp_path, env=full, capture_output=True, text=True)
