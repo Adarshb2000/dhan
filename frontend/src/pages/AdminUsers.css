@@ -84,11 +84,15 @@
 .admin-badges {
   display: flex;
   flex-wrap: wrap;
+  align-items: flex-start; /* badges keep their own height instead of stretching to the name block */
+  align-self: flex-start;
   gap: var(--space-1);
 }
 
 .admin-badge {
   font-size: var(--font-size-xs);
+  line-height: 1.4;
+  white-space: nowrap;
   padding: 2px var(--space-2);
   border-radius: var(--radius-full);
   background: var(--bg-elevated);
