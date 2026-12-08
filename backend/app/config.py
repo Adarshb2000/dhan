@@ -80,6 +80,9 @@ class Settings(BaseSettings):
     mail_domain: str = Field(default="", alias="MAIL_DOMAIN")
     # Largest accepted raw message (default 25 MiB).
     mail_max_bytes: int = Field(default=26214400, alias="MAIL_MAX_BYTES")
+    # Public host name of the MX target; names the self-signed certificate and the SMTP greeting
+    # (falls back to MAIL_DOMAIN).
+    mail_mx_host: str = Field(default="", alias="MAIL_MX_HOST")
     # Optional STARTTLS certificate and key paths for the SMTP receiver; empty: a self-signed one is generated.
     mail_tls_cert: str = Field(default="", alias="MAIL_TLS_CERT")
     mail_tls_key: str = Field(default="", alias="MAIL_TLS_KEY")

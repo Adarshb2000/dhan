@@ -4,7 +4,7 @@ import { deleteMailMessage, getMailRaw } from '../api/mail.js'
 import MailKeyGate from '../components/mail/MailKeyGate.jsx'
 import { useToast } from '../context/ToastContext.jsx'
 import { b64decode, gunzip, openSealed } from '../crypto/mailCrypto.js'
-import { formatSize } from '../mail/format.js'
+import { formatSize, transportNote } from '../mail/format.js'
 import { parseMime } from '../mail/mime.js'
 import { sanitizeHtml } from '../mail/sanitizeHtml.js'
 import '../components/mail/Inbox.css'
@@ -41,6 +41,7 @@ function MessageView({ mailKey }) {
   const navigate = useNavigate()
   const toast = useToast()
   const [mail, setMail] = useState(null)
+  const [transport, setTransport] = useState('')
   const [failure, setFailure] = useState('')
   const [formatted, setFormatted] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
@@ -49,10 +50,13 @@ function MessageView({ mailKey }) {
     let cancelled = false
     async function run() {
       try {
-        const sealed = await getMailRaw(id)
+        const { raw_sealed: sealed, transport_tls: tls } = await getMailRaw(id)
         const packed = await openSealed(mailKey.key, mailKey.publicKey, id, 'raw', b64decode(sealed))
         const parsed = parseMime(await gunzip(packed))
-        if (!cancelled) setMail(parsed)
+        if (!cancelled) {
+          setMail(parsed)
+          setTransport(transportNote(tls))
+        }
       } catch (err) {
         if (cancelled) return
         if (err.response?.status === 410) {
@@ -108,6 +112,8 @@ function MessageView({ mailKey }) {
         <dt>Date</dt>
         <dd>{mail.headers.date}</dd>
       </dl>
+
+      {transport && <p className="inbox-note">{transport}</p>}
 
       {showHtml ? (
         <>

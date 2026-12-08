@@ -98,6 +98,13 @@ class MailHandler:
         self.reject_limiter = reject_limiter or PeerRateLimiter(limit=REJECT_LIMIT)
 
     @staticmethod
+    def _tls_version(session: Session) -> str:
+        """Negotiated TLS version of this SMTP session, or "none" for plain SMTP."""
+        ssl_object = (session.ssl or {}).get("ssl_object")
+        version = ssl_object.version() if ssl_object is not None else None
+        return version or "none"
+
+    @staticmethod
     def _peer(session: Session) -> str:
         peer = session.peer
         return str(peer[0]) if isinstance(peer, (tuple, list)) and peer else "unknown"
@@ -130,10 +137,11 @@ class MailHandler:
         if not self.limiter.hit(self._peer(session)):
             return "421 4.7.0 Too many messages, try again later"
         temporary = False
+        tls_version = self._tls_version(session)
         for rcpt in envelope.rcpt_tos:
             try:
                 async with self.session_maker() as db:
-                    await service.ingest_raw(db, rcpt, envelope.content, source="smtp")
+                    await service.ingest_raw(db, rcpt, envelope.content, source="smtp", transport_tls=tls_version)
             except service.TooLarge:
                 return "552 5.3.4 Message too large"
             except service.MailDisabled:
@@ -152,9 +160,14 @@ class MailHandler:
 # --------------------------------------------------------------------------- TLS
 
 
+def _cert_name() -> str:
+    """Name on the self-signed certificate: the MX host when set, else the mail domain."""
+    return (settings.mail_mx_host.strip() or settings.mail_domain.strip()).lower().rstrip(".") or "localhost"
+
+
 def _generate_self_signed(domain: str, cert_path: Path, key_path: Path) -> None:
     key = ec.generate_private_key(ec.SECP256R1())
-    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, domain or "localhost")])
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, domain)])
     now = datetime.datetime.now(datetime.timezone.utc)
     cert = (
         x509.CertificateBuilder()
@@ -164,7 +177,7 @@ def _generate_self_signed(domain: str, cert_path: Path, key_path: Path) -> None:
         .serial_number(x509.random_serial_number())
         .not_valid_before(now - datetime.timedelta(days=1))
         .not_valid_after(now + datetime.timedelta(days=3650))
-        .add_extension(x509.SubjectAlternativeName([x509.DNSName(domain or "localhost")]), critical=False)
+        .add_extension(x509.SubjectAlternativeName([x509.DNSName(domain)]), critical=False)
         .sign(key, hashes.SHA256())
     )
     cert_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -179,17 +192,24 @@ def _generate_self_signed(domain: str, cert_path: Path, key_path: Path) -> None:
 
 
 def build_tls_context() -> ssl.SSLContext:
-    """MAIL_TLS_CERT/MAIL_TLS_KEY when both are set, else a self-signed certificate for MAIL_DOMAIN
-    kept in DATA_DIR/mail/. Senders use it opportunistically, so a self-signed one is enough."""
+    """MAIL_TLS_CERT/MAIL_TLS_KEY when both are set, else a self-signed certificate named
+    MAIL_MX_HOST (or MAIL_DOMAIN) kept in DATA_DIR/mail/ and remade when that name changes.
+    Senders use it opportunistically, so a self-signed one is enough."""
     if bool(settings.mail_tls_cert) != bool(settings.mail_tls_key):
         raise TlsConfigError("Set both MAIL_TLS_CERT and MAIL_TLS_KEY, or neither")
     if settings.mail_tls_cert and settings.mail_tls_key:
         cert_path, key_path = Path(settings.mail_tls_cert), Path(settings.mail_tls_key)
+        logger.info("TLS certificate: configured files (MAIL_TLS_CERT/MAIL_TLS_KEY)")
     else:
         folder = Path(settings.data_dir) / "mail"
         cert_path, key_path = folder / "selfsigned.crt", folder / "selfsigned.key"
-        if not (cert_path.is_file() and key_path.is_file()):
-            _generate_self_signed(settings.mail_domain.strip().lower(), cert_path, key_path)
+        name_path = folder / "selfsigned.name"
+        name = _cert_name()
+        current = name_path.read_text().strip() if name_path.is_file() else None
+        if not (cert_path.is_file() and key_path.is_file()) or current != name:
+            _generate_self_signed(name, cert_path, key_path)
+            name_path.write_text(name)
+        logger.info("TLS certificate: self-signed, name %s", name)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(str(cert_path), str(key_path))
@@ -220,7 +240,7 @@ async def start_server(
             data_size_limit=settings.mail_max_bytes,
             tls_context=tls,
             require_starttls=False,
-            hostname=settings.mail_domain.strip() or None,
+            hostname=(settings.mail_mx_host.strip() or settings.mail_domain.strip()).rstrip(".") or None,
             ident="paisa",
         )
 

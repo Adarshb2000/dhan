@@ -5,6 +5,13 @@ export function formatSize(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
+// The transport line of the message view, or '' when unknown (null: not received over SMTP, or older mail).
+export function transportNote(tls) {
+  if (!tls) return ''
+  if (tls === 'none') return 'Arrived unencrypted (the sending server did not use TLS)'
+  return `Arrived encrypted (${tls.replace(/^TLSv/, 'TLS ')})`
+}
+
 export function formatWhen(iso) {
   const d = new Date(iso)
   return Number.isNaN(d.getTime()) ? '' : d.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })

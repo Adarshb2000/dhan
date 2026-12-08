@@ -43,9 +43,15 @@ nc -vz <MAIL_MX_HOST from .env> 25
 
 If the host port 25 is taken, set another `MAIL_SMTP_PORT`. Senders only use port 25, so you would need to map it yourself.
 
-## TLS certificate (optional)
+## Encryption in transit
 
-By default the receiver offers STARTTLS with a self-signed certificate. Mail servers accept that, so you can skip this. To use a real certificate, put the files under `/data` (the mounted volume) and set both in `.env`:
+Paisa always offers STARTTLS on port 25. With no certificate files configured it uses a self-signed certificate that it makes itself (kept in `/data/mail/`, named after `MAIL_MX_HOST`, or `MAIL_DOMAIN` when that is empty, and remade if the name changes). You do not need to do anything.
+
+Major providers such as Gmail and Outlook use STARTTLS when it is offered and do not check the certificate. Server-to-server TLS is opportunistic ([RFC 3207](https://www.rfc-editor.org/rfc/rfc3207)): a sender checks the certificate only when the recipient domain publishes MTA-STS ([RFC 8461](https://www.rfc-editor.org/rfc/rfc8461)) or DANE records, or when the sender's admin has configured a policy that requires a verified certificate for your domain (rare for personal forwarding). Paisa publishes neither, so a self-signed certificate gives encryption in transit and does not cause bounces in normal forwarding.
+
+To verify: forward a mail, open it in the Inbox and read the line under the headers. "Arrived encrypted (TLS 1.3)" means the sending server used TLS. "Arrived unencrypted" means it did not; some old or misconfigured servers still send plain SMTP. Mail that came in through the Cloudflare Email Worker, and mail received before this feature, shows no line. The line describes only the last hop: the server that delivered to Paisa (Gmail, when you forward from Gmail). It says nothing about how the mail reached Gmail.
+
+A trusted certificate is only needed if you later publish MTA-STS (planned as an optional feature). Then put the files under `/data` (the mounted volume) and set both in `.env`:
 
 ```
 MAIL_TLS_CERT=/data/mail/fullchain.pem
@@ -59,17 +65,17 @@ Then run `docker compose up -d` (setup.sh already added `mail` to `COMPOSE_PROFI
 With `swaks`, using the address from the Connect email page:
 
 ```
-swaks --to <your-address> --from test@example.com --server paisa.example.com --port 25 \
+swaks --tls --to <your-address> --from test@example.com --server paisa.example.com --port 25 \
   --header "Subject: test" --body "Rs.250.00 debited from a/c 1234 to VPA shop@bank"
 ```
 
 Or with Python:
 
 ```
-python3 -c "import smtplib; s=smtplib.SMTP('paisa.example.com', 25); s.sendmail('test@example.com', ['<your-address>'], 'Subject: test\n\nhello'); s.quit()"
+python3 -c "import smtplib; s=smtplib.SMTP('paisa.example.com', 25); s.starttls(); s.sendmail('test@example.com', ['<your-address>'], 'Subject: test\n\nhello'); s.quit()"
 ```
 
-The message appears in your Inbox within a few seconds.
+The message appears in your Inbox within a few seconds, marked "Arrived encrypted" (the test uses STARTTLS and, like other senders, does not check the self-signed certificate).
 
 ## Privacy
 

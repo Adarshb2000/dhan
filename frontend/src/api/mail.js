@@ -26,9 +26,10 @@ export async function listMailMessages(cursor) {
   return data
 }
 
+// { raw_sealed, transport_tls }
 export async function getMailRaw(id) {
   const { data } = await api.get(`/mail/messages/${id}/raw`)
-  return data.raw_sealed
+  return data
 }
 
 export async function deleteMailMessage(id) {

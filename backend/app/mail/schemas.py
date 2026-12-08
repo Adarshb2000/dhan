@@ -33,6 +33,7 @@ class MessageOut(BaseModel):
     meta_sealed: str | None  # base64; None when locked
     outcome: OutcomeOut | None
     summary: str
+    transport_tls: str | None = None
 
 
 class CursorOut(BaseModel):
@@ -47,6 +48,7 @@ class MessagePage(BaseModel):
 
 class RawOut(BaseModel):
     raw_sealed: str  # base64
+    transport_tls: str | None = None
 
 
 class DeleteAllRequest(BaseModel):

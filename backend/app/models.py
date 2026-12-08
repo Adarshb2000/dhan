@@ -572,6 +572,9 @@ class InboxMessage(Base):
     raw_sealed: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
     # HMAC-SHA256 of the Message-ID header (keyed from SECRETS_KEY), only used to drop duplicates.
     message_id_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # TLS version negotiated by the sending server ("TLSv1.3"), "none" for plain SMTP, NULL when the
+    # message did not arrive over SMTP (Cloudflare Worker) or predates this column. Plain metadata.
+    transport_tls: Mapped[str | None] = mapped_column(String(16), nullable=True)
     ai_task_id: Mapped[uuid.UUID | None] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("ai_tasks.id", ondelete="SET NULL"), nullable=True
     )

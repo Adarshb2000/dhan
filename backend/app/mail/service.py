@@ -134,7 +134,12 @@ def _seal_parts(public_key: bytes, message_id: uuid.UUID, meta: dict, raw: bytes
 
 
 async def ingest_raw(
-    session: AsyncSession, rcpt: str, raw: bytes, *, source: Literal["smtp", "cloudflare"]
+    session: AsyncSession,
+    rcpt: str,
+    raw: bytes,
+    *,
+    source: Literal["smtp", "cloudflare"],
+    transport_tls: str | None = None,
 ) -> IngestResult:
     """Store one received message for the recipient's user. Commits.
 
@@ -189,6 +194,7 @@ async def ingest_raw(
         meta_sealed=meta_sealed,
         raw_sealed=raw_sealed,
         message_id_hash=id_hash,
+        transport_tls=transport_tls,
         ai_task_id=task.id if task is not None else None,
         status="queued" if task is not None else "ignored",
     )
@@ -210,7 +216,7 @@ async def ingest_raw(
         if task is not None:
             await ai_service.discard_email_files(task.id)
         raise
-    logger.info("mail stored via %s (%s)", source, inbox.kind)
+    logger.info("mail stored via %s (%s, tls %s)", source, inbox.kind, transport_tls or "n/a")
     return IngestResult(duplicate=False, message_id=message_id, kind=inbox.kind)
 
 
@@ -390,10 +396,11 @@ async def list_messages(
     return rows, cursor
 
 
-async def get_raw_sealed(session: AsyncSession, user: User, message_id: uuid.UUID) -> bytes:
+async def get_raw_sealed(session: AsyncSession, user: User, message_id: uuid.UUID) -> tuple[bytes, str | None]:
+    """(sealed raw part, transport_tls)."""
     row = (
         await session.execute(
-            select(InboxMessage.key_id, InboxMessage.raw_sealed).where(
+            select(InboxMessage.key_id, InboxMessage.raw_sealed, InboxMessage.transport_tls).where(
                 InboxMessage.id == message_id, InboxMessage.user_id == user.id
             )
         )
@@ -402,7 +409,7 @@ async def get_raw_sealed(session: AsyncSession, user: User, message_id: uuid.UUI
         raise MessageNotFound()
     if row[0] != user.mail_key_id:
         raise MessageLocked()
-    return bytes(row[1])
+    return bytes(row[1]), row[2]
 
 
 async def delete_message(session: AsyncSession, user: User, message_id: uuid.UUID) -> None:

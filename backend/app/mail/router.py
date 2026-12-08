@@ -87,6 +87,7 @@ async def list_messages(
                 meta_sealed=None if locked else _b64(msg.meta_sealed),
                 outcome=OutcomeOut(**outcome) if outcome else None,
                 summary=service.summary_of(msg.kind, msg.status, task, waiting),
+                transport_tls=msg.transport_tls,
             )
         )
     return MessagePage(
@@ -99,7 +100,8 @@ async def raw_message(
     message_id: uuid.UUID, user: User = Depends(get_active_user), session: AsyncSession = Depends(get_db)
 ) -> RawOut:
     try:
-        return RawOut(raw_sealed=_b64(await service.get_raw_sealed(session, user, message_id)))
+        sealed, transport_tls = await service.get_raw_sealed(session, user, message_id)
+        return RawOut(raw_sealed=_b64(sealed), transport_tls=transport_tls)
     except service.MessageNotFound:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Message not found") from None
     except service.MessageLocked:
