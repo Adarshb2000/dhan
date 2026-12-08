@@ -184,3 +184,8 @@
   font-size: var(--font-size-xs);
   color: var(--text-secondary);
 }
+
+a.statement {
+  color: inherit;
+  text-decoration: none;
+}

@@ -72,9 +72,10 @@ async def list_messages(
         session, user, (before, before_id) if before is not None else None, limit
     )
     items = []
+    waiting = await service.locked_receipt_task_ids(session, user.id, [t for _, t in rows])
     for msg, task in rows:
         locked = msg.key_id != user.mail_key_id
-        outcome = service.outcome_of(task)
+        outcome = service.outcome_of(task, waiting)
         items.append(
             MessageOut(
                 id=msg.id,
@@ -85,7 +86,7 @@ async def list_messages(
                 locked=locked,
                 meta_sealed=None if locked else _b64(msg.meta_sealed),
                 outcome=OutcomeOut(**outcome) if outcome else None,
-                summary=service.summary_of(msg.kind, msg.status, task),
+                summary=service.summary_of(msg.kind, msg.status, task, waiting),
             )
         )
     return MessagePage(

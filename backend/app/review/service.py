@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.ai import transaction_matcher as matcher
 from app.ai.service import _default_category_id
 from app.categories.kinds import category_kind
-from app.models import Account, AITask, Category, Split, Transaction, TransactionComponent, TransactionTag, User
+from app.models import Account, AITask, Category, Receipt, Split, Transaction, TransactionComponent, TransactionTag, User
 from app.review import schemas
 from app.transactions import service as tx_service
 from app.transactions.schemas import ComponentCreate, TransactionCreate, TransactionUpdate
@@ -105,6 +105,14 @@ def _task_conditions(user_id: uuid.UUID) -> list:
         AITask.status == "completed",
         AITask.linked_transaction_id.is_(None),
         AITask.parsed_result["dismissed"].as_boolean().is_not(True),
+        # a locked receipt waits in "Needs a password", not here
+        ~exists().where(Receipt.ai_task_id == AITask.id, Receipt.needs_password.is_(True)),
+        # a locked mail statement: "Needs a password" covers it while waiting, Portfolio after unlock
+        ~and_(
+            AITask.type == "email",
+            AITask.parsed_result["unlinked_reason"].astext == "pdf_locked",
+            AITask.parsed_result.has_key("holding_import_ids"),
+        ),
     ]
 
 
@@ -393,6 +401,14 @@ async def _lock_tx(session: AsyncSession, user_id: uuid.UUID, tx_id: uuid.UUID) 
     return tx
 
 
+async def _refuse_locked(session: AsyncSession, task: AITask) -> None:
+    waiting = (
+        await session.execute(select(Receipt.id).where(Receipt.ai_task_id == task.id, Receipt.needs_password.is_(True)))
+    ).first()
+    if waiting is not None:
+        raise ReviewConflict("Unlock or discard this document under Needs a password")
+
+
 async def _lock_task(
     session: AsyncSession, user_id: uuid.UUID, task_id: uuid.UUID, *, with_target: bool = False
 ) -> tuple[AITask, Transaction | None]:
@@ -583,6 +599,7 @@ async def unmerge_task(session: AsyncSession, user_id: uuid.UUID, task_id: uuid.
 async def dismiss_task(session: AsyncSession, user_id: uuid.UUID, task_id: uuid.UUID) -> schemas.ActionResult:
     try:
         task, _ = await _lock_task(session, user_id, task_id)
+        await _refuse_locked(session, task)
         if _classify(task) not in ("potential", "unlinked"):
             raise ReviewConflict("Task is not awaiting review")
         parsed = dict(task.parsed_result or {})
@@ -668,6 +685,7 @@ async def create_from_task(
     ``create_transaction`` (commit=False), and link the task, in one commit."""
     try:
         task, _ = await _lock_task(session, user.id, task_id)
+        await _refuse_locked(session, task)
         if _classify(task) not in ("potential", "unlinked"):
             raise ReviewConflict("Task is not awaiting review")
         account = (

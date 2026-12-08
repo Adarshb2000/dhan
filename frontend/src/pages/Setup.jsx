@@ -3,6 +3,7 @@ import { Navigate, useNavigate } from 'react-router-dom'
 import { completeSetup, updateProfile } from '../api/auth.js'
 import { addSecret, listSecrets } from '../api/secrets.js'
 import { useAuth } from '../context/AuthContext.jsx'
+import { useToast } from '../context/ToastContext.jsx'
 import './Auth.css'
 
 const PAN_PATTERN = '[A-Za-z]{5}[0-9]{4}[A-Za-z]'
@@ -19,6 +20,7 @@ function errorText(err, fallback) {
 export default function Setup() {
   const { user, updateUser } = useAuth()
   const navigate = useNavigate()
+  const toast = useToast()
   const [name, setName] = useState(user?.name || '')
   const [dob, setDob] = useState(user?.date_of_birth || '')
   const [pan, setPan] = useState('')
@@ -76,6 +78,7 @@ export default function Setup() {
     setError('')
     setPanError('')
     let failed = false
+    let opened = 0
     try {
       const cleanName = name.trim()
       const changed = {}
@@ -87,7 +90,8 @@ export default function Setup() {
         const panValue = pan.trim().toUpperCase()
         if (panValue && !savedPan) {
           try {
-            await addSecret({ kind: 'pan', label: 'My PAN', value: panValue })
+            const saved = await addSecret({ kind: 'pan', label: 'My PAN', value: panValue })
+            opened += saved.unlocked_documents || 0
             setPan('')
           } catch (err) {
             setPanError(errorText(err, 'Could not save the PAN.'))
@@ -104,7 +108,8 @@ export default function Setup() {
             continue
           }
           try {
-            await addSecret({ kind: 'pdf_password', label, value: row.value })
+            const saved = await addSecret({ kind: 'pdf_password', label, value: row.value })
+            opened += saved.unlocked_documents || 0
             setRows((rs) => rs.filter((r) => r.id !== row.id))
           } catch (err) {
             setRow(row.id, { error: errorText(err, 'Could not save this password.') })
@@ -117,6 +122,7 @@ export default function Setup() {
           /* the list is only for display */
         }
       }
+      if (opened > 0) toast.success(`Opened ${opened} waiting ${opened === 1 ? 'document' : 'documents'}`)
       if (failed) {
         setBusy(false)
         return

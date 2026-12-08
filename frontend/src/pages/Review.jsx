@@ -5,6 +5,7 @@ import { listAccounts } from '../api/accounts.js'
 import { listCategories } from '../api/categories.js'
 import { listTags } from '../api/tags.js'
 import AutoMergedCard from '../components/review/AutoMergedCard.jsx'
+import LockedDocuments from '../components/review/LockedDocuments.jsx'
 import ReceiptViewer from '../components/review/ReceiptViewer.jsx'
 import ReviewCard from '../components/review/ReviewCard.jsx'
 import EmptyState from '../components/ui/EmptyState.jsx'
@@ -43,6 +44,7 @@ export default function Review() {
   const [confirmDiscard, setConfirmDiscard] = useState(null)
   // Errors live here (not in the card) so they survive an optimistic removal that rolls back.
   const [errors, setErrors] = useState({})
+  const [lockedKey, setLockedKey] = useState(0) // bumped by pull-to-refresh so the locked list reloads too
 
   useEffect(() => {
     listAccounts().then(setAccounts).catch(() => {})
@@ -118,6 +120,10 @@ export default function Review() {
     () => Promise.all([tab === 'pending' ? loadPending() : loadAutoMerged(), refresh()]),
     [tab, loadPending, loadAutoMerged, refresh],
   )
+  const pullRefresh = useCallback(() => {
+    setLockedKey((k) => k + 1)
+    return refreshCurrent()
+  }, [refreshCurrent])
 
   const openViewer = useCallback((taskId, transaction) => setViewer({ taskId, transaction }), [])
 
@@ -125,7 +131,8 @@ export default function Review() {
     <div className="page-container">
       <h1 className="section-title">Review</h1>
 
-      <PullToRefresh onRefresh={refreshCurrent}>
+      <PullToRefresh onRefresh={pullRefresh}>
+      <LockedDocuments reloadKey={lockedKey} onChanged={refreshCurrent} />
       <div className="review-tabs" role="tablist">
         <button
           type="button"

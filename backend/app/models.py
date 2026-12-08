@@ -369,7 +369,8 @@ class Receipt(Base):
     ai_task_id: Mapped[uuid.UUID] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("ai_tasks.id", ondelete="CASCADE"), nullable=False
     )
-    file_path: Mapped[str] = mapped_column(String(500), nullable=False)
+    # NULL once a locked receipt was discarded (its file is deleted).
+    file_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
     file_type: Mapped[str] = mapped_column(Enum("pdf", "image", name="receipt_file_type"), nullable=False)
     original_filename: Mapped[str] = mapped_column(String(255), nullable=False)
     ocr_text: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -377,6 +378,8 @@ class Receipt(Base):
     # password_used stored in plaintext — deliberately. It's derived from the user's
     # own name/DOB (used to guess bank-statement PDF passwords), not a real secret.
     password_used: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    # True while a locked PDF waits for the user to type its password (Review > Needs a password).
+    needs_password: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
 
 
 class CurrencyRate(Base):

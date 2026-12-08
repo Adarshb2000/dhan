@@ -1,0 +1,404 @@
+"""Documents waiting for a PDF password: locked receipts and locked holdings statements.
+
+No FastAPI types here. Every query is scoped by user_id. A typed password lives only in local
+variables: it is never logged, returned, or put into an exception message. A PDF that opens
+with it is rewritten as an unprotected copy (the original, protected by its own password, is
+deleted after the commit), so the normal pipeline runs on it without asking again.
+"""
+
+import asyncio
+import logging
+import os
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.investments import service as inv
+from app.investments import statement_parser
+from app.models import AITask, HoldingImport, Receipt
+from app.secrets import crypto as secrets_crypto
+from app.secrets import service as secrets_service
+
+logger = logging.getLogger(__name__)
+
+RETRY_CAP = 100  # waiting documents tried per saved password
+
+
+class DocumentError(Exception):
+    pass
+
+
+class NotFound(DocumentError):
+    """404."""
+
+
+class Conflict(DocumentError):
+    """409."""
+
+
+class Invalid(DocumentError):
+    """422."""
+
+
+class RateLimited(DocumentError):
+    """429."""
+
+
+def _wrap(exc: inv.InvestmentError) -> DocumentError:
+    kinds = {inv.NotFound: NotFound, inv.Conflict: Conflict, inv.ValidationError: Invalid, inv.RateLimited: RateLimited}
+    return kinds.get(type(exc), DocumentError)(str(exc))
+
+
+def _attempt_of(password: str) -> str:
+    """Exactly what was typed; only a PAN-shaped value is upper-cased (PANs are upper case)."""
+    attempt = password or ""
+    return attempt.upper() if secrets_crypto.PAN_PATTERN.match(attempt.upper()) else attempt
+
+
+def _kind_of(password: str) -> str:
+    return "pan" if secrets_crypto.PAN_PATTERN.match(password) else "pdf_password"
+
+
+# ------------------------------------------------------------------ the PDF itself (blocking)
+
+_WRONG = "wrong"
+_OPENED = "opened"
+
+
+def _open_copy(src: str, dst: str, password: str) -> str:
+    """Try ``password`` on ``src``. On success write an unprotected copy at ``dst`` (temp file in
+    the same directory, then an atomic rename). Returns _OPENED or _WRONG; raises on a corrupt file."""
+    import pdfplumber  # noqa: PLC0415
+    import pypdfium2  # noqa: PLC0415
+    from pdfminer.pdfdocument import PDFPasswordIncorrect  # noqa: PLC0415
+
+    try:
+        pdfplumber.open(src, password=password).close()
+    except PDFPasswordIncorrect:
+        return _WRONG
+    tmp = dst + ".tmp"
+    source = pypdfium2.PdfDocument(src, password=password or None)
+    try:
+        copy = pypdfium2.PdfDocument.new()
+        try:
+            copy.import_pages(source)
+            copy.save(tmp)
+        finally:
+            copy.close()
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    finally:
+        source.close()
+    os.replace(tmp, dst)
+    return _OPENED
+
+
+def _copy_path(src: Path) -> Path:
+    return src.with_name(src.stem + "-open.pdf")
+
+
+def _inside_receipts(path: Path) -> bool:
+    return path.is_relative_to(inv._receipts_root().resolve())
+
+
+# ------------------------------------------------------------------ listing
+
+
+async def _mail_task_ids(session: AsyncSession, user_id: uuid.UUID, receipt_task_ids: list[uuid.UUID]) -> set[uuid.UUID]:
+    """Receipt task ids that were chained from a mail: one query over the user's email tasks."""
+    if not receipt_task_ids:
+        return set()
+    rows = await session.execute(
+        select(AITask.parsed_result["receipt_task_ids"]).where(
+            AITask.user_id == user_id, AITask.type == "email", AITask.parsed_result.has_key("receipt_task_ids")
+        )
+    )
+    chained = {str(i) for ids in rows.scalars() for i in (ids or [])}
+    return {t for t in receipt_task_ids if str(t) in chained}
+
+
+async def list_locked(session: AsyncSession, user_id: uuid.UUID) -> list[dict]:
+    receipts = (
+        await session.execute(
+            select(Receipt, AITask)
+            .join(AITask, AITask.id == Receipt.ai_task_id)
+            .where(
+                AITask.user_id == user_id,
+                Receipt.needs_password.is_(True),
+                Receipt.file_path.is_not(None),
+                AITask.parsed_result["dismissed"].as_boolean().is_not(True),
+            )
+            .order_by(AITask.created_at.desc())
+            .limit(RETRY_CAP)
+        )
+    ).all()
+    statements = (
+        await session.execute(
+            select(HoldingImport)
+            .where(HoldingImport.user_id == user_id, HoldingImport.status == "needs_password")
+            .order_by(HoldingImport.created_at.desc())
+            .limit(RETRY_CAP)
+        )
+    ).scalars().all()
+    from_mail = await _mail_task_ids(session, user_id, [t.id for _, t in receipts])
+    items = [
+        {
+            "kind": "receipt",
+            "id": task.id,
+            "title": receipt.original_filename,
+            "source": "mail" if task.id in from_mail else "upload",
+            "sender_domain": None,
+            "received_at": task.created_at,
+        }
+        for receipt, task in receipts
+    ]
+    items += [
+        {
+            "kind": "statement",
+            "id": imp.id,
+            "title": imp.email_subject or imp.filename,
+            "source": "mail" if imp.source.startswith("email") else "upload",
+            "sender_domain": imp.sender_domain,
+            "received_at": imp.created_at,
+        }
+        for imp in statements
+    ]
+    items.sort(key=lambda i: i["received_at"], reverse=True)
+    return items[:RETRY_CAP]
+
+
+async def count_locked(session: AsyncSession, user_id: uuid.UUID) -> int:
+    return len(await list_locked(session, user_id))
+
+
+# ------------------------------------------------------------------ receipts
+
+
+async def _locked_receipt(
+    session: AsyncSession, user_id: uuid.UUID, task_id: uuid.UUID, *, skip_locked: bool = False
+) -> tuple[Receipt, AITask] | None:
+    stmt = (
+        select(Receipt, AITask)
+        .join(AITask, AITask.id == Receipt.ai_task_id)
+        .where(AITask.id == task_id, AITask.user_id == user_id, Receipt.needs_password.is_(True))
+        .with_for_update(of=Receipt, skip_locked=skip_locked)
+    )
+    row = (await session.execute(stmt)).first()
+    return None if row is None else (row[0], row[1])
+
+
+async def _open_receipt(session: AsyncSession, receipt: Receipt, task: AITask, attempt: str) -> Path | None:
+    """Try ``attempt`` on a locked receipt. On success: unprotected copy written, rows rewired and
+    the task re-queued (nothing committed). Returns the old protected file to delete after the
+    commit, or None when the password is wrong."""
+    src = Path(receipt.file_path).resolve() if receipt.file_path else None
+    if src is None or not _inside_receipts(src) or not await asyncio.to_thread(src.is_file):
+        raise Invalid("The file is no longer available")
+    dst = _copy_path(src)
+    try:
+        outcome = await asyncio.to_thread(_open_copy, str(src), str(dst), attempt)
+    except Exception as exc:  # noqa: BLE001 - corrupt or unsupported PDF
+        logger.warning("locked receipt %s: unreadable (%s)", task.id, exc.__class__.__name__)
+        raise Invalid("The PDF could not be read") from None
+    if outcome != _OPENED:
+        return None
+    receipt.file_path = str(dst)
+    receipt.needs_password = False
+    receipt.is_password_protected = True
+    receipt.password_used = "entered"
+    # Fresh start: the worker processes the unprotected copy like any new receipt.
+    task.parsed_result = None
+    task.status = "queued"
+    task.confidence = None
+    task.error_message = None
+    task.claimed_by = None
+    task.processed_at = None
+    task.matched_transaction_id = None
+    return src
+
+
+async def _drop_copy(copy: Path | None) -> None:
+    if copy is not None:
+        await asyncio.to_thread(copy.unlink, True)
+
+
+async def unlock_receipt(
+    session: AsyncSession, user_id: uuid.UUID, task_id: uuid.UUID, password: str, remember: bool
+) -> bool:
+    """Returns ``remembered``. A wrong password counts toward the shared hourly limit."""
+    now = datetime.now(timezone.utc)
+    await session.execute(text("SELECT pg_advisory_xact_lock(hashtext('unlock:' || :uid))"), {"uid": str(user_id)})
+    try:
+        await inv._unlock_gate(session, user_id, now)
+    except inv.InvestmentError as exc:
+        raise _wrap(exc) from None
+    found = await _locked_receipt(session, user_id, task_id)
+    if found is None:
+        raise NotFound("Document not found")
+    receipt, task = found
+    attempt = _attempt_of(password)
+    copy = _copy_path(Path(receipt.file_path).resolve()) if receipt.file_path else None
+    try:
+        old = await _open_receipt(session, receipt, task, attempt)
+        if old is None:
+            await inv._record_unlock_failure(session, user_id, now)  # commits; releases the locks
+            raise Invalid("Wrong password")
+        remembered = False
+        if remember:
+            try:
+                remembered = await secrets_service.upsert_secret(session, user_id, _kind_of(attempt), "receipt", attempt)
+            except secrets_service.SecretError:
+                remembered = False
+        await session.commit()
+    except BaseException:
+        await _drop_copy(copy)  # never leave an unprotected copy no row points at
+        raise
+    await inv.remove_file(old)
+    return remembered
+
+
+async def discard_receipt(session: AsyncSession, user_id: uuid.UUID, task_id: uuid.UUID) -> None:
+    found = await _locked_receipt(session, user_id, task_id)
+    if found is None:
+        raise NotFound("Document not found")
+    receipt, task = found
+    stored, receipt.file_path = receipt.file_path, None
+    receipt.needs_password = False
+    task.parsed_result = {
+        **(task.parsed_result or {}),
+        "dismissed": True,
+        "dismissed_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await session.commit()
+    if stored:
+        await inv.remove_file(stored)
+
+
+# ------------------------------------------------------------------ statements
+
+
+async def _open_statement(session: AsyncSession, imp: HoldingImport, attempt: str) -> Path | None:
+    """Try ``attempt`` on a locked statement; same success path as ``unlock_import`` (nothing
+    committed). Returns the stored file to delete after the commit, or None when it stays locked."""
+    path = Path(imp.file_path).resolve() if imp.file_path else None
+    if path is None or not _inside_receipts(path) or not await asyncio.to_thread(path.is_file):
+        return None
+    try:
+        parsed = await asyncio.to_thread(statement_parser.parse_statement_pdf, str(path), [("entered", attempt)])
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("locked statement %s: unreadable (%s)", imp.id, exc.__class__.__name__)
+        return None
+    if parsed.locked:
+        return None
+    await inv.create_statement_imports(
+        session,
+        imp.user_id,
+        parsed,
+        source=imp.source,
+        filename=imp.filename,
+        subject=imp.email_subject or "",
+        file_path=None,
+        fallback_as_of=imp.as_of,
+        sender_domain=imp.sender_domain,
+        existing=imp,
+    )
+    imp.file_path = None
+    return path
+
+
+# ------------------------------------------------------------------ the two endpoints' entry points
+
+
+async def unlock(
+    session: AsyncSession, user_id: uuid.UUID, kind: str, doc_id: uuid.UUID, password: str, remember: bool
+) -> dict:
+    if kind == "statement":
+        try:
+            imp, remembered = await inv.unlock_import(session, user_id, doc_id, password, remember)
+        except inv.InvestmentError as exc:
+            raise _wrap(exc) from None
+        state = imp.status
+    elif kind == "receipt":
+        remembered = await unlock_receipt(session, user_id, doc_id, password, remember)
+        state = "queued"
+    else:
+        raise NotFound("Document not found")
+    also = 0
+    if remember:
+        also = await retry_waiting(session, user_id, _attempt_of(password))
+    return {"kind": kind, "id": doc_id, "status": state, "remembered": remembered, "also_unlocked": also}
+
+
+async def discard(session: AsyncSession, user_id: uuid.UUID, kind: str, doc_id: uuid.UUID) -> None:
+    if kind == "statement":
+        try:
+            await inv.discard_import(session, user_id, doc_id)
+        except inv.InvestmentError as exc:
+            raise _wrap(exc) from None
+    elif kind == "receipt":
+        await discard_receipt(session, user_id, doc_id)
+    else:
+        raise NotFound("Document not found")
+
+
+# ------------------------------------------------------------------ retry on a saved password
+
+
+async def retry_waiting(session: AsyncSession, user_id: uuid.UUID, password: str) -> int:
+    """Try one new password against every document of this user still waiting (at most RETRY_CAP).
+    Those that open go through the normal pipeline. These tries never count as failures. Logs
+    counts only. Never raises: the password is already saved by the time this runs."""
+    if not password:
+        return 0
+    opened = 0
+    try:
+        waiting = await list_locked(session, user_id)
+        for item in waiting[:RETRY_CAP]:
+            if item["kind"] == "receipt":
+                found = await _locked_receipt(session, user_id, item["id"], skip_locked=True)
+                if found is None:
+                    continue
+                copy = _copy_path(Path(found[0].file_path).resolve()) if found[0].file_path else None
+                try:
+                    old = await _open_receipt(session, found[0], found[1], password)
+                    if old is not None:
+                        await session.commit()
+                        await inv.remove_file(old)
+                        opened += 1
+                except DocumentError:
+                    await session.rollback()
+                except BaseException:
+                    await session.rollback()
+                    await _drop_copy(copy)
+                    raise
+                else:
+                    if old is None:
+                        await session.rollback()
+                continue
+            else:
+                imp = (
+                    await session.execute(
+                        select(HoldingImport)
+                        .where(HoldingImport.id == item["id"], HoldingImport.user_id == user_id)
+                        .where(HoldingImport.status == "needs_password")
+                        .with_for_update(skip_locked=True)
+                    )
+                ).scalar_one_or_none()
+                if imp is None:
+                    continue
+                old = await _open_statement(session, imp, password)
+            if old is None:
+                await session.rollback()  # releases the row lock
+                continue
+            await session.commit()
+            await inv.remove_file(old)
+            opened += 1
+    except Exception as exc:  # noqa: BLE001
+        await session.rollback()
+        logger.warning("retry of waiting documents stopped (%s)", exc.__class__.__name__)
+    logger.info("saved password retried against waiting documents: %d opened", opened)
+    return opened

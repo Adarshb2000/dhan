@@ -1,68 +1,17 @@
 import { useState } from 'react'
-import { getImport, unlockImport } from '../../api/investments.js'
+import { Link } from 'react-router-dom'
+import { getImport } from '../../api/investments.js'
 import { useToast } from '../../context/ToastContext.jsx'
 import { formatDate } from '../../utils/format.js'
 
 const SOURCE_LABEL = { email_statement: 'Email statement', email_cas: 'Email CAS' }
 
-function errorText(err, fallback) {
-  const detail = err.response?.data?.detail
-  return typeof detail === 'string' ? detail : fallback
-}
-
-function UnlockRow({ item, onChanged }) {
-  const toast = useToast()
-  const [password, setPassword] = useState('')
-  const [remember, setRemember] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-
-  async function submit(e) {
-    e.preventDefault()
-    setBusy(true)
-    setError('')
-    try {
-      await unlockImport(item.id, { password, remember })
-      setPassword('')
-      toast.success('Statement unlocked')
-      onChanged()
-    } catch (err) {
-      setError(errorText(err, 'Could not unlock this statement.'))
-      setBusy(false)
-    }
-  }
-
-  return (
-    <form className="statement glass" onSubmit={submit} autoComplete="off">
-      <span className="statement__title">{item.email_subject || item.filename}</span>
-      <span className="statement__meta">Locked PDF · {item.filename}</span>
-      {error && <div className="form-error" role="alert">{error}</div>}
-      <label htmlFor={`unlock-${item.id}`}>PDF password (often your PAN in capitals)</label>
-      <input
-        id={`unlock-${item.id}`}
-        type="password"
-        autoComplete="new-password"
-        spellCheck={false}
-        value={password}
-        onChange={(e) => setPassword(e.target.value)}
-        required
-      />
-      <label className="statement__remember">
-        <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} /> Remember for future
-        statements
-      </label>
-      <button type="submit" className="btn btn-primary" disabled={busy || !password}>
-        {busy ? 'Unlocking…' : 'Unlock'}
-      </button>
-    </form>
-  )
-}
-
-export default function StatementsToReview({ imports, accounts, onOpen, onChanged }) {
+export default function StatementsToReview({ imports, lockedCount = 0, accounts, onOpen }) {
   const toast = useToast()
   const [opening, setOpening] = useState(null)
-  const shown = imports.filter((i) => i.status === 'pending_review' || i.status === 'needs_password')
-  if (shown.length === 0) return null
+  const shown = imports.filter((i) => i.status === 'pending_review')
+  const locked = lockedCount
+  if (shown.length === 0 && locked === 0) return null
 
   async function open(item) {
     setOpening(item.id)
@@ -79,10 +28,15 @@ export default function StatementsToReview({ imports, accounts, onOpen, onChange
     <section aria-label="Statements to review">
       <h2 className="dash__title">Statements to review</h2>
       <div className="statements">
-        {shown.map((item) =>
-          item.status === 'needs_password' ? (
-            <UnlockRow key={item.id} item={item} onChanged={onChanged} />
-          ) : (
+        {locked > 0 && (
+          <Link to="/review" className="statement glass">
+            <span className="statement__title">
+              {locked === 1 ? '1 document needs a password' : `${locked} documents need a password`}
+            </span>
+            <span className="statement__meta">Open Review to unlock</span>
+          </Link>
+        )}
+        {shown.map((item) => (
             <div key={item.id} className="statement glass">
               <span className="statement__title">{item.email_subject || item.filename}</span>
               <span className="statement__meta">
@@ -97,8 +51,7 @@ export default function StatementsToReview({ imports, accounts, onOpen, onChange
                 Review
               </button>
             </div>
-          ),
-        )}
+        ))}
       </div>
     </section>
   )

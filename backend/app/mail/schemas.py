@@ -20,6 +20,7 @@ class OutcomeOut(BaseModel):
     linked_transaction_id: uuid.UUID | None
     matched_transaction_id: uuid.UUID | None
     holding_import_ids: list[str]
+    needs_password: bool = False
 
 
 class MessageOut(BaseModel):

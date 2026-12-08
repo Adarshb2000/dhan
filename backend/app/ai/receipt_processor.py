@@ -407,11 +407,13 @@ async def process_receipt(
         read = await read_pdf(receipt.file_path, user.name, user.date_of_birth, ocr, rasterizer, stored)
         if read.secret_id is not None:
             await secrets_service.touch_used(session, task.user_id, read.secret_id)
-        receipt.is_password_protected = read.is_protected
-        receipt.password_used = read.pattern
-        result["is_password_protected"] = read.is_protected
-        result["password_pattern"] = read.pattern
+        # An unlocked copy (typed password) reads as unprotected now; keep what the unlock recorded.
+        receipt.is_password_protected = read.is_protected or receipt.is_password_protected
+        receipt.password_used = read.pattern or receipt.password_used
+        result["is_password_protected"] = receipt.is_password_protected
+        result["password_pattern"] = receipt.password_used
         if read.locked:
+            receipt.needs_password = True
             return done("pdf_locked")
         text = read.text
     else:

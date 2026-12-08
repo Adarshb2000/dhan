@@ -350,7 +350,7 @@ async def get_receipt_file(session: AsyncSession, user_id: uuid.UUID, task_id: u
             .where(AITask.id == task_id, AITask.user_id == user_id)
         )
     ).scalar_one_or_none()
-    if receipt is None:
+    if receipt is None or not receipt.file_path:
         raise AITaskNotFound("Receipt not found")
     path = Path(receipt.file_path).resolve()
     if not path.is_relative_to(_receipts_root().resolve()) or not await asyncio.to_thread(path.is_file):

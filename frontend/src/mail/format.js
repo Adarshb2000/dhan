@@ -13,6 +13,7 @@ export function formatWhen(iso) {
 // Where the status chip should lead, from the API's outcome object. Returns a path or null.
 export function outcomeLink(outcome) {
   if (!outcome) return null
+  if (outcome.needs_password) return '/review'
   const txn = outcome.linked_transaction_id || outcome.matched_transaction_id
   if (txn) return `/transactions/${txn}`
   if (outcome.holding_import_ids?.length) return '/portfolio'

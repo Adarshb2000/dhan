@@ -29,7 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.ai import service as ai_service
 from app.config import settings
 from app.mail import crypto, parsing
-from app.models import AITask, InboxMessage, MailAlias, User
+from app.models import AITask, HoldingImport, InboxMessage, MailAlias, Receipt, User
 from app.review.service import REASON_TEXT
 from app.secrets.crypto import secrets_enabled
 
@@ -288,11 +288,55 @@ _UNLINKED_SUMMARY = {
 }
 
 
-def outcome_of(task: AITask | None) -> dict | None:
+def _uuids(values) -> list[uuid.UUID]:
+    out = []
+    for v in values:
+        try:
+            out.append(uuid.UUID(str(v)))
+        except ValueError:
+            continue
+    return out
+
+
+async def locked_receipt_task_ids(session: AsyncSession, user_id: uuid.UUID, tasks: list[AITask | None]) -> set[str]:
+    """Ids (receipt task ids and statement import ids) chained from these email tasks that still
+    wait for a password. Two batched queries, scoped to the user."""
+    receipts, imports = [], []
+    for t in tasks:
+        result = (t.parsed_result or {}) if t is not None else {}
+        receipts += _uuids(result.get("receipt_task_ids", []))
+        imports += _uuids(result.get("holding_import_ids", []))
+    out: set[str] = set()
+    if receipts:
+        rows = await session.execute(
+            select(Receipt.ai_task_id)
+            .join(AITask, AITask.id == Receipt.ai_task_id)
+            .where(AITask.user_id == user_id, Receipt.ai_task_id.in_(receipts), Receipt.needs_password.is_(True))
+        )
+        out |= {str(i) for i in rows.scalars()}
+    if imports:
+        rows = await session.execute(
+            select(HoldingImport.id).where(
+                HoldingImport.user_id == user_id, HoldingImport.id.in_(imports), HoldingImport.status == "needs_password"
+            )
+        )
+        out |= {str(i) for i in rows.scalars()}
+    return out
+
+
+def _needs_password(task: AITask | None, locked: set[str] | None) -> bool:
+    if task is None or not locked:
+        return False
+    result = task.parsed_result or {}
+    return any(str(i) in locked for i in (*result.get("receipt_task_ids", []), *result.get("holding_import_ids", [])))
+
+
+def outcome_of(task: AITask | None, locked: set[str] | None = None) -> dict | None:
     if task is None:
         return None
     result = task.parsed_result or {}
     return {
+        "needs_password": _needs_password(task, locked),
         "task_status": task.status,
         "unlinked_reason": result.get("unlinked_reason"),
         "linked_transaction_id": task.linked_transaction_id,
@@ -301,7 +345,7 @@ def outcome_of(task: AITask | None) -> dict | None:
     }
 
 
-def summary_of(kind: str, status: str, task: AITask | None) -> str:
+def summary_of(kind: str, status: str, task: AITask | None, locked: set[str] | None = None) -> str:
     if kind == "forwarding_confirmation":
         return "Gmail forwarding confirmation"
     if task is None:
@@ -310,6 +354,8 @@ def summary_of(kind: str, status: str, task: AITask | None) -> str:
         return "Waiting to be processed" if task.status == "queued" else "Processing"
     if task.status == "failed":
         return "Processing failed"
+    if _needs_password(task, locked):
+        return "Needs a password"
     if task.linked_transaction_id is not None:
         return "Transaction created"
     if task.matched_transaction_id is not None:

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { listAccounts } from '../api/accounts.js'
+import { listLockedDocuments } from '../api/documents.js'
 import { getPortfolio, listImports, refreshPrices } from '../api/investments.js'
 import ImportModal from '../components/investments/ImportModal.jsx'
 import StatementsToReview from '../components/investments/StatementsToReview.jsx'
@@ -49,6 +50,7 @@ export default function Portfolio() {
   const [refreshing, setRefreshing] = useState(false)
   const [imports, setImports] = useState([])
   const [opened, setOpened] = useState(null)
+  const [lockedCount, setLockedCount] = useState(0)
 
   const load = useCallback(async () => {
     setError('')
@@ -57,10 +59,14 @@ export default function Portfolio() {
       setBrokers(accounts.filter((a) => a.type === 'brokerage' && a.is_active))
       setData(await getPortfolio(filter || undefined))
       try {
-        const [pending, locked] = await Promise.all([listImports('pending_review'), listImports('needs_password')])
-        setImports([...locked, ...pending])
+        setImports(await listImports('pending_review'))
       } catch {
         setImports([]) // the statements list is optional; the portfolio still renders
+      }
+      try {
+        setLockedCount((await listLockedDocuments()).length)
+      } catch {
+        setLockedCount(0)
       }
     } catch (err) {
       setError(err.response?.data?.detail || 'Could not load your portfolio.')
@@ -119,7 +125,7 @@ export default function Portfolio() {
               </button>
             </div>
 
-            <StatementsToReview imports={imports} accounts={brokers} onOpen={setOpened} onChanged={load} />
+            <StatementsToReview imports={imports} lockedCount={lockedCount} accounts={brokers} onOpen={setOpened} />
 
             {brokers.length > 1 && (
               <select aria-label="Account filter" value={filter} onChange={(e) => setFilter(e.target.value)}>

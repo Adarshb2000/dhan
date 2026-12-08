@@ -24,6 +24,10 @@ class SecretOut(BaseModel):
     last_used_at: datetime | None
 
 
+class SecretCreated(SecretOut):
+    unlocked_documents: int = 0  # waiting locked documents this password opened
+
+
 class SecretList(BaseModel):
     secrets_enabled: bool
     items: list[SecretOut]

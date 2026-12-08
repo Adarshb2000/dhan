@@ -6,7 +6,7 @@ const POLL_MS = 2000
 const MAX_ERRORS = 5
 
 const UNLINKED_TEXT = {
-  pdf_locked: 'The PDF is password protected and no known password worked.',
+  pdf_locked: 'This PDF is password protected. Enter its password in Review.',
   no_account: 'Receipt read, but no account could be determined. It needs a manual review.',
   not_transaction: 'This message does not report a transaction, so nothing was created.',
   no_text: 'No text could be read from this file.',
@@ -98,6 +98,11 @@ export default function UploadStatus({ taskId, onReset }) {
         <>
           <p className={`upload-status__title upload-status__title--${outcome.tone}`}>{outcome.title}</p>
           {outcome.detail && <p className="upload-status__detail">{outcome.detail}</p>}
+          {task?.parsed_result?.unlinked_reason === 'pdf_locked' && (
+            <Link to="/review" className="btn btn-ghost">
+              Go to Review
+            </Link>
+          )}
           {outcome.txId && (
             <Link to={`/transactions/${outcome.txId}`} className="btn btn-ghost">
               View transaction

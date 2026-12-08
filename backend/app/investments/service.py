@@ -487,7 +487,7 @@ async def unlock_import(
         sender_domain=imp.sender_domain,
         existing=imp,
     )
-    imp.file_path = None  # the parsed rows live in the DB; the encrypted original is deleted below
+    imp.file_path = None  # the parsed rows live in the DB; the stored file (protected by its own PDF password) is deleted below
     remembered = False
     if remember and parsed.protected and parsed.password:
         value = parsed.password

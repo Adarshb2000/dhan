@@ -16,9 +16,10 @@ function AddForm({ kind, title, hint, defaultLabel, disabled, onAdded }) {
     e.preventDefault()
     setSaving(true)
     try {
-      await addSecret({ kind, label: label.trim(), value: isPan ? value.trim().toUpperCase() : value })
+      const saved = await addSecret({ kind, label: label.trim(), value: isPan ? value.trim().toUpperCase() : value })
       setValue('')
       toast.success('Saved')
+      if (saved.unlocked_documents > 0) toast.success(`Opened ${saved.unlocked_documents} waiting ${saved.unlocked_documents === 1 ? 'document' : 'documents'}`)
       onAdded()
     } catch (err) {
       toast.fromError(err, 'Could not save.')
