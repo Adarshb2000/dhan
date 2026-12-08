@@ -120,7 +120,7 @@ async def _user_file_paths(session: AsyncSession, user_id: uuid.UUID) -> list[Pa
     """Everything the user left on disk: receipt/email directories per AI task, the
     per-user receipt upload directory, and stored receipt and statement files."""
     root = Path(settings.data_dir) / "receipts"
-    paths = [root / str(user_id)]
+    paths = [root / str(user_id), Path(settings.data_dir) / "mail-imports" / str(user_id)]
     task_ids = (await session.execute(select(AITask.id).where(AITask.user_id == user_id))).scalars().all()
     paths += [root / str(t) for t in task_ids]
     receipt_files = await session.execute(

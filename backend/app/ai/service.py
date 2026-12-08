@@ -203,8 +203,13 @@ async def build_email_task(
     decoded: list[tuple[str, bytes]],
     *,
     encrypt: bool = False,
+    received_at: datetime | None = None,
+    priority: int = 0,
 ) -> AITask:
     """Write the decoded attachments to disk and return a queued email AITask (not yet added to a session).
+
+    ``received_at`` (imported mail) is the date the transaction gets when the mail names none; without it
+    the task's creation time is used.
 
     On failure it removes whatever it wrote and raises StorageFull / InvalidAttachment for disk errors.
     The caller owns the directory once this returns: it must remove it if it then fails to commit.
@@ -215,10 +220,13 @@ async def build_email_task(
         attachments: list[dict] = []
         if decoded:
             attachments = await asyncio.to_thread(_write_files, directory, decoded)
-        raw = json.dumps({"from": from_, "subject": subject, "body": body, "attachments": attachments})
+        payload = {"from": from_, "subject": subject, "body": body, "attachments": attachments}
+        if received_at is not None:
+            payload["received_at"] = received_at.isoformat()
+        raw = json.dumps(payload)
         if encrypt:
             raw = ENCRYPTED_PREFIX + secrets_crypto.encrypt(raw).decode("ascii")
-        return AITask(id=task_id, user_id=user_id, type="email", status="queued", raw_input=raw)
+        return AITask(id=task_id, user_id=user_id, type="email", status="queued", raw_input=raw, priority=priority)
     except Exception as exc:
         await discard_email_files(task_id)
         _raise_storage_error(exc)
@@ -750,7 +758,8 @@ async def _process_message(
         fallback_description = f"SMS: {payload['sender']}"[:500]
         raw_description = payload["body"]
     elif task.type == "email":
-        received_at = _aware(task.created_at)
+        sent = payload.get("received_at")  # imported mail carries its own date
+        received_at = _aware(datetime.fromisoformat(sent)) if sent else _aware(task.created_at)
         fallback_description = (payload.get("subject") or f"Email: {payload.get('from', '')}")[:500]
         raw_description = f"{payload.get('subject', '')}\n{payload.get('body', '')}"
     else:  # pragma: no cover — enum prevents this
@@ -777,7 +786,7 @@ async def _process_message(
         parsed = await parse_sms(payload["sender"], payload["body"], received_at, llm)
     else:
         parsed = await parse_email(
-            payload.get("subject", ""), payload.get("body", ""), payload.get("attachments", []), llm
+            payload.get("subject", ""), payload.get("body", ""), payload.get("attachments", []), llm, received_at
         )
 
     result = parsed.to_dict()

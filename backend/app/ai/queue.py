@@ -30,7 +30,7 @@ async def claim_next(session: AsyncSession, worker_id: str) -> AITask | None:
     stmt = (
         select(AITask)
         .where(AITask.status == "queued")
-        .order_by(AITask.created_at, AITask.id)
+        .order_by(AITask.priority, AITask.created_at, AITask.id)
         .with_for_update(skip_locked=True)
         .limit(1)
     )

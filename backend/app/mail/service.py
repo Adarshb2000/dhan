@@ -16,7 +16,7 @@ import secrets
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from email.utils import parseaddr
+from email.utils import parseaddr, parsedate_to_datetime
 from typing import Literal
 
 from cryptography.hazmat.primitives import hashes
@@ -149,11 +149,51 @@ async def ingest_raw(
     if not mail_enabled():
         raise MailDisabled()
     recipient = await resolve_recipient(session, rcpt)
+    return await store_raw(session, recipient, raw, source=source, transport_tls=transport_tls)
+
+
+_EARLIEST = datetime(2000, 1, 1, tzinfo=timezone.utc)
+
+
+def received_from_date(date_header: str, now: datetime | None = None) -> datetime:
+    """The message's Date header as an aware datetime, clamped to 2000-01-01 .. now; now when missing
+    or unparseable. Used for imported mail, where "received" is when it was sent, not when it was imported."""
+    now = now or datetime.now(timezone.utc)
+    try:
+        when = parsedate_to_datetime(date_header)
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        when = when.astimezone(timezone.utc)
+    except (TypeError, ValueError, IndexError, OverflowError, AttributeError):
+        return now
+    return max(_EARLIEST, min(when, now))
+
+
+async def store_raw(
+    session: AsyncSession,
+    recipient: Recipient,
+    raw: bytes,
+    *,
+    source: Literal["smtp", "cloudflare", "import"],
+    transport_tls: str | None = None,
+    use_message_date: bool = False,
+) -> IngestResult:
+    """Seal and store one raw message for a resolved recipient (user, alias and mail key). Commits.
+
+    Raises TooLarge. ``use_message_date`` (imports) dates the Inbox row and the email AI task from the
+    message's Date header instead of the time of arrival. A message without a Message-ID gets a dedupe
+    key from its own bytes in that case, so re-running an import never stores it twice."""
     if len(raw) > settings.mail_max_bytes:
         raise TooLarge()
 
     parsed = await asyncio.to_thread(parsing.parse_mail, raw, settings.max_attachment_bytes)
-    id_hash = _dedupe_hash(parsed.message_id) if parsed.message_id else None
+    received_at = received_from_date(parsed.date) if use_message_date else None
+    if parsed.message_id:
+        id_hash = _dedupe_hash(parsed.message_id)
+    elif use_message_date:
+        id_hash = _dedupe_hash("sha256:" + hashlib.sha256(raw).hexdigest())
+    else:
+        id_hash = None
     if id_hash is not None:
         seen = await session.execute(
             select(InboxMessage.id).where(InboxMessage.user_id == recipient.user_id, InboxMessage.message_id_hash == id_hash)
@@ -183,6 +223,8 @@ async def ingest_raw(
             parsed.body[:MAX_AI_BODY],
             [(name, data) for name, _ctype, data in parsed.attachments],
             encrypt=True,
+            received_at=received_at,
+            priority=1 if use_message_date else 0,  # imported mail waits behind live work
         )
     inbox = InboxMessage(
         id=message_id,
@@ -195,9 +237,12 @@ async def ingest_raw(
         raw_sealed=raw_sealed,
         message_id_hash=id_hash,
         transport_tls=transport_tls,
+        source=source,
         ai_task_id=task.id if task is not None else None,
         status="queued" if task is not None else "ignored",
     )
+    if received_at is not None:
+        inbox.received_at = received_at
     try:
         if task is not None:
             session.add(task)

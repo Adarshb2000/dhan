@@ -242,3 +242,33 @@ a.inbox-chip {
   overflow-wrap: anywhere;
   user-select: all;
 }
+
+.import-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  margin: 0;
+  color: var(--text-primary);
+  font-size: var(--font-size-sm);
+}
+
+.import-reasons {
+  margin: 0;
+  padding-left: var(--space-5);
+  color: var(--text-secondary);
+  font-size: var(--font-size-xs);
+}
+
+.inbox-note-list {
+  margin: 0 0 var(--space-5);
+  padding-left: var(--space-5);
+  color: var(--text-secondary);
+  font-size: var(--font-size-sm);
+  line-height: 1.5;
+}
+
+.inbox-chip--import {
+  margin-left: var(--space-2);
+  color: var(--accent-cyan);
+  border-color: var(--accent-cyan);
+}

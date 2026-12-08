@@ -49,7 +49,7 @@ def _alembic(db_url: str, *args: str) -> subprocess.CompletedProcess:
 
 async def test_migrations_upgrade_downgrade_and_upgrade_again():
     versions = sorted(p.name for p in (BACKEND / "alembic" / "versions").glob("*.py"))
-    assert versions == ["0001_initial.py", "0002_user_setup_completed.py", "0003_receipt_needs_password.py", "0004_inbox_transport_tls.py", "0005_statement_imports.py", "0006_statement_pdf.py"]
+    assert versions == ["0001_initial.py", "0002_user_setup_completed.py", "0003_receipt_needs_password.py", "0004_inbox_transport_tls.py", "0005_statement_imports.py", "0006_statement_pdf.py", "0007_mail_imports.py"]
     db_url = await _scratch_db(create=True)
     try:
         for args in (("upgrade", "head"), ("check",), ("downgrade", "base")):

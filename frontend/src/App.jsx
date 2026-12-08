@@ -25,6 +25,7 @@ import Inbox from './pages/Inbox.jsx'
 import InboxMessage from './pages/InboxMessage.jsx'
 import Setup from './pages/Setup.jsx'
 import ConnectEmail from './pages/ConnectEmail.jsx'
+import ImportMail from './pages/ImportMail.jsx'
 
 function RequireAuth({ children }) {
   const { isAuthenticated, user } = useAuth()
@@ -124,6 +125,7 @@ export default function App() {
         <Route path="/processing" element={<Processing />} />
         <Route path="/inbox" element={<Inbox />} />
         <Route path="/inbox/connect" element={<ConnectEmail />} />
+        <Route path="/inbox/import" element={<ImportMail />} />
         <Route path="/inbox/:id" element={<InboxMessage />} />
         <Route path="/more" element={<More />} />
         <Route path="/settings" element={<Settings />} />

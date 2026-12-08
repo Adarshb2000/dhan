@@ -14,8 +14,9 @@ from app.auth.schemas import MailKeyOut
 from app.config import settings
 from app.database import get_db
 from app.dependencies import get_active_user
-from app.mail import keys, service
-from app.mail.schemas import AddressOut, CursorOut, DeleteAllRequest, MessageOut, MessagePage, OutcomeOut, RawOut
+from app.ai import limits
+from app.mail import importer, keys, service
+from app.mail.schemas import AddressOut, CursorOut, ChunkOut, DeleteAllRequest, ImportOut, ImportStart, MessageOut, MessagePage, OutcomeOut, RawOut
 from app.models import User
 
 logger = logging.getLogger(__name__)
@@ -88,6 +89,7 @@ async def list_messages(
                 outcome=OutcomeOut(**outcome) if outcome else None,
                 summary=service.summary_of(msg.kind, msg.status, task, waiting),
                 transport_tls=msg.transport_tls,
+                source=msg.source,
             )
         )
     return MessagePage(
@@ -127,6 +129,116 @@ async def delete_all_messages(
 ) -> Response:
     await service.delete_all_messages(session, user)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# --------------------------------------------------------------------------- import old mail
+
+
+def _import_out(row) -> ImportOut:
+    out = ImportOut.model_validate(row)
+    out.uploaded_bytes = importer.uploaded_bytes(row)
+    return out
+
+
+@router.post("/imports", response_model=ImportOut, status_code=status.HTTP_201_CREATED)
+async def start_import(
+    data: ImportStart, user: User = Depends(get_active_user), session: AsyncSession = Depends(get_db)
+) -> ImportOut:
+    """Declare an upload (one .mbox, or up to 500 .eml files, with their sizes). The files follow in chunks
+    (PUT .../files/{n}) and POST .../complete queues the job."""
+    if not service.mail_enabled():
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Mail is not enabled")
+    try:
+        row = await importer.start_import(
+            session, user, data.kind, [f.size for f in data.files], data.total_bytes, limits.MAIL_IMPORT_MAX_BYTES
+        )
+    except importer.NoMailKey:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Open Inbox, Connect email first") from None
+    except importer.ImportBusy:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="An import is already running") from None
+    except importer.BadUpload:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Choose one .mbox file, or up to 500 .eml files"
+        ) from None
+    except importer.UploadTooLarge:
+        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="The files are too large") from None
+    return _import_out(row)
+
+
+@router.put("/imports/{import_id}/files/{n}", response_model=ChunkOut)
+async def put_chunk(
+    import_id: uuid.UUID,
+    n: int,
+    request: Request,
+    offset: int = Query(ge=0),
+    user: User = Depends(get_active_user),
+    session: AsyncSession = Depends(get_db),
+):
+    """One chunk (at most 16 MiB) of file n, appended at ``offset``. A wrong offset is 409 with the size
+    the server has, so the client can carry on from there."""
+    limit = limits.MAIL_IMPORT_CHUNK_MAX
+    declared = request.headers.get("content-length")
+    if declared and declared.isdigit() and int(declared) > limit:
+        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="Chunk too large")
+    chunks: list[bytes] = []
+    size = 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > limit:
+            raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="Chunk too large")
+        chunks.append(chunk)
+    try:
+        stored = await importer.append_chunk(session, user.id, import_id, n, offset, b"".join(chunks))
+    except importer.ImportNotFound:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Import not found") from None
+    except importer.WrongState:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This import is not accepting files") from None
+    except importer.UploadTooLarge:
+        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="More data than declared") from None
+    except importer.OffsetMismatch as exc:
+        return JSONResponse({"detail": "Wrong offset", "size": exc.size}, status_code=status.HTTP_409_CONFLICT)
+    return ChunkOut(size=stored)
+
+
+@router.post("/imports/{import_id}/complete", response_model=ImportOut, status_code=status.HTTP_202_ACCEPTED)
+async def complete_import(
+    import_id: uuid.UUID, user: User = Depends(get_active_user), session: AsyncSession = Depends(get_db)
+) -> ImportOut:
+    try:
+        return _import_out(await importer.complete_import(session, user.id, import_id))
+    except importer.ImportNotFound:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Import not found") from None
+    except importer.WrongState:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This import is not accepting files") from None
+    except importer.BadUpload:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="The upload is not complete") from None
+
+
+@router.get("/imports", response_model=list[ImportOut])
+async def list_imports(user: User = Depends(get_active_user), session: AsyncSession = Depends(get_db)) -> list[ImportOut]:
+    return [_import_out(r) for r in await importer.list_imports(session, user.id)]
+
+
+@router.get("/imports/{import_id}", response_model=ImportOut)
+async def get_import(
+    import_id: uuid.UUID, user: User = Depends(get_active_user), session: AsyncSession = Depends(get_db)
+) -> ImportOut:
+    try:
+        return _import_out(await importer.get_import(session, user.id, import_id))
+    except importer.ImportNotFound:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Import not found") from None
+
+
+@router.post("/imports/{import_id}/cancel", response_model=ImportOut)
+async def cancel_import(
+    import_id: uuid.UUID, user: User = Depends(get_active_user), session: AsyncSession = Depends(get_db)
+) -> ImportOut:
+    try:
+        return _import_out(await importer.cancel_import(session, user.id, import_id))
+    except importer.ImportNotFound:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Import not found") from None
+    except importer.NotCancellable:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This import has already finished") from None
 
 
 # --------------------------------------------------------------------------- Cloudflare inbound

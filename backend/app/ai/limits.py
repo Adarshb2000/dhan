@@ -8,9 +8,13 @@ with a 413.
 """
 
 import json
+import re
 
 EMAIL_PATH = "/ai/email"
 RECEIPT_PATH = "/ai/receipt"
+MAIL_IMPORT_MAX_BYTES = 500 * 1024 * 1024  # total of the uploaded export files
+MAIL_IMPORT_CHUNK_MAX = 16 * 1024 * 1024  # one PUT /mail/imports/{id}/files/{n} body
+_MAIL_CHUNK_PATH = re.compile(r"^/mail/imports/[0-9a-fA-F-]{36}/files/\d{1,4}$")
 FOUR_MIB = 4 * 1024 * 1024
 ONE_MIB = 1024 * 1024
 
@@ -28,7 +32,9 @@ def receipt_body_limit() -> int:
     return settings.max_attachment_bytes + ONE_MIB
 
 
-def _limit_for(path: str) -> int | None:
+def _limit_for(path: str, method: str = "POST") -> int | None:
+    if method == "PUT":
+        return MAIL_IMPORT_CHUNK_MAX + ONE_MIB if _MAIL_CHUNK_PATH.match(path) else None
     if path == EMAIL_PATH:
         return email_body_limit()
     if path == RECEIPT_PATH:
@@ -52,7 +58,11 @@ class EmailBodyLimitMiddleware:
         self.app = app
 
     async def __call__(self, scope, receive, send):
-        limit = _limit_for(scope["path"]) if scope["type"] == "http" and scope["method"] == "POST" else None
+        limit = (
+            _limit_for(scope["path"], scope["method"])
+            if scope["type"] == "http" and scope["method"] in ("POST", "PUT")
+            else None
+        )
         if limit is None:
             await self.app(scope, receive, send)
             return

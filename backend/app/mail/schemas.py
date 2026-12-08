@@ -34,6 +34,7 @@ class MessageOut(BaseModel):
     outcome: OutcomeOut | None
     summary: str
     transport_tls: str | None = None
+    source: str | None = None
 
 
 class CursorOut(BaseModel):
@@ -53,3 +54,35 @@ class RawOut(BaseModel):
 
 class DeleteAllRequest(BaseModel):
     confirm: Literal["delete all"]
+
+
+class ImportFile(BaseModel):
+    size: int
+
+
+class ImportStart(BaseModel):
+    kind: Literal["mbox", "eml"]
+    files: list[ImportFile]
+    total_bytes: int
+
+
+class ChunkOut(BaseModel):
+    size: int  # bytes of the file stored so far
+
+
+class ImportOut(BaseModel):
+    id: uuid.UUID
+    status: str  # uploading, queued, running, done, failed, cancelled
+    kind: str = "mbox"
+    file_sizes: list[int] = []
+    uploaded_bytes: list[int] | None = None  # while uploading: bytes stored per file
+    total: int
+    stored: int
+    duplicate: int
+    skipped: int
+    skipped_reasons: dict[str, int]
+    error: str | None
+    created_at: datetime
+    finished_at: datetime | None
+
+    model_config = {"from_attributes": True}

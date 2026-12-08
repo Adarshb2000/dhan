@@ -434,7 +434,7 @@ async def test_plaintext_sender_and_subject_appear_in_no_inbox_column(client, se
         assert b"Zebra" not in blob and b"zebra-quartz" not in blob and subject.encode() not in blob, name
     assert set(row) == {
         "id", "user_id", "alias_id", "received_at", "size_bytes", "key_id", "kind", "meta_sealed",
-        "raw_sealed", "message_id_hash", "transport_tls", "ai_task_id", "status",
+        "raw_sealed", "message_id_hash", "transport_tls", "source", "ai_task_id", "status",
     }
     priv = private_key_of(u["mail_key"], PW)
     original = make_mail  # the sealed raw part holds the gzip of the original bytes

@@ -39,3 +39,80 @@ export async function deleteMailMessage(id) {
 export async function deleteAllMail() {
   await api.delete('/mail/messages', { data: { confirm: 'delete all' } })
 }
+
+// Import old mail. The export is sent in chunks (a proxy in front of paisa limits one request to about 25 MB):
+// declare the files, PUT each file in pieces, then complete. A piece that fails (network, 5xx) is tried again
+// up to 3 times; a 409 says how many bytes the server really has, and the upload carries on from there.
+export const IMPORT_MAX_BYTES = 500 * 1024 * 1024
+export const CHUNK_BYTES = 8 * 1024 * 1024
+const ATTEMPTS = 3
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+export function importKind(files) {
+  return files.length === 1 && files[0].name.toLowerCase().endsWith('.mbox') ? 'mbox' : 'eml'
+}
+
+export async function startMailImport(files) {
+  const { data } = await api.post('/mail/imports', {
+    kind: importKind(files),
+    files: files.map((f) => ({ size: f.size })),
+    total_bytes: files.reduce((sum, f) => sum + f.size, 0),
+  })
+  return data
+}
+
+async function putChunk(id, n, offset, blob, signal, onSent) {
+  let lastError
+  for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
+    try {
+      const { data } = await api.put(`/mail/imports/${id}/files/${n}`, blob, {
+        params: { offset },
+        headers: { 'Content-Type': 'application/octet-stream' },
+        timeout: 120000,
+        signal,
+        onUploadProgress: (e) => onSent?.(Math.min(e.loaded, blob.size)),
+      })
+      return data.size
+    } catch (err) {
+      if (signal?.aborted) throw err
+      const status = err.response?.status
+      // The server already has more (or less) than we thought: carry on from what it has.
+      if (status === 409 && typeof err.response?.data?.size === 'number') return { resumeAt: err.response.data.size }
+      if (status && status < 500) throw err // a refusal, not a glitch
+      lastError = err
+      await sleep(500 * 2 ** attempt)
+    }
+  }
+  throw lastError
+}
+
+// Sends every missing byte of `files` for import `id`. `have` is the bytes already stored per file (from
+// startMailImport or GET /mail/imports). onProgress gets 0-100 over the total.
+export async function sendMailImportFiles({ id, files, have, onProgress, signal }) {
+  const total = files.reduce((sum, f) => sum + f.size, 0) || 1
+  const stored = files.map((_, n) => have?.[n] || 0)
+  const report = (extra = 0) => onProgress?.(Math.min(100, Math.round(((stored.reduce((a, b) => a + b, 0) + extra) / total) * 100)))
+  report()
+  for (let n = 0; n < files.length; n++) {
+    while (stored[n] < files[n].size) {
+      const blob = files[n].slice(stored[n], stored[n] + CHUNK_BYTES)
+      const result = await putChunk(id, n, stored[n], blob, signal, (sent) => report(sent))
+      if (typeof result === 'object') stored[n] = result.resumeAt
+      else stored[n] = result
+      report()
+    }
+  }
+  const { data } = await api.post(`/mail/imports/${id}/complete`)
+  return data
+}
+
+export async function listMailImports({ signal } = {}) {
+  const { data } = await api.get('/mail/imports', { signal })
+  return data
+}
+
+export async function cancelMailImport(id) {
+  const { data } = await api.post(`/mail/imports/${id}/cancel`)
+  return data
+}

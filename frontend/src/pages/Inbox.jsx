@@ -25,9 +25,14 @@ export default function Inbox() {
     <div className="page-container">
       <div className="inbox-header">
         <h1 className="section-title">Inbox</h1>
-        <Link to="/inbox/connect" className="btn btn-ghost">
-          Connect email
-        </Link>
+        <div className="inbox-actions">
+          <Link to="/inbox/import" className="btn btn-ghost">
+            Import old mail
+          </Link>
+          <Link to="/inbox/connect" className="btn btn-ghost">
+            Connect email
+          </Link>
+        </div>
       </div>
       <MailKeyGate>{(mailKey) => <InboxList mailKey={mailKey} />}</MailKeyGate>
     </div>
@@ -221,7 +226,10 @@ function MessageRow({ item, meta, confirming, onAskDelete, onCancel, onDelete })
           </Link>
         </>
       )}
-      <span className="inbox-row__meta">{formatWhen(item.received_at)}</span>
+      <span className="inbox-row__meta">
+        {formatWhen(item.received_at)}
+        {item.source === 'import' && <span className="inbox-chip inbox-chip--import"> Imported</span>}
+      </span>
       <div className="inbox-row__foot">
         {link ? (
           <Link to={link} className="inbox-chip">

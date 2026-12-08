@@ -20,6 +20,7 @@ from app.ai.ocr.base import OCRProvider
 from app.ai.service import cleanup_mail_attachments, is_mail_origin, process_task
 from app.config import settings
 from app.investments import scheduler as price_scheduler
+from app.mail import importer as mail_importer
 from app.investments.service import remove_file
 
 logger = logging.getLogger("ai-worker")
@@ -116,10 +117,44 @@ async def main() -> None:
 
     start_price_job(startup=True)
 
+    # Mail imports run here, in the background, next to the AI queue: this process shares the data volume
+    # with the backend (the uploaded files), already owns background jobs, and a backend restart never
+    # interrupts one. A worker restart requeues them; stored messages are skipped as duplicates.
+    import_task: asyncio.Task | None = None
+    last_import_check = 0.0
+    last_import_sweep = loop_time()
+    try:
+        requeued = await mail_importer.requeue_running(async_session_maker, stale_only=not settings.ai_worker_single_instance)
+        if requeued:
+            logger.info("requeued %d mail import(s) left running by a previous run", requeued)
+        await mail_importer.sweep_files(async_session_maker)
+    except Exception:  # noqa: BLE001
+        logger.exception("mail import recovery failed")
+
+    def start_import_job() -> None:
+        nonlocal import_task
+        if import_task is not None and not import_task.done():
+            return
+        import_task = asyncio.create_task(mail_importer.run_pending(async_session_maker))
+
     while not shutdown.is_set():
         if loop_time() - last_price_check >= price_check_every:
             last_price_check = loop_time()
             start_price_job(startup=False)
+        if loop_time() - last_import_check >= 10.0:
+            last_import_check = loop_time()
+            if not settings.ai_worker_single_instance:  # another worker may have died mid-import
+                try:
+                    await mail_importer.requeue_running(async_session_maker, stale_only=True)
+                except Exception:  # noqa: BLE001
+                    logger.exception("mail import stale sweep failed")
+            start_import_job()
+        if loop_time() - last_import_sweep >= 600.0:
+            last_import_sweep = loop_time()
+            try:
+                await mail_importer.sweep_files(async_session_maker)
+            except Exception:  # noqa: BLE001
+                logger.exception("mail import file sweep failed")
         try:
             worked = await run_once(async_session_maker, worker_id, llm, ocr)
         except Exception:  # noqa: BLE001 — keep looping through transient DB errors
@@ -140,6 +175,8 @@ async def main() -> None:
             pass
     if price_task is not None and not price_task.done():
         price_task.cancel()
+    if import_task is not None and not import_task.done():
+        import_task.cancel()  # the import stays 'running' and is requeued at the next start
     logger.info("ai-worker shutting down")
 
 

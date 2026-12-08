@@ -1,6 +1,7 @@
 """Email parsing: strip HTML (stdlib), extract via the LLM, flag receipt attachments."""
 
 import re
+from datetime import datetime
 from html.parser import HTMLParser
 
 from app.ai.llm.base import LLMProvider
@@ -52,10 +53,12 @@ _SYSTEM = "You extract structured transaction data from payment / bank emails."
 
 
 async def parse_email(
-    subject: str, body: str, attachments: list[dict], llm: LLMProvider
+    subject: str, body: str, attachments: list[dict], llm: LLMProvider, received_at: datetime | None = None
 ) -> ParsedTxn:
     text = strip_html(body)[:PROMPT_BODY_LIMIT]
-    prompt = f"{LLM_FIELDS_PROMPT}\n\nSubject: {subject}\nBody: {text}"
+    # Like the SMS prompt: a date without a year resolves to the year the mail arrived (old imported mail).
+    received = f"Received: {received_at.isoformat()}\n" if received_at is not None else ""
+    prompt = f"{LLM_FIELDS_PROMPT}\n\n{received}Subject: {subject}\nBody: {text}"
     parsed = await extract_with_llm(llm, prompt, _SYSTEM, raw_text=f"{subject}\n{text}", subject=subject)
     parsed.attachments = attachments
     parsed.has_receipt_attachment = any(is_receipt_attachment(a) for a in attachments)

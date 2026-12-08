@@ -21,6 +21,7 @@ from sqlalchemy import (
     Integer,
     LargeBinary,
     MetaData,
+    SmallInteger,
     Numeric,
     String,
     Table,
@@ -337,12 +338,15 @@ class AITask(Base):
         Index("ix_ai_tasks_user_id", "user_id"),
         Index("ix_ai_tasks_status", "status"),
         Index("ix_ai_tasks_queued", "status", "created_at"),
+        Index("ix_ai_tasks_queue_order", "status", "priority", "created_at"),
         Index("ix_ai_tasks_statement_import_id", "statement_import_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=_uuid)
     user_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     type: Mapped[str] = mapped_column(Enum("sms", "email", "receipt", "statement_page", name="ai_task_type"), nullable=False)
+    # Claim order: lower first. 0 for live work, 1 for bulk (imported mail), so an import never delays a live SMS.
+    priority: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0, server_default=text("0"))
     raw_input: Mapped[str | None] = mapped_column(Text, nullable=True)
     parsed_result: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     status: Mapped[str] = mapped_column(
@@ -624,6 +628,8 @@ class InboxMessage(Base):
     # TLS version negotiated by the sending server ("TLSv1.3"), "none" for plain SMTP, NULL when the
     # message did not arrive over SMTP (Cloudflare Worker) or predates this column. Plain metadata.
     transport_tls: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # How the message got here: "smtp", "cloudflare" or "import" (an exported mailbox). NULL on older rows.
+    source: Mapped[str | None] = mapped_column(String(16), nullable=True)
     ai_task_id: Mapped[uuid.UUID | None] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("ai_tasks.id", ondelete="SET NULL"), nullable=True
     )
@@ -632,3 +638,30 @@ class InboxMessage(Base):
         nullable=False,
         default="stored",
     )
+
+
+class MailImport(Base):
+    """One import of old mail from an uploaded export (.mbox or .eml files). Counters and fixed reason
+    texts only: no file names, no addresses, no content. The uploaded files live under
+    DATA_DIR/mail-imports/{user}/{id}/ until the job ends."""
+
+    __tablename__ = "mail_imports"
+    __table_args__ = (Index("ix_mail_imports_user_created", "user_id", text("created_at DESC")),)
+
+    id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=_uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    # uploading, queued, running, done, failed, cancelled
+    status: Mapped[str] = mapped_column(String(10), nullable=False, default="queued")
+    kind: Mapped[str] = mapped_column(String(4), nullable=False, default="mbox", server_default=text("'mbox'"))  # mbox or eml
+    file_sizes: Mapped[list] = mapped_column(JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb"))  # declared bytes per file
+    total: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
+    stored: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
+    duplicate: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
+    skipped: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
+    skipped_reasons: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb"))
+    # Messages already handled (counters are flushed together with it), so a restart resumes here.
+    position: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
+    error: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

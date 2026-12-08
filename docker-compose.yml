@@ -104,6 +104,7 @@ services:
       OPENAI_COMPAT_BASE_URL: ${OPENAI_COMPAT_BASE_URL:-https://openrouter.ai/api/v1}
       OPENAI_COMPAT_API_KEY: ${OPENAI_COMPAT_API_KEY:-}
       OPENAI_COMPAT_MODEL: ${OPENAI_COMPAT_MODEL:-}
+      MAIL_MAX_BYTES: ${MAIL_MAX_BYTES:-26214400}
       MAX_ATTACHMENT_BYTES: ${MAX_ATTACHMENT_BYTES:-10485760}
       SECRETS_KEY: ${SECRETS_KEY:-}
       INVESTMENT_SENDER_DOMAINS: ${INVESTMENT_SENDER_DOMAINS:-zerodha.com,zerodha.net,groww.in,cdslindia.com,cdslstatement.com,nsdl.co.in,nsdl.com,camsonline.com,kfintech.com,upstox.com,angelone.in}
