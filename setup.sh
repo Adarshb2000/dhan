@@ -1,32 +1,60 @@
 #!/bin/sh
-# First-time setup for a self-hosted Paisa: creates .env with generated secrets.
+# Installer for a self-hosted Paisa: checks the host, asks a few questions, writes .env
+# (with generated secrets) and starts the stack.
 #
-#   ./setup.sh && docker compose up -d --build
+#   ./setup.sh
 #
-# Safe to re-run. On an existing .env it only fills secrets that are empty or still
-# the example placeholder, and never touches POSTGRES_PASSWORD or DATABASE_URL (the
-# database volume was initialised with them). Secret values are never printed.
+# Safe to re-run: it shows your current answers and lets you keep them, change them or
+# update Paisa. It never changes POSTGRES_PASSWORD or DATABASE_URL of an existing .env
+# (the database volume was initialised with them) and never prints secrets.
+#
+# Prompts are read from /dev/tty, so this also works as `curl ... | sh` via install.sh.
+# Without a terminal (or with PAISA_NONINTERACTIVE=1) answers come from environment
+# variables, then from the existing .env, then from defaults:
+#   PAISA_URL, PAISA_CLOUDFLARE (yes|no), PAISA_PROXY_MODE (none|caddy|host|docker|custom),
+#   PAISA_TRUSTED_PROXIES (docker, custom), PAISA_LLM (local|remote), PAISA_LLM_URL,
+#   PAISA_LLM_KEY, PAISA_LLM_MODEL, PAISA_ADMIN_PASSWORD, PAISA_ACTION (keep|change|update)
+# Other switches: PAISA_CF_IPS_FILE (read Cloudflare ranges from a file instead of
+# downloading them), PAISA_SKIP_UP=1 (write .env only: no Docker checks, no start).
 set -eu
 
 cd "$(dirname "$0")"
 
 JWT_PLACEHOLDER="your-super-secret-jwt-key-change-in-production"
+DOCKER_INSTALL_URL="https://docs.docker.com/engine/install/"
+# Cloudflare's published ranges (https://www.cloudflare.com/ips-v4 and ips-v6), copied on
+# 2026-12-08. Used only when the live lists cannot be downloaded.
+CF_FALLBACK="173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 141.101.64.0/18 108.162.192.0/18 190.93.240.0/20 188.114.96.0/20 197.234.240.0/22 198.41.128.0/17 162.158.0.0/15 104.16.0.0/13 104.24.0.0/14 172.64.0.0/13 131.0.72.0/22 2400:cb00::/32 2606:4700::/32 2803:f800::/32 2405:b500::/32 2405:8100::/32 2a06:98c0::/29 2c0f:f248::/32"
 TMP=""
 STTY_SAVED=""
+ANS=""
 
 cleanup() {
-  if [ -n "$STTY_SAVED" ]; then stty "$STTY_SAVED" 2>/dev/null || true; fi
+  if [ -n "$STTY_SAVED" ]; then stty "$STTY_SAVED" 2>/dev/null </dev/tty || true; fi
   if [ -n "$TMP" ]; then rm -f "$TMP"; fi
 }
 trap cleanup EXIT
 trap 'cleanup; exit 130' INT
 trap 'cleanup; exit 143' TERM
 
-command -v openssl >/dev/null 2>&1 || { echo "setup.sh needs openssl." >&2; exit 1; }
+die() { echo "setup.sh: $*" >&2; exit 1; }
 
-# get_val KEY: current value in .env (empty if missing).
+NONINT=0
+if [ "${PAISA_NONINTERACTIVE:-0}" = "1" ]; then
+  NONINT=1
+elif ! (: </dev/tty) 2>/dev/null; then
+  NONINT=1
+fi
+
+# --- .env helpers ----------------------------------------------------------------------
+
+# get_val KEY: current value in .env (empty if missing), surrounding single quotes removed.
 get_val() {
-  grep -E "^$1=" .env | head -n 1 | cut -d= -f2- || true
+  _v=$(grep -E "^$1=" .env | head -n 1 | cut -d= -f2- || true)
+  case $_v in
+    \'*\') _v=${_v#\'}; _v=${_v%\'} ;;
+  esac
+  printf '%s' "$_v"
 }
 
 # set_val KEY VALUE: replace the KEY= line (or append one). The value goes through
@@ -66,11 +94,554 @@ is_quotable() {
 rand_hex() { openssl rand -hex "$1"; }
 fernet_key() { openssl rand -base64 32 | tr '+/' '-_' | tr -d '\n'; }
 
-INTERACTIVE=0
-if [ -t 0 ]; then INTERACTIVE=1; fi
+has_profile() {
+  case ",$(get_val COMPOSE_PROFILES)," in
+    *",$1,"*) return 0 ;;
+  esac
+  return 1
+}
+
+guide_url() {
+  _repo=${PAISA_REPO:-}
+  case $_repo in
+    ""|*OWNER*) echo "docs/selfhost/$1" ;;
+    *) echo "${_repo%.git}/blob/${PAISA_REF:-main}/docs/selfhost/$1" ;;
+  esac
+}
+
+# --- prompts ---------------------------------------------------------------------------
+
+env_answer() { eval "printf '%s' \"\${$1-}\""; }
+
+# ask PROMPT DEFAULT ENVNAME: sets ANS. Interactive: prompt with the default on /dev/tty.
+# Not interactive: the PAISA_* variable ENVNAME, else DEFAULT.
+ask() {
+  if [ "$NONINT" -eq 1 ]; then
+    ANS=$(env_answer "$3")
+    [ -n "$ANS" ] || ANS=$2
+    return 0
+  fi
+  if [ -n "$2" ]; then printf '%s [%s]: ' "$1" "$2"; else printf '%s: ' "$1"; fi
+  IFS= read -r ANS </dev/tty || ANS=""
+  [ -n "$ANS" ] || ANS=$2
+}
+
+# ask_secret PROMPT ENVNAME: like ask, but input is not echoed and there is no default.
+ask_secret() {
+  if [ "$NONINT" -eq 1 ]; then
+    ANS=$(env_answer "$2")
+    return 0
+  fi
+  printf '%s: ' "$1"
+  STTY_SAVED=$(stty -g 2>/dev/null </dev/tty || true)
+  stty -echo 2>/dev/null </dev/tty || true
+  IFS= read -r ANS </dev/tty || ANS=""
+  if [ -n "$STTY_SAVED" ]; then stty "$STTY_SAVED" 2>/dev/null </dev/tty || true; STTY_SAVED=""; fi
+  echo
+}
+
+# bad MESSAGE: an invalid answer. Fatal without a terminal; otherwise print it and let
+# the caller ask again.
+bad() {
+  if [ "$NONINT" -eq 1 ]; then die "$1"; fi
+  echo "$1"
+}
+
+# yes_no ANS: true for yes-like answers.
+is_yes() {
+  case $1 in
+    [Yy]|[Yy][Ee][Ss]|true|1) return 0 ;;
+  esac
+  return 1
+}
+
+# --- CIDR lists ------------------------------------------------------------------------
+
+# cidr_list LIST: validates comma/space separated IPs/CIDRs with the same checker nginx
+# uses (nginx-real-ip.sh). Prints the valid entries comma-joined; fails when any entry
+# is invalid or none is given.
+cidr_list() {
+  _out=$(mktemp)
+  _err=$(REAL_IP_CONF="$_out" TRUSTED_PROXIES="$1" TRUSTED_PROXIES_CF="" sh ./nginx-real-ip.sh 2>&1 >/dev/null) || { rm -f "$_out"; return 1; }
+  _list=$(sed -n 's/^set_real_ip_from \(.*\);$/\1/p' "$_out" | paste -sd, -)
+  rm -f "$_out"
+  [ -z "$_err" ] || return 1
+  [ -n "$_list" ] || return 1
+  if command -v python3 >/dev/null 2>&1; then
+    printf '%s' "$_list" | python3 -c 'import ipaddress, sys
+for x in sys.stdin.read().split(","):
+    ipaddress.ip_network(x, strict=False)' 2>/dev/null || return 1
+  fi
+  printf '%s' "$_list"
+}
+
+# fetch_cf_ranges: Cloudflare's ranges, comma-joined. Live lists when reachable and valid,
+# otherwise the list embedded above (with a warning).
+fetch_cf_ranges() {
+  _raw=""
+  if [ -n "${PAISA_CF_IPS_FILE:-}" ]; then
+    _raw=$(cat "$PAISA_CF_IPS_FILE" 2>/dev/null || true)
+  elif command -v curl >/dev/null 2>&1; then
+    _v4=$(curl -fsSL --max-time 15 https://www.cloudflare.com/ips-v4 2>/dev/null || true)
+    _v6=$(curl -fsSL --max-time 15 https://www.cloudflare.com/ips-v6 2>/dev/null || true)
+    if [ -n "$_v4" ] && [ -n "$_v6" ]; then _raw="$_v4
+$_v6"; fi
+  elif command -v wget >/dev/null 2>&1; then
+    _v4=$(wget -qO- -T 15 https://www.cloudflare.com/ips-v4 2>/dev/null || true)
+    _v6=$(wget -qO- -T 15 https://www.cloudflare.com/ips-v6 2>/dev/null || true)
+    if [ -n "$_v4" ] && [ -n "$_v6" ]; then _raw="$_v4
+$_v6"; fi
+  fi
+  if [ -n "$_raw" ] && _list=$(cidr_list "$(printf '%s' "$_raw" | tr -s '\r\n' ' ')"); then
+    printf '%s' "$_list"
+    return 0
+  fi
+  echo "Warning: could not download or validate Cloudflare's IP ranges; using the list built into setup.sh (copied 2026-12-08). Re-run setup.sh later to refresh it." >&2
+  cidr_list "$CF_FALLBACK"
+}
+
+# --- detection (only offered as a default answer) ---------------------------------------
+
+DET_CF=""; CF_CACHE=""
+DOMAIN=""
+
+# is_public_name HOST: a dotted DNS name (not localhost, an IP or a local-only suffix).
+is_public_name() {
+  case $1 in
+    ""|localhost|*.local|*.lan|*.internal|*.home.arpa) return 1 ;;
+    *.*) ;;
+    *) return 1 ;;
+  esac
+  case $1 in
+    *[!0-9.]*) return 0 ;;
+  esac
+  return 1
+}
+
+# resolve_host HOST: A/AAAA addresses, one per line, from the first resolver tool found.
+resolve_host() {
+  if command -v getent >/dev/null 2>&1; then
+    getent ahosts "$1" 2>/dev/null | awk '{print $1}'
+  elif command -v dig >/dev/null 2>&1; then
+    { dig +short A "$1" 2>/dev/null; dig +short AAAA "$1" 2>/dev/null; }
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import socket, sys
+for r in socket.getaddrinfo(sys.argv[1], None):
+    print(r[4][0])' "$1" 2>/dev/null
+  elif command -v nslookup >/dev/null 2>&1; then
+    nslookup "$1" 2>/dev/null | awk '/^Name:/ {f=1} f && /^Address/ {print $NF}'
+  fi | grep -E '^[0-9A-Fa-f:.]+$' | sort -u || true
+}
+
+# all_in_cidrs CIDRS: reads addresses on stdin; prints yes, no, or unknown (no way to check).
+all_in_cidrs() {
+  _addrs=$(cat)
+  if command -v python3 >/dev/null 2>&1; then
+    printf '%s\n' "$_addrs" | python3 -c 'import ipaddress, sys
+nets = [ipaddress.ip_network(c, strict=False) for c in sys.argv[1].split(",")]
+addrs = [ipaddress.ip_address(l.split()[0]) for l in sys.stdin if l.strip()]
+ok = bool(addrs) and all(any(a.version == n.version and a in n for n in nets) for a in addrs)
+print("yes" if ok else "no")' "$1" 2>/dev/null || echo unknown
+    return 0
+  fi
+  case $_addrs in
+    *:*) echo unknown; return 0 ;;
+  esac
+  command -v awk >/dev/null 2>&1 || { echo unknown; return 0; }
+  printf '%s\n' "$_addrs" | awk -v cidrs="$1" '
+    function n(ip,   p) { split(ip, p, "."); return ((p[1]*256+p[2])*256+p[3])*256+p[4] }
+    BEGIN { c = split(cidrs, list, ",") }
+    NF {
+      seen = 1; hit = 0; a = n($1)
+      for (i = 1; i <= c; i++) {
+        split(list[i], q, "/"); size = 2 ^ (32 - q[2])
+        if (int(a / size) == int(n(q[1]) / size)) hit = 1
+      }
+      if (!hit) bad = 1
+    }
+    END { print (seen && !bad) ? "yes" : "no" }'
+}
+
+detect_cloudflare() {
+  is_public_name "$DOMAIN" || return 0
+  _addrs=$(resolve_host "$DOMAIN")
+  if [ -z "$_addrs" ]; then
+    echo "   Warning: $DOMAIN does not resolve yet. Point its DNS record at this server before you use it."
+    return 0
+  fi
+  CF_CACHE=$(fetch_cf_ranges) || CF_CACHE=""
+  [ -n "$CF_CACHE" ] || return 0
+  _res=$(printf '%s\n' "$_addrs" | all_in_cidrs "$CF_CACHE")
+  case $_res in
+    yes) DET_CF=yes ;;
+    no) DET_CF=no ;;
+  esac
+}
+
+# detect_setup: after the URL, check whether the domain points to Cloudflare. The result
+# only becomes the default of the Cloudflare question; the reverse proxy is always asked.
+detect_setup() {
+  DET_CF=""
+  if [ "$NONINT" -eq 1 ] && [ "${PAISA_DETECT:-0}" != "1" ]; then return 0; fi
+  [ "${PAISA_DETECT:-1}" != "0" ] || return 0
+  detect_cloudflare
+}
+
+# --- preflight -------------------------------------------------------------------------
+
+preflight() {
+  command -v openssl >/dev/null 2>&1 || die "openssl is required (used to generate secrets). Install it with your package manager."
+  [ "${PAISA_SKIP_UP:-0}" = "1" ] && return 0
+  command -v docker >/dev/null 2>&1 || die "Docker is not installed. Install it: $DOCKER_INSTALL_URL"
+  docker info >/dev/null 2>&1 || die "The Docker daemon is not reachable. Start Docker, and make sure your user may use it (docker group, or run with sudo). Install help: $DOCKER_INSTALL_URL"
+  _cv=$(docker compose version --short 2>/dev/null || true)
+  [ -n "$_cv" ] || die "Docker Compose v2 is required ('docker compose'). Install it: $DOCKER_INSTALL_URL"
+  _cv=${_cv#v}
+  _major=${_cv%%.*}
+  _rest=${_cv#*.}
+  _minor=${_rest%%.*}
+  case $_major$_minor in
+    *[!0-9]*) die "Could not read the Docker Compose version ($_cv). Install v2.17 or later: $DOCKER_INSTALL_URL" ;;
+  esac
+  if [ "$_major" -lt 2 ] || { [ "$_major" -eq 2 ] && [ "$_minor" -lt 17 ]; }; then
+    die "Docker Compose $_cv is too old (v2.17 or later is needed for --wait). Upgrade: $DOCKER_INSTALL_URL"
+  fi
+}
+
+# attached_ip_ok IP: a usable fixed address for a container on paisa-network.
+attached_ip_ok() {
+  printf '%s\n' "$1" | grep -Eq '^172\.28\.[0-9]{1,3}\.[0-9]{1,3}$' || return 1
+  case $1 in
+    172.28.0.0|172.28.0.1|172.28.255.250|172.28.255.255) return 1 ;;
+  esac
+  return 0
+}
+
+# classify_services: reads `service|state|health` lines (docker compose ps --format) and
+# prints "fail SERVICE" or "benign SERVICE" for each service that is not simply healthy.
+# Benign: llm/ocr running but not healthy yet (model download), and ai-worker still
+# "created" (it waits for them). Everything else that is not running or is unhealthy fails.
+classify_services() {
+  while IFS='|' read -r svc state health; do
+    [ -n "$svc" ] || continue
+    case $svc in
+      llm|ocr)
+        if [ "$state" = running ] && { [ "$health" = starting ] || [ "$health" = unhealthy ]; }; then echo "benign $svc"
+        elif [ "$state" != running ] || [ "$health" = unhealthy ] || [ "$health" = starting ]; then echo "fail $svc"; fi
+        ;;
+      ai-worker)
+        if [ "$state" = created ]; then echo "benign $svc"
+        elif [ "$state" != running ]; then echo "fail $svc"; fi
+        ;;
+      *)
+        if [ "$state" != running ] || [ "$health" = unhealthy ] || [ "$health" = starting ]; then echo "fail $svc"; fi
+        ;;
+    esac
+  done
+}
+
+# --- questions -------------------------------------------------------------------------
+
+q_url() {
+  _def=$(get_val CORS_ORIGINS)
+  [ -n "$_def" ] || _def="http://localhost:3000"
+  while :; do
+    ask "1. Public URL of this server (https://paisa.example.com, or http://localhost:3000 for local use)" "$_def" PAISA_URL
+    url=${ANS%/}
+    case $url in
+      http://?*|https://?*) ;;
+      *) bad "The URL must start with http:// or https://."; continue ;;
+    esac
+    case $url in
+      *[' ,']*) bad "The URL must not contain spaces or commas."; continue ;;
+    esac
+    is_quotable "$url" || { bad "The URL must not contain a single quote."; continue; }
+    DOMAIN=${url#*://}
+    DOMAIN=${DOMAIN%%/*}
+    case $DOMAIN in
+      \[*\]*) DOMAIN="${DOMAIN%%]*}]" ;;
+      *) DOMAIN=${DOMAIN%%:*} ;;
+    esac
+    if printf '%s\n' "$DOMAIN" | grep -Eq '^[A-Za-z0-9.-]+$|^\[[0-9A-Fa-f:]+\]$'; then break; fi
+    bad "The host in the URL may only contain letters, digits, dots and dashes (or be a bracketed IPv6 address)."
+  done
+  set_quoted CORS_ORIGINS "$url"
+  set_quoted PAISA_DOMAIN "$DOMAIN"
+}
+
+q_cloudflare() {
+  _def=no
+  [ "$(get_val BEHIND_CLOUDFLARE)" != "true" ] || _def=yes
+  _label="2. Is the site behind the Cloudflare proxy (orange cloud)? (yes/no)"
+  if [ "$DET_CF" = yes ]; then
+    _def=yes
+    _label="2. Detected: the domain points to Cloudflare. Behind the Cloudflare proxy? (Y/n)"
+  fi
+  ask "$_label" "$_def" PAISA_CLOUDFLARE
+  if is_yes "$ANS"; then CF=true; else CF=false; fi
+  echo "   Guide: $(guide_url cloudflare.md)"
+}
+
+q_proxy() {
+  _def=$(get_val PROXY_MODE)
+  [ -n "$_def" ] || _def=none
+  # An .env without proxy settings ran with a trusted host proxy: never default to "none".
+  if [ "${LEGACY:-0}" -eq 1 ]; then
+    _def=host
+    if [ "$NONINT" -eq 1 ] && [ -z "$(env_answer PAISA_PROXY_MODE)" ]; then
+      echo "   Note: no proxy answer given; keeping the previous behaviour (proxy on this host, trusting 172.28.0.1). Re-run ./setup.sh interactively to confirm."
+    fi
+  fi
+  if [ "$NONINT" -eq 0 ]; then
+    cat <<'MENU'
+3. Which reverse proxy is in front of Paisa?
+     caddy   - the bundled Caddy (automatic HTTPS; needs ports 80 and 443)
+     host    - your own proxy on this machine (nginx, Caddy, HAProxy)
+     docker  - your own proxy in another container (Nginx Proxy Manager, Traefik)
+     custom  - something else (you give its IPs)
+     none    - none; Paisa listens on port 3000 directly
+MENU
+  fi
+  while :; do
+    ask "   Proxy" "$_def" PAISA_PROXY_MODE
+    case $ANS in
+      caddy|host|docker|custom|none) PROXY=$ANS; break ;;
+      *) bad "Choose one of: caddy, host, docker, custom, none." ;;
+    esac
+  done
+  BIND=0.0.0.0
+  case $PROXY in
+    none) TRUSTED=""; _g=proxy-none.md ;;
+    caddy) TRUSTED="172.28.255.250"; BIND=127.0.0.1; _g=proxy-caddy-bundled.md ;;
+    host)
+      TRUSTED="172.28.0.1"; BIND=127.0.0.1; _g=proxy-host.md
+      # A legacy .env keeps the port binding it had.
+      if [ "${LEGACY:-0}" -eq 1 ]; then BIND=$(get_val PAISA_BIND); BIND=${BIND:-0.0.0.0}; fi
+      ;;
+    docker)
+      _g=proxy-docker.md
+      _cur=$(get_val TRUSTED_PROXIES)
+      [ "$(get_val PROXY_MODE)" = docker ] && [ "$_cur" != "172.28.0.1" ] || _cur=""
+      _att=no
+      [ -z "$_cur" ] || _att=yes
+      ask "   Is the proxy container attached to paisa-network with a fixed IP? (yes/no)" "$_att" PAISA_DOCKER_ATTACHED
+      if is_yes "$ANS"; then
+        while :; do
+          ask "   Its fixed IPv4 address on paisa-network (inside 172.28.0.0/16)" "$_cur" PAISA_TRUSTED_PROXIES
+          case $ANS in
+            */*|*,*|*' '*) bad "Enter a single IPv4 address, not a range."; continue ;;
+          esac
+          if ! attached_ip_ok "$ANS"; then
+            bad "The address must be inside 172.28.0.0/16 and not 172.28.0.0, 172.28.0.1 (gateway), 172.28.255.250 (bundled Caddy) or 172.28.255.255."
+            continue
+          fi
+          if TRUSTED=$(cidr_list "$ANS"); then break; fi
+          bad "Enter a valid IPv4 address."
+        done
+        BIND=127.0.0.1
+      else
+        TRUSTED="172.28.0.1"
+        echo "   Warning: Paisa will trust the Docker gateway, so port 3000 must not be reachable from other machines."
+        echo "   Block it in your firewall, or set PAISA_BIND=127.0.0.1 in .env if your proxy can still reach it."
+      fi
+      ;;
+    custom)
+      _g=proxy-host.md
+      _cur=$(get_val TRUSTED_PROXIES)
+      [ "$_cur" != "172.28.0.1" ] || _cur=""
+      while :; do
+        ask "   IPs/CIDRs of your proxy, comma separated" "$_cur" PAISA_TRUSTED_PROXIES
+        if TRUSTED=$(cidr_list "$ANS"); then break; fi
+        bad "Enter valid IPv4/IPv6 addresses or CIDRs, comma separated."
+      done
+      ;;
+  esac
+  echo "   Guide: $(guide_url "$_g")"
+}
+
+q_llm() {
+  if has_profile llm; then _def=local
+  elif [ "$(get_val LLM_BACKEND)" = "openai_compat" ]; then _def=remote
+  else _def=""; fi
+  if [ "$NONINT" -eq 1 ] && [ -z "$(env_answer PAISA_LLM)" ] && [ -z "$_def" ]; then
+    die "PAISA_LLM (local or remote) is required without a terminal."
+  fi
+  [ -n "$_def" ] || _def=no
+  [ "$_def" != local ] || _def=yes
+  [ "$_def" != remote ] || _def=no
+  while :; do
+    ask "4. Run the local LLM on this machine (needs about 4 GB RAM, downloads about 2.5 GB once)? (yes/no)" "$_def" PAISA_LLM
+    case $ANS in
+      local) ANS=yes ;;
+      remote) ANS=no ;;
+    esac
+    case $ANS in
+      [Yy]*|[Nn]*|true|false) break ;;
+      *) bad "Answer yes or no." ;;
+    esac
+  done
+  if is_yes "$ANS"; then
+    LLM_LOCAL=1
+    set_val LLM_BACKEND openai_compat
+    set_val OPENAI_COMPAT_BASE_URL "http://llm:8080/v1"
+    set_val OPENAI_COMPAT_API_KEY ""
+    set_val OPENAI_COMPAT_MODEL "qwen3.5-2b"
+    set_val OCR_BACKEND vlm
+    set_val OCR_VLM_BASE_URL "http://ocr:8080/v1"
+    set_val OCR_VLM_MODEL "glm-ocr"
+    set_val OCR_VLM_PROMPT "Text Recognition:"
+    set_val OCR_VLM_TIMEOUT 300
+    echo "   Guide: $(guide_url llm-local.md)"
+    return 0
+  fi
+  LLM_LOCAL=0
+  _url=$(get_val OPENAI_COMPAT_BASE_URL)
+  case $_url in "http://llm:8080/v1") _url="" ;; esac
+  [ -n "$_url" ] || _url="https://openrouter.ai/api/v1"
+  while :; do
+    ask "   OpenAI-compatible base URL" "$_url" PAISA_LLM_URL
+    case $ANS in
+      http://?*|https://?*) ;;
+      *) bad "The URL must start with http:// or https://."; continue ;;
+    esac
+    is_quotable "$ANS" || { bad "The URL must not contain a single quote."; continue; }
+    llm_url=${ANS%/}
+    break
+  done
+  while :; do
+    ask_secret "   API key (hidden; blank keeps the current key or none)" PAISA_LLM_KEY
+    is_quotable "$ANS" || { bad "The key must not contain a single quote or newline."; continue; }
+    llm_key=$ANS
+    break
+  done
+  _model=$(get_val OPENAI_COMPAT_MODEL)
+  case $_model in "qwen3.5-2b"|"your-model-name") _model="" ;; esac
+  while :; do
+    ask "   Model name" "$_model" PAISA_LLM_MODEL
+    [ -n "$ANS" ] || { bad "A model name is required."; continue; }
+    is_quotable "$ANS" || { bad "The model name must not contain a single quote."; continue; }
+    llm_model=$ANS
+    break
+  done
+  if [ -z "$llm_key" ]; then
+    llm_key=$(get_val OPENAI_COMPAT_API_KEY)
+    case $llm_key in "your-api-key-here") llm_key="" ;; esac
+  fi
+  set_val LLM_BACKEND openai_compat
+  set_quoted OPENAI_COMPAT_BASE_URL "$llm_url"
+  set_quoted OPENAI_COMPAT_API_KEY "$llm_key"
+  set_quoted OPENAI_COMPAT_MODEL "$llm_model"
+  set_val OCR_BACKEND paddle
+  llm_key=""
+  echo "   Guide: $(guide_url llm-remote.md)"
+}
+
+q_admin() {
+  while :; do
+    ask_secret "5. Admin password (blank = random, shown once at the end)" PAISA_ADMIN_PASSWORD
+    [ -n "$ANS" ] || return 0
+    is_quotable "$ANS" || { bad "The password must not contain a single quote."; continue; }
+    if [ "${#ANS}" -lt 8 ]; then bad "The password must be at least 8 characters."; continue; fi
+    set_quoted ADMIN_PASSWORD "$ANS"
+    ANS=""
+    echo "   Set ADMIN_PASSWORD."
+    return 0
+  done
+}
+
+# questions: asks everything and writes the answers to .env.
+questions() {
+  CF=false; PROXY=none; TRUSTED=""; LLM_LOCAL=0; BIND=0.0.0.0
+  q_url
+  detect_setup
+  q_cloudflare
+  q_proxy
+  if [ "$CF" = true ] && [ "$PROXY" = none ]; then
+    echo "   Warning: Cloudflare does not proxy port 3000, so visitors cannot reach Paisa this way."
+    echo "   The bundled Caddy (answer \"caddy\") serves ports 80/443, which Cloudflare does proxy."
+  fi
+  if [ "${LEGACY:-0}" -eq 1 ]; then
+    if has_profile llm; then LLM_LOCAL=1; fi
+  else
+    q_llm
+  fi
+  # Phase 12 will ask its mail-receiver questions here.
+
+  set_val BEHIND_CLOUDFLARE "$CF"
+  set_val PROXY_MODE "$PROXY"
+  set_val TRUSTED_PROXIES "$TRUSTED"
+  if [ "$CF" = true ]; then
+    if [ -n "$CF_CACHE" ]; then cf_list=$CF_CACHE; else cf_list=$(fetch_cf_ranges) || die "Could not determine Cloudflare's IP ranges."; fi
+    set_val TRUSTED_PROXIES_CF "$cf_list"
+    if [ "$PROXY" = caddy ]; then
+      set_quoted CADDY_TRUSTED_PROXIES "$(printf '%s' "$cf_list" | tr ',' ' ')"
+    else
+      set_val CADDY_TRUSTED_PROXIES ""
+    fi
+  else
+    set_val TRUSTED_PROXIES_CF ""
+    set_val CADDY_TRUSTED_PROXIES ""
+  fi
+  set_val PAISA_BIND "$BIND"
+  profiles=""
+  [ "$PROXY" != caddy ] || profiles="caddy"
+  if [ "$LLM_LOCAL" -eq 1 ]; then profiles="${profiles:+$profiles,}llm"; fi
+  set_val COMPOSE_PROFILES "$profiles"
+  echo "Saved your answers to .env."
+}
+
+show_answers() {
+  echo "Current answers in .env:"
+  echo "  Public URL:       $(get_val CORS_ORIGINS)"
+  echo "  Cloudflare proxy: $(get_val BEHIND_CLOUDFLARE)"
+  echo "  Reverse proxy:    $(get_val PROXY_MODE) (trusted: $(get_val TRUSTED_PROXIES))"
+  if has_profile llm; then echo "  LLM:              local models (profile llm)"
+  elif [ "$(get_val LLM_BACKEND)" = "openai_compat" ]; then echo "  LLM:              remote, $(get_val OPENAI_COMPAT_BASE_URL)"
+  else echo "  LLM:              default ($(get_val LLM_BACKEND))"; fi
+}
+
+# --- update ----------------------------------------------------------------------------
+
+do_update() {
+  if ! command -v git >/dev/null 2>&1 || ! git rev-parse --git-dir >/dev/null 2>&1; then
+    echo "Not a git checkout: download the new version yourself, then re-run setup.sh."
+    return 0
+  fi
+  _cur=${PAISA_REF:-$(get_val PAISA_REF)}
+  if [ "$NONINT" -eq 0 ]; then
+    ask "Tag or branch to update to (blank = pull the current branch)" "$_cur" PAISA_REF
+    _ref=$ANS
+  else
+    _ref=$_cur
+  fi
+  case $_ref in
+    *[!A-Za-z0-9._/-]*) die "Invalid ref: $_ref" ;;
+  esac
+  if [ -z "$_ref" ] && ! git symbolic-ref -q HEAD >/dev/null 2>&1; then
+    die "This checkout is on a detached HEAD (a tag) and no ref is recorded. Run again and enter the tag or branch to update to (non-interactive: set PAISA_REF)."
+  fi
+  git fetch --tags origin || die "git fetch failed."
+  if [ -n "$_ref" ]; then
+    git checkout -q "$_ref" || die "Could not check out $_ref."
+    if git show-ref --verify --quiet "refs/remotes/origin/$_ref"; then
+      git merge --ff-only -q "origin/$_ref" || die "Could not fast-forward to origin/$_ref."
+    fi
+  else
+    git pull --ff-only || die "git pull failed (local changes or diverged history)."
+  fi
+  if [ -n "$_ref" ]; then set_val PAISA_REF "$_ref"; fi
+  echo "Updated the code. Re-running setup with the new version."
+  PAISA_REF=$_ref PAISA_ACTION=keep PAISA_UPDATED=1 exec sh ./setup.sh
+}
+
+if [ "${PAISA_TEST_CLASSIFY:-0}" = "1" ]; then classify_services; exit 0; fi
+
+# --- main ------------------------------------------------------------------------------
+
+preflight
 
 if [ ! -f .env ]; then
-  [ -f .env.example ] || { echo ".env.example not found; run this from the repository." >&2; exit 1; }
+  [ -f .env.example ] || die ".env.example not found; run this from the repository."
   cp .env.example .env
   chmod 600 .env
   NEW_ENV=1
@@ -78,13 +649,10 @@ if [ ! -f .env ]; then
 else
   chmod 600 .env 2>/dev/null || true
   NEW_ENV=0
-  echo "Found an existing .env; filling only empty secrets."
 fi
 
-# Generated secrets below are hex or URL-safe base64 only (no $, #, quotes or spaces),
-# so they are safe unquoted. Anything a person types is written single-quoted.
-
-# --- secrets (new .env, or empty/placeholder values in an existing one) ---
+# Generated secrets are hex or URL-safe base64 only (no $, #, quotes or spaces), so they
+# are safe unquoted. Anything a person types is written single-quoted.
 
 current=$(get_val JWT_SECRET)
 if [ -z "$current" ] || [ "$current" = "$JWT_PLACEHOLDER" ]; then
@@ -105,57 +673,98 @@ if [ "$NEW_ENV" -eq 1 ]; then
   set_val POSTGRES_PASSWORD "$pg_pass"
   set_val DATABASE_URL "postgresql+asyncpg://${pg_user}:${pg_pass}@postgres:5432/${pg_db}"
   pg_pass=""
-  echo "Generated POSTGRES_PASSWORD and updated DATABASE_URL."
-
-  # --- questions (new .env only, and only when run from a terminal) ---
-  if [ "$INTERACTIVE" -eq 1 ]; then
-    printf 'Public URL of this server (e.g. https://paisa.example.com), blank for http://localhost:3000: '
+  echo "Generated POSTGRES_PASSWORD and DATABASE_URL."
+  echo
+  questions
+  q_admin
+else
+  echo "Found an existing .env (the database password is never changed)."
+  echo
+  if ! grep -qE '^PROXY_MODE=' .env; then
+    # Written before the proxy settings existed: the proxy answers must be given once.
+    echo "This .env has no proxy settings yet (it predates Phase 11.1). Please answer the questions once."
+    LEGACY=1
+    questions
+  else
+    show_answers
+    echo
+    echo "  1) keep these answers and restart"
+    echo "  2) change answers"
+    echo "  3) update Paisa (git pull) and restart"
     while :; do
-      IFS= read -r public_url || public_url=""
-      public_url=${public_url%/}
-      if is_quotable "$public_url"; then break; fi
-      printf "The URL must not contain a single quote. Public URL: "
+      if [ "${PAISA_UPDATED:-0}" = "1" ]; then ANS=keep; else ask "Choose" "1" PAISA_ACTION; fi
+      case $ANS in
+        1|keep) action=keep ;;
+        2|change) action=change ;;
+        3|update) action=update ;;
+        *) bad "Choose 1, 2 or 3."; continue ;;
+      esac
+      break
     done
-    if [ -n "$public_url" ]; then
-      set_quoted CORS_ORIGINS "$public_url"
-      echo "Set CORS_ORIGINS."
-    fi
-
-    while :; do
-      printf 'Admin password (blank = random, shown in the backend logs): '
-      STTY_SAVED=$(stty -g 2>/dev/null || true)
-      stty -echo 2>/dev/null || true
-      IFS= read -r admin_pw || admin_pw=""
-      if [ -n "$STTY_SAVED" ]; then stty "$STTY_SAVED" 2>/dev/null || true; STTY_SAVED=""; fi
-      echo
-      if [ -z "$admin_pw" ]; then break; fi
-      if ! is_quotable "$admin_pw"; then
-        echo "The password must not contain a single quote."
-        continue
-      fi
-      if [ "${#admin_pw}" -ge 8 ]; then
-        set_quoted ADMIN_PASSWORD "$admin_pw"
-        echo "Set ADMIN_PASSWORD."
-        break
-      fi
-      echo "The password must be at least 8 characters."
-    done
-    admin_pw=""
-
-    # --- Phase 12 will ask its mail-receiver questions here ---
+    case $action in
+      change) questions ;;
+      update) do_update ;;
+    esac
   fi
 fi
 
-cat <<'MSG'
+# Remember the installed ref (set by install.sh) so a later update knows where to go.
+if [ -n "${PAISA_REF:-}" ]; then
+  case $PAISA_REF in
+    *[!A-Za-z0-9._/-]*) ;;
+    *) set_val PAISA_REF "$PAISA_REF" ;;
+  esac
+fi
 
-Done. Start Paisa with:
+if [ "${PAISA_SKIP_UP:-0}" = "1" ]; then
+  echo "PAISA_SKIP_UP=1: not starting Docker."
+else
+  echo
+  echo "Starting Paisa (the first build and model downloads can take a while)..."
+  if ! docker compose up -d --build --wait; then
+    classes=$(docker compose ps -a --format '{{.Service}}|{{.State}}|{{.Health}}' 2>/dev/null | classify_services)
+    failing=$(printf '%s\n' "$classes" | sed -n 's/^fail //p')
+    models=$(printf '%s\n' "$classes" | grep -Ec '^benign (llm|ocr)$' || true)
+    if [ -z "$failing" ] && [ "$models" -gt 0 ]; then
+      echo
+      echo "Models are still downloading; paisa works meanwhile. Check with: docker compose ps"
+    else
+      echo >&2
+      echo "Paisa did not start cleanly." >&2
+      docker compose ps -a >&2 || true
+      [ -n "$failing" ] || failing=$(docker compose ps -a --services 2>/dev/null || true)
+      for svc in $failing; do
+        echo "--- last 50 log lines of $svc ---" >&2
+        docker compose logs --no-color --tail 50 "$svc" >&2 || true
+      done
+      exit 1
+    fi
+  fi
+fi
 
-  docker compose up -d --build
+url=$(get_val CORS_ORIGINS)
+echo
+echo "Paisa is ready: ${url:-http://localhost:3000}"
+if [ "$NEW_ENV" -eq 1 ] && [ "${PAISA_SKIP_UP:-0}" != "1" ]; then
+  echo "Sign in as \"admin\"."
+  if [ -z "$(get_val ADMIN_PASSWORD)" ]; then
+    echo "Generated password (shown once here, read from the backend logs):"
+    docker compose logs --no-color --no-log-prefix backend 2>/dev/null | grep -A3 "paisa admin" | head -n 4 || true
+  else
+    echo "Password: the one you chose."
+  fi
+  echo "You must change the username and password at first login."
+fi
 
-Then open the public URL (http://localhost:3000 by default) and sign in as "admin".
-If you did not set an admin password, read the generated one with:
-
-  docker compose logs backend | grep -A3 "paisa admin"
-
-You will be asked to choose a new username and password at first login.
-MSG
+echo
+echo "Guides for your setup:"
+echo "  $(guide_url README.md)"
+[ "$(get_val BEHIND_CLOUDFLARE)" != "true" ] || echo "  $(guide_url cloudflare.md)"
+case $(get_val PROXY_MODE) in
+  caddy) echo "  $(guide_url proxy-caddy-bundled.md)" ;;
+  host|custom) echo "  $(guide_url proxy-host.md)" ;;
+  docker) echo "  $(guide_url proxy-docker.md)" ;;
+  *) echo "  $(guide_url proxy-none.md)" ;;
+esac
+if has_profile llm; then echo "  $(guide_url llm-local.md)"; else echo "  $(guide_url llm-remote.md)"; fi
+echo "  $(guide_url backups.md)"

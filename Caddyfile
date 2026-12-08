@@ -1,0 +1,15 @@
+# Bundled Caddy (compose profile "caddy"). Everything comes from the environment, set by
+# setup.sh in .env: PAISA_DOMAIN is the public host name (Caddy gets a Let's Encrypt
+# certificate for it; "localhost" gets a local test certificate) and
+# CADDY_TRUSTED_PROXIES is a space-separated list of proxies in front of Caddy (the
+# Cloudflare ranges when BEHIND_CLOUDFLARE=true). Caddy keeps X-Forwarded-For from those
+# only; for anyone else it sets the header to the real peer address.
+{
+	servers {
+		trusted_proxies static {$CADDY_TRUSTED_PROXIES:127.0.0.1/32}
+	}
+}
+
+{$PAISA_DOMAIN:localhost} {
+	reverse_proxy frontend:3000
+}

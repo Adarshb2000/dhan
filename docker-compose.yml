@@ -62,8 +62,20 @@ services:
       FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-172.28.0.0/16}
       ALLOW_SIGNUP: ${ALLOW_SIGNUP:-false}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      # Unset (an .env from before Phase 11.1) means "legacy": the limiter behaves as for
+      # "host", the Phase 11 behaviour, and a startup warning asks to run ./setup.sh.
+      # setup.sh and .env.example always write the key.
+      PROXY_MODE: ${PROXY_MODE-legacy}
+      DOCKER_GATEWAY_IP: ${DOCKER_GATEWAY_IP:-172.28.0.1}
     volumes:
       - data_volume:/data
+    # Lets `docker compose up --wait` return only once migrations are done and the API answers.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
     depends_on:
       postgres:
         condition: service_healthy
@@ -76,6 +88,8 @@ services:
       dockerfile: Dockerfile
     container_name: paisa-ai-worker
     restart: unless-stopped
+    # No healthcheck on purpose: the worker serves no port, and `up --wait` accepts a
+    # service without one once it is running (it fails if the container exits).
     command: python -m app.ai.worker_main
     environment:
       DATABASE_URL: ${DATABASE_URL}
@@ -176,18 +190,58 @@ services:
       target: production
     container_name: paisa-frontend
     restart: unless-stopped
-    # Set PAISA_BIND=127.0.0.1 when a reverse proxy on this host terminates HTTPS.
+    # Set PAISA_BIND=127.0.0.1 when a reverse proxy on this host terminates HTTPS
+    # (setup.sh does it for the bundled Caddy and for a proxy on the host).
     ports:
       - "${PAISA_BIND:-0.0.0.0}:3000:3000"
+    environment:
+      # Proxies whose X-Forwarded-For nginx trusts (see nginx-real-ip.sh). Unset means the
+      # gateway (Phase 11 behaviour); set but empty means trust nothing.
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES-172.28.0.1}
+      PROXY_MODE: ${PROXY_MODE-legacy}
+      TRUSTED_PROXIES_CF: ${TRUSTED_PROXIES_CF:-}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
     depends_on:
       - backend
     networks:
       - paisa-network
 
+  # Optional bundled HTTPS reverse proxy (profile "caddy", set by setup.sh through
+  # COMPOSE_PROFILES in .env). Fixed address 172.28.255.250 so nginx can trust it.
+  caddy:
+    image: caddy:2.8-alpine
+    container_name: paisa-caddy
+    profiles: ["caddy"]
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      PAISA_DOMAIN: ${PAISA_DOMAIN:-localhost}
+      CADDY_TRUSTED_PROXIES: ${CADDY_TRUSTED_PROXIES:-127.0.0.1/32}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      frontend:
+        condition: service_healthy
+    networks:
+      paisa-network:
+        ipv4_address: 172.28.255.250
+
 volumes:
   postgres_data:
   data_volume:
   llama_cache:
+  caddy_data:
+  caddy_config:
 
 networks:
   paisa-network:

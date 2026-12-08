@@ -3,8 +3,7 @@
 Self-hosted AI expense tracker. FastAPI + Postgres backend, React/Vite frontend, Docker Compose.
 
 ```
-./setup.sh                    # creates .env with generated secrets
-docker compose up -d --build  # postgres, backend, ai-worker, frontend (http://localhost:3000)
+./setup.sh                    # asks a few questions, writes .env, starts everything
 ```
 
 See [Self-hosting](#self-hosting) below.
@@ -13,23 +12,29 @@ The `backend` container runs `alembic upgrade head` before starting and exits if
 
 ## Self-hosting
 
-1. Run `./setup.sh`. It creates `.env` from `.env.example` and fills in `JWT_SECRET`, `SECRETS_KEY` and a random database password. It asks for your public URL (used for CORS) and an optional admin password. It never prints secrets. Re-running it only fills empty secrets and leaves the database password alone.
-2. Run `docker compose up -d --build`. The backend migrates the database, then creates the first account if no user exists.
-3. Open the app and sign in as `admin`. If you gave no admin password, read the generated one with `docker compose logs backend | grep -A3 "paisa admin"`.
-4. You must choose a new username and password before anything else works. This is the forced first-login change.
-5. The admin creates the other users under More, Manage users (temporary password, which they must change at first login). The admin is also a normal user with their own data. Public sign-up is off; set `ALLOW_SIGNUP=true` in `.env` to open it.
+Needs Docker with Compose v2.17 or later, and `openssl`. One command installs and starts everything:
+
+```
+curl -fsSL https://raw.githubusercontent.com/OWNER/paisa/<tag>/install.sh | sh
+```
+
+Replace `<tag>` with a release tag so you run the code you reviewed (not a moving branch). Prefer to read it first? Download, read, then run:
+
+```
+curl -fsSLO https://raw.githubusercontent.com/OWNER/paisa/<tag>/install.sh
+less install.sh
+sh install.sh
+```
+
+Or clone the repository and run `./setup.sh` yourself. The script asks, in order: the public URL, whether the site is behind Cloudflare, which reverse proxy is in front (bundled Caddy, your own on this host or in Docker, or none), whether to run the local LLM or use a remote one, and an optional admin password. It writes the answers to `.env`, generates the secrets, starts the stack with `docker compose up -d --build --wait`, and prints the admin login. It links a guide in [docs/selfhost/](docs/selfhost/README.md) for anything you must do outside Paisa (DNS, Cloudflare, proxy configuration, backups). It never prints secrets.
+
+Re-run `./setup.sh` to see your answers, change them, or update Paisa (`git pull`). It never changes the database password. Sign in as `admin`; you must choose a new username and password at first login. The admin creates the other users under More, Manage users. Public sign-up is off; set `ALLOW_SIGNUP=true` in `.env` to open it.
 
 Notes:
 
-- `.env` holds `SECRETS_KEY`, which decrypts remembered document passwords. Keep `.env` out of database backups, and keep a separate copy of it.
-- Login is rate limited (10 failed attempts per client IP and username in 15 minutes). The counter is in memory, per backend process, and resets on restart.
-- Put HTTPS in front with a reverse proxy. With Caddy, a `Caddyfile` of
-  ```
-  paisa.example.com {
-      reverse_proxy localhost:3000
-  }
-  ```
-  is enough; set the same address as the public URL (`CORS_ORIGINS`) in `.env`, and set `PAISA_BIND=127.0.0.1` so the UI is reachable only through the proxy (by default port 3000 listens on all interfaces). Postgres and the backend port are not published in the default compose file. The client IP for login rate limiting is taken from `X-Forwarded-For`, trusted only from the paisa-network gateway (`172.28.0.1`), which is how a proxy on the host appears. For internet exposure, use `PAISA_BIND=127.0.0.1` behind a host proxy. Known limits when port 3000 is published directly: on Docker Desktop (macOS, Windows), and for IPv6 clients forwarded by docker-proxy on Linux, clients appear as the gateway, so they share one rate-limit bucket and can set their own IP.
+- `.env` holds `SECRETS_KEY`, which decrypts remembered document passwords. Keep `.env` out of database backups, and keep a separate copy of it ([backups](docs/selfhost/backups.md)).
+- Login is rate limited (10 failed attempts per client IP and username in 15 minutes). The counter is in memory, per backend process, and resets on restart. The client IP comes from `X-Forwarded-For`, trusted only from the proxies you named (`TRUSTED_PROXIES`, plus Cloudflare's ranges when `BEHIND_CLOUDFLARE=true`); with no proxy the per-IP limit is skipped for the Docker gateway address, see [no proxy](docs/selfhost/proxy-none.md). An `.env` from before these settings keeps the previous behaviour (it trusts a proxy on the host) until you re-run `./setup.sh`, which then asks the proxy questions once.
+- Postgres and the backend port are not published in the default compose file.
 - Development with hot reload (bind-mounts `backend/` and `frontend/`): `docker compose -f docker-compose.yml -f docker-compose.dev.yml up`. The default `docker-compose.yml` is the production file and uses the code baked into the image; the dev file also publishes Postgres (5432) and the backend API (8000) on the host.
 
 ## Local models (profile `llm`)
@@ -40,7 +45,7 @@ An optional compose profile runs two llama.cpp `llama-server` containers, `llm` 
 docker compose --profile llm up -d
 ```
 
-Then set, in `.env` (see the "Local models" block in `.env.example`): `LLM_BACKEND=openai_compat`, `OPENAI_COMPAT_BASE_URL=http://llm:8080/v1`, `OPENAI_COMPAT_MODEL=qwen3.5-2b`, `OCR_BACKEND=vlm`, `OCR_VLM_BASE_URL=http://ocr:8080/v1`.
+`./setup.sh` does this for you. By hand, set in `.env` (see the "Local models" block in `.env.example`): `LLM_BACKEND=openai_compat`, `OPENAI_COMPAT_BASE_URL=http://llm:8080/v1`, `OPENAI_COMPAT_MODEL=qwen3.5-2b`, `OCR_BACKEND=vlm`, `OCR_VLM_BASE_URL=http://ocr:8080/v1`.
 
 - The models (`unsloth/Qwen3.5-2B-GGUF:Q4_K_M` and `ggml-org/GLM-OCR-GGUF:Q8_0`) are downloaded on first start, about 2.5 GB, into the `llama_cache` volume. Export `HUGGING_FACE_TOKEN` in your shell if the download needs one; it is never written to a file.
 - **Size rule: every model must be at most about 3B parameters.** The target is cheap hardware with CPU inference. Do not point `LLM_HF_MODEL` or `OCR_HF_MODEL` at anything larger.

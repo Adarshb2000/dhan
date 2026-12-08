@@ -24,6 +24,13 @@ class Settings(BaseSettings):
     # First-start admin password (app.auth.bootstrap). Empty: a random one is generated and logged.
     admin_password: str = Field(default="", alias="ADMIN_PASSWORD")
 
+    # How the client IP reaches the app: none | caddy | host | docker | custom (see docs/selfhost).
+    # "legacy" means the key is missing from .env (compose default): treated like "host".
+    # With "none" or "caddy" the paisa-network gateway address is not a real client
+    # (docker-proxy and Docker Desktop hide it), so the login rate limit is skipped for it (see app.auth.ratelimit.should_limit).
+    proxy_mode: str = Field(default="none", alias="PROXY_MODE")
+    docker_gateway_ip: str = Field(default="172.28.0.1", alias="DOCKER_GATEWAY_IP")
+
     # AI/LLM
     llm_backend: str = Field(default="llamacpp", alias="LLM_BACKEND")
     model_path: str = Field(default="/data/models/qwen2.5-3b-instruct-q4_k_m.gguf", alias="MODEL_PATH")

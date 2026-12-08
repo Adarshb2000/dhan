@@ -532,9 +532,10 @@ def test_compose_trusts_proxy_headers_from_a_fixed_subnet():
     assert "--proxy-headers --forwarded-allow-ips" in dev and "8000:8000" in dev and "}:5432" in dev
     nginx = (root / "nginx.conf").read_text()
     assert "real_ip_header X-Forwarded-For" in nginx
-    # Only the paisa-network gateway is trusted, never whole private ranges.
-    trusted = re.findall(r"^\s*set_real_ip_from\s+(\S+);", nginx, re.M)
-    assert trusted == ["172.28.0.1"]
+    # The trusted hops are generated from the environment at container start (see
+    # tests/test_phase_11_1.py); nginx.conf itself never hardcodes any.
+    assert "include /etc/nginx/snippets/real-ip.conf;" in nginx
+    assert not re.findall(r"^\s*set_real_ip_from\s+", nginx, re.M)
 
 
 def test_ratelimit_table_is_bounded(monkeypatch):

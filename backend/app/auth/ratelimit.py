@@ -6,8 +6,13 @@ shared between workers, which is acceptable for a single-container self-hosted
 deployment.
 """
 
+import logging
 import time
 from collections import deque
+
+from app.config import settings
+
+logger = logging.getLogger(__name__)
 
 MAX_FAILURES = 10
 WINDOW_SECONDS = 15 * 60
@@ -17,6 +22,31 @@ SWEEP_AT = 10_000
 MAX_KEYS = 50_000
 
 _failures: dict[tuple[str, str], deque[float]] = {}
+
+
+_warned_gateway = False
+
+
+def should_limit(ip: str) -> bool:
+    """False when the per-IP limit must be skipped for this resolved client address.
+
+    With PROXY_MODE=none or caddy (the bundled Caddy publishes 80/443 itself), visitors
+    on Docker Desktop and IPv6 visitors forwarded by docker-proxy all arrive as the
+    paisa-network gateway. One shared bucket would let anyone lock everyone out, so
+    that address is not limited (warned about once).
+    """
+    global _warned_gateway
+    if settings.proxy_mode in ("none", "caddy") and ip == settings.docker_gateway_ip:
+        if not _warned_gateway:
+            _warned_gateway = True
+            logger.warning(
+                "Login rate limit skipped for clients that appear as the Docker gateway %s (PROXY_MODE=%s). "
+                "See docs/selfhost for how to get real client addresses.",
+                ip,
+                settings.proxy_mode,
+            )
+        return False
+    return True
 
 
 def _key(ip: str, identifier: str) -> tuple[str, str]:

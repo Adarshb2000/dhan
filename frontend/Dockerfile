@@ -18,5 +18,9 @@ RUN npm run build
 FROM nginx:alpine AS production
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY nginx-security-headers.conf /etc/nginx/snippets/security-headers.conf
+# Generates /etc/nginx/snippets/real-ip.conf from the environment at container start.
+COPY nginx-real-ip.sh /docker-entrypoint.d/15-paisa-real-ip.sh
+RUN chmod 755 /docker-entrypoint.d/15-paisa-real-ip.sh \
+    && : > /etc/nginx/snippets/real-ip.conf
 COPY --from=build /app/dist /usr/share/nginx/html
 EXPOSE 3000

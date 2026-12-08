@@ -44,7 +44,8 @@ async def register(data: RegisterRequest, session: AsyncSession = Depends(get_db
 @router.post("/login", response_model=TokenOut)
 async def login(data: LoginRequest, request: Request, session: AsyncSession = Depends(get_db)) -> TokenOut:
     ip = request.client.host if request.client else "unknown"
-    wait = ratelimit.retry_after(ip, data.username)
+    limited = ratelimit.should_limit(ip)
+    wait = ratelimit.retry_after(ip, data.username) if limited else 0
     if wait:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -54,7 +55,8 @@ async def login(data: LoginRequest, request: Request, session: AsyncSession = De
     try:
         user = await service.authenticate_user(session, data)
     except service.AuthError as exc:
-        ratelimit.record_failure(ip, data.username)
+        if limited:
+            ratelimit.record_failure(ip, data.username)
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
     ratelimit.reset(ip, data.username)
     return _token_out(user)

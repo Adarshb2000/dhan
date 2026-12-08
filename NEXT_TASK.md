@@ -1,159 +1,132 @@
-# NEXT_TASK.md — Phase 11: Admin and user management for self-hosting
+# NEXT_TASK.md — Phase 11.1: One-command install, proxy-aware client IP, setup questions
 
-> Ephemeral. Overwritten on every handoff. Read `PROJECT_STATE.md` first, then `backend/app/auth/`, `backend/app/dependencies.py`, `frontend/src/context/AuthContext.jsx`, `frontend/src/App.jsx`.
+> Ephemeral. Overwritten on every handoff. Read `PROJECT_STATE.md` first. Phase 11 (`b82532e`) added `setup.sh`, the production `docker-compose.yml`, the login rate limiter (`backend/app/auth/ratelimit.py`), uvicorn `--proxy-headers`, and `nginx.conf` `real_ip` from `172.28.0.1`. Read those, plus `README.md` §Self-hosting and `.env.example`.
 
 ## Setup
 
-Work in `.worktrees/phase-11` on branch `phase-11`, created from `main` with `git worktree add .worktrees/phase-11 -b phase-11 main`.
+Work in `.worktrees/phase-11-1` on branch `phase-11-1`, created from `main` with `git worktree add .worktrees/phase-11-1 -b phase-11-1 main`.
 
 - **Backend:** create the venv first: `cd backend && python3.12 -m venv .venv && .venv/bin/pip install -q -r requirements.txt -r requirements-dev.txt`. Then `.venv/bin/pytest -q` against `localhost:5432` (`paisa_test`). Before EVERY pytest invocation wait until `pgrep -f 'bin/[p]ytest'` is empty.
 - **Frontend:** `npm ci && npm run build`.
-- **Docker:** do not run Docker.
-- **Dependencies:** no new runtime dependencies.
+- **Docker:** you may run `docker compose config` with throwaway env files to check the compose files. Do not run `up`, `build` or anything that starts containers or touches the running `paisa-*` stack.
+- **Dependencies:** no new Python or npm runtime dependencies. The bundled Caddy uses the official `caddy:2-alpine` image; pin it by digest the way `llm` is pinned, if you can resolve the digest without pulling. Otherwise pin the tag `caddy:2.8-alpine` and say so.
 
 ## Owner decisions (2026-12-08)
 
-- Paisa is self-hosted. One admin. No public sign-up for now (it may be opened later, so keep it behind a flag).
-- On first start an admin account exists. The admin must change its username and password before using the app.
-- Only the admin creates users.
-- Login is by username.
-- The admin is also a normal user with their own money data.
-- Phase 12 (mail receiver, encrypted Inbox, per-user key pairs) builds on this. A password reset will then create new keys. Do **not** build any of Phase 12 now, but keep password set and reset in one service function so Phase 12 can hook into it.
+- One command installs and runs everything: `curl -fsSL https://raw.githubusercontent.com/<owner>/paisa/<ref>/install.sh | sh`. The repo will be public on GitHub. The owner sets up GitHub, so keep the repo URL in one variable at the top of `install.sh` (`PAISA_REPO`, placeholder `https://github.com/OWNER/paisa.git`) and allow overrides via env `PAISA_REPO` / `PAISA_REF`.
+- The script asks every question, stores each answer in `.env`, and prints a link to a pre-written guide in the repo (`docs/selfhost/*.md`) for anything the user must do outside paisa.
+- **Client IP for rate limiting** comes from two questions:
+  - "Is the site behind the Cloudflare proxy?" (yes/no)
+  - "Which reverse proxy is in front of paisa?"
+  - **If none:** the limiter keys on the address the request came from. **If Cloudflare and/or a reverse proxy:** trust forwarded headers only from those hops.
 
 ## Rulings
 
-- **U1. Schema** (one migration, frozen SQL style like earlier migrations):
-  - **New `users` columns:**
-    - `username`: String(32), NOT NULL, unique. Stored lowercase, validated by `^[a-z0-9][a-z0-9._-]{2,31}$`.
-    - `is_admin`: Boolean, NOT NULL, default false.
-    - `must_change_password`: Boolean, NOT NULL, default false.
-    - `token_version`: Integer, NOT NULL, default 0.
-    - `disabled_at`: timestamptz, nullable.
-  - `email` becomes nullable; it stays unique when present.
-  - **Backfill for existing rows:**
-    - `username` = the email local part, slugified to the pattern above.
-    - Pad short names to 3 characters with `-user` as needed.
-    - Deduplicate with `-2`, `-3`… suffixes.
-  - The oldest user by `created_at` gets `is_admin = true`.
-  - Downgrade drops the columns and restores email NOT NULL (it fails if a NULL email exists; that is acceptable, so say so in a comment).
-- **U2. First admin (bootstrap).**
-  - **Module:** `app/auth/bootstrap.py`, runnable as `python -m app.auth.bootstrap`.
-  - **When it creates the admin:** only when the `users` table is empty, under a Postgres advisory lock. It creates username `admin`, name `Admin`, `is_admin = true`, `must_change_password = true`, and seeds the defaults like registration does.
-  - **Password:** `ADMIN_PASSWORD` from the env if set (length 8 or more, otherwise log an error and exit non-zero). Otherwise a random 20-character `secrets.token_urlsafe` value.
-  - **Log output:** print a clear banner to stdout:
-    - username `admin`;
-    - the generated password, only when it was generated;
-    - a line saying it must be changed at first login.
-    - Never log `ADMIN_PASSWORD` when it came from the env; say "password from ADMIN_PASSWORD".
-  - If users already exist, it does nothing and exits 0.
-  - The backend compose command becomes `alembic upgrade head && python -m app.auth.bootstrap && exec uvicorn …`.
-- **U3. Tokens and the current user.**
-  - **The JWT** carries `ver` = `token_version`.
-  - **`get_current_user` rejects with 401:**
-    - when `ver` does not match;
-    - when `disabled_at` is set;
-    - when `ver` is missing (old tokens become invalid; that is acceptable).
-  - **New dependency `get_active_user`:** like `get_current_user`, but it returns 403 `{"detail": "password_change_required"}` when `must_change_password` is true.
-    - Every router except auth uses `get_active_user`. Do this in one place where possible, e.g. a router-level dependency in `main.py` or by swapping the dependency.
-    - These endpoints stay reachable with `must_change_password`: `/auth/me` (GET only), `/auth/change-credentials`, `/auth/config`.
-  - **New dependency `get_admin_user`:** an active user with `is_admin`, else 403.
-- **U4. Auth API.**
-  - `GET /auth/config` (public): returns `{allow_signup: bool}`.
-  - **`POST /auth/login`:** body `{username, password}`.
-    - A value containing `@` matches `email` instead, so existing users can still sign in.
-    - Disabled users get the same 401 as a wrong password.
-    - **Rate limit:** at most 10 failed attempts per (client IP, lowercased identifier) in 15 minutes, then 429 with `Retry-After`. The limit is in-memory and per process; document that. Reuse the pattern of the existing limiter in `app/investments/` if it fits; otherwise a small helper in `app/auth/ratelimit.py`.
-  - **`POST /auth/register`:** 403 "Sign-up is disabled" unless `settings.allow_signup` (env `ALLOW_SIGNUP`, default false).
-    - Body: `username` required, `email` optional, plus the existing fields.
-    - Tests: `conftest.py` turns `allow_signup` on for the existing fixtures (monkeypatch the settings object), and the existing tests keep using register. One test covers the 403 with it off.
-  - **`POST /auth/change-credentials`:** replaces `/auth/change-password`; keep the old path as an alias of the same handler.
-    - Body: `{current_password, new_password, new_username?}`.
-    - `new_password` must be 8 or more characters and differ from the current one.
-    - **When `must_change_password` is true and the user is the bootstrap `admin`:** `new_username` is required and must not be `admin`. This makes the admin change both the username and the password.
-    - On success:
-      - set the hash;
-      - clear `must_change_password`;
-      - increment `token_version`;
-      - return a new `TokenOut`, so the caller stays signed in and every other session ends.
-    - A username already taken gives 409.
-  - `UserOut` adds `username`, `is_admin` and `must_change_password`; `email` becomes optional.
-  - **One service function** `set_password(session, user, new_password, *, must_change: bool)` does the hash, flag and `token_version` work. Change-credentials and admin reset both call it (the Phase 12 hook).
-- **U5. Admin API** (`app/admin/`, prefix `/admin/users`, all `get_admin_user`).
-  - **`GET /`:** list users: `id`, `username`, `name`, `email`, `is_admin`, `disabled`, `must_change_password`, `created_at`.
-  - **`POST /`:** create a user.
-    - Body: `{username, name, password, email?, is_admin?, default_currency?, date_of_birth?}`.
-    - Seeds defaults and sets `must_change_password = true`.
-    - 409 on a duplicate username or email.
-  - **`PATCH /{id}`:** body `{is_admin?, disabled?, name?}`. Disabling sets `disabled_at` and increments `token_version`; enabling clears `disabled_at`.
-  - **`POST /{id}/reset-password`:** body `{password}`. Calls `set_password(..., must_change=True)`.
-  - **`DELETE /{id}`:** body `{confirm_username}` must equal the username, else 422. It deletes the user, and the existing cascade removes all their data.
-  - **Guards:** 409 when the action would leave zero active admins: demoting, disabling or deleting the last active admin, including yourself. An admin may not disable or delete themselves at all (409).
-- **U6. Frontend.**
-  - **Login:** a username field (label "Username", `autoComplete="username"`). Show the "Create account" link and the `/register` route only when `GET /auth/config` says sign-up is allowed; otherwise `/register` redirects to `/login`.
-  - **Register:** add a username field.
-  - **Forced change:** when the user has `must_change_password`, every protected route redirects to a new page `pages/ChangeCredentials.jsx`, with no nav.
-    - Fields: current password, new password, confirm, and a new username field (required for the bootstrap admin, otherwise hidden).
-    - On success, store the new token and go to `/`.
-    - Also handle a 403 `password_change_required` from any API call by setting the flag and redirecting.
-  - **Settings:** show the username (instead of email) and use the change-credentials endpoint for password changes (store the returned token).
-  - **More** shows the username.
-  - **Admin page `pages/AdminUsers.jsx` at `/admin/users`:** linked from More only when `is_admin`. It provides:
-    - a user list;
-    - a create form (temporary password with a "Generate" button that fills a random 16-char value and shows it so the admin can pass it on);
-    - make or remove admin, disable or enable, reset password (same generate helper);
-    - delete, with a type-the-username confirm in the page (no `window.confirm`).
-  - Vanilla CSS only, existing design tokens, and it must work at 360px width.
-- **U7. Production compose and setup.**
-  - **`docker-compose.yml` becomes the production file:**
-    - remove `--reload` and the `./backend:/app` bind mounts from `backend` and `ai-worker`;
-    - add `ALLOW_SIGNUP` and `ADMIN_PASSWORD` to the backend environment.
-    - Move the bind mounts and `--reload` into `docker-compose.dev.yml` (override `command` and `volumes` for `backend` and `ai-worker`).
-    - Make sure the backend image contains the alembic files and the app, since it no longer relies on the mount. Check the Dockerfile `COPY`.
-  - **`.env.example`:** add `ALLOW_SIGNUP=false` and `ADMIN_PASSWORD=` with comments.
-  - **New `setup.sh`** at the repo root (POSIX `sh`, executable):
-    - **If `.env` does not exist:** copy `.env.example`, then fill in:
-      - `JWT_SECRET` (random 48 bytes, hex);
-      - `SECRETS_KEY` (Fernet key from `openssl rand -base64 32 | tr '+/' '-_'`);
-      - `POSTGRES_PASSWORD` (random), with `DATABASE_URL` updated to match.
-      - It also asks: "Public URL of this server (e.g. https://paisa.example.com), blank for http://localhost:3000", and writes `CORS_ORIGINS`.
-      - It asks: "Admin password (blank = random, shown in the backend logs)", and writes `ADMIN_PASSWORD` when given. Read it with `stty -echo`.
-    - **If `.env` exists:** only fill keys that are empty or still hold the example placeholder (`your-super-secret-jwt-key-change-in-production`). Never change `POSTGRES_PASSWORD` or `DATABASE_URL` of an existing `.env` (the DB volume already uses them).
-    - It never prints secret values.
-    - At the end it prints the next command, `docker compose up -d --build`, and how to see the admin password (`docker compose logs backend | grep -A3 "paisa admin"`).
-    - Leave a clearly marked spot (a comment) where Phase 12 will add the mail question.
-  - **README:** a "Self-hosting" section covering:
-    - `./setup.sh`, then compose up;
-    - first login and the forced change;
-    - the admin creates users;
-    - keep `.env` (it holds `SECRETS_KEY`) out of DB backups;
-    - put HTTPS in front with a reverse proxy (one short Caddy example);
-    - the dev command with `docker-compose.dev.yml`.
-- **U8. Tests** (`tests/test_phase_11.py`, plus fixture updates):
-  - **Migration backfill:** username generation and dedupe, and the oldest user becoming admin. A pure-function unit test of the slug/dedupe helper is enough if the migration imports it, but the migration must keep frozen logic, so duplicate the helper in the migration and test the app copy.
-  - **Bootstrap:**
-    - creates the admin once;
-    - is idempotent;
-    - uses env `ADMIN_PASSWORD`;
-    - rejects a short one;
-    - its output contains the generated password only when generated.
-  - **Login:** by username, by email, disabled user 401, rate limit 429.
-  - **Forced change:**
-    - 403 `password_change_required` on another router;
-    - `/auth/me` works;
-    - admin must change the username, and `admin` is rejected;
-    - the returned token works and the old token gets 401.
-  - **Admin API:** create, list, reset (the old token 401s and the user must change), disable (the token 401s, login 401s), enable, delete with confirm and cascade, last-admin and self guards, and a non-admin gets 403.
-  - Register 403 when sign-up is off.
+- **I1. Trusted proxies, one setting.**
+  - **`.env` keys:**
+    - `PROXY_MODE` = `none` | `caddy` (bundled) | `host` (own proxy on this host) | `docker` (own proxy in another container) | `custom`.
+    - `TRUSTED_PROXIES`: comma-separated IPs/CIDRs.
+    - `BEHIND_CLOUDFLARE` = `true` | `false`.
+  - **What `setup.sh` derives:**
+    - `none`: `TRUSTED_PROXIES` empty.
+    - `caddy`: the bundled Caddy's fixed address `172.28.0.10`.
+    - `host`: the gateway `172.28.0.1`.
+    - `docker`: ask the user for the proxy container's IP or subnet. Default to the gateway, and explain in the guide how to attach the proxy to `paisa-network` instead.
+    - `custom`: ask for IPs/CIDRs.
+  - **Cloudflare:** when `BEHIND_CLOUDFLARE=true`, the script downloads `https://www.cloudflare.com/ips-v4` and `https://www.cloudflare.com/ips-v6`, validates each line as a CIDR, and writes them to `TRUSTED_PROXIES_CF`. On download failure it falls back to a list embedded in the script (current ranges, with a comment saying when they were copied) and warns.
+  - **nginx** gets its trust list from the env at container start, via the official image's `/etc/nginx/templates/*.template` envsubst support.
+    - Turn the `real_ip` part into a generated include: a small entrypoint script in `/docker-entrypoint.d/` writes `set_real_ip_from` lines from `TRUSTED_PROXIES` plus `TRUSTED_PROXIES_CF`, validating each entry against an IPv4/IPv6 CIDR regex and skipping invalid ones with a warning.
+    - With an empty list, write no `set_real_ip_from`. nginx then passes the real peer address as `X-Forwarded-For` to the backend.
+    - Keep `real_ip_header X-Forwarded-For; real_ip_recursive on;`.
+    - Cloudflare also appends to `X-Forwarded-For`, so the recursive walk through trusted hops reaches the client.
+  - **Bundled Caddy:** in its Caddyfile, when `BEHIND_CLOUDFLARE=true`, set `servers { trusted_proxies static <cf ranges> }` so Caddy keeps the client address in `X-Forwarded-For`.
+  - **uvicorn** stays `--forwarded-allow-ips` = the paisa-network subnet. Only nginx (and the bundled Caddy) talk to the backend inside it, and the backend is not published in production.
+- **I2. Limiter fallback.** When the resolved client IP equals the paisa-network gateway (`172.28.0.1`, configurable as `DOCKER_GATEWAY_IP`) and `PROXY_MODE=none`, skip the per-IP rate limit for that request and log a warning once per process. With no proxy, visitors on Docker Desktop and IPv6 visitors through docker-proxy all appear as the gateway, so one shared bucket would let anyone lock everyone out. Test both branches.
+- **I3. Bundled Caddy (compose profile `caddy`).**
+  - **Service `caddy`:**
+    - `ipv4_address: 172.28.0.10` on `paisa-network`;
+    - ports `80:80`, `443:443` and `443:443/udp`;
+    - volumes `caddy_data` and `caddy_config`;
+    - a `Caddyfile` generated from env. It is either a tiny template rendered by Caddy's own `{$ENV}` placeholders, which Caddy supports natively and is preferred, or one written by `setup.sh`.
+    - The site address is `PAISA_DOMAIN`, with `reverse_proxy frontend:3000`.
+  - With the `caddy` profile, the frontend should not be published. Use `PAISA_BIND=127.0.0.1`, written by `setup.sh`.
+  - The `--profile` value comes from `COMPOSE_PROFILES` in `.env`, so a plain `docker compose up -d` later starts the same set.
+- **I4. Health and `--wait`.** Add healthchecks so `docker compose up -d --wait` works:
+  - backend: GET `/health`;
+  - frontend: nginx serves `/`;
+  - ai-worker: can be "process alive" or none, if `--wait` tolerates it; check compose semantics and document the choice.
+  - Use what is in the images (`wget` in alpine, python in backend). No new packages.
+- **I5. `setup.sh` becomes the complete installer-runner** (POSIX `sh`, idempotent, never prints secrets).
+  - Prompts read from `/dev/tty`, so they work under `curl | sh`. With no tty, use the defaults or existing `.env` values, and fail clearly if a required answer is missing.
+  - **Preflight:**
+    - `docker` installed and the daemon reachable;
+    - `docker compose` v2.17 or later (for `--wait`);
+    - `openssl` present.
+    - On failure, print the exact problem and a link to Docker's install page.
+  - **Questions, in order.** Each stores its answer in `.env` and prints the matching guide path/URL (built from `PAISA_REPO` and `PAISA_REF` when they are set, otherwise the relative `docs/selfhost/...` path):
+    1. Public URL, which becomes `CORS_ORIGINS` and `PAISA_DOMAIN` (host part).
+    2. "Is the site behind the Cloudflare proxy?" Guide: `docs/selfhost/cloudflare.md`.
+    3. "Which reverse proxy?", with the I1 options:
+       - bundled Caddy: guide `proxy-caddy-bundled.md`;
+       - own on this host: `proxy-host.md`, covering nginx, Caddy and HAProxy snippets;
+       - Docker NPM/Traefik: `proxy-docker.md`;
+       - none: `proxy-none.md`, which explains the I2 limit.
+    4. "Run the local LLM on this machine (needs about 4 GB RAM, downloads about 2.5 GB once)?"
+       - **Yes:** add the `llm` profile and set the `openai_compat` and `vlm` OCR values exactly as the commented block in `.env.example` shows. Guide: `llm-local.md`.
+       - **No:** ask for the OpenAI-compatible base URL, the API key (hidden input) and the model name. Set `LLM_BACKEND=openai_compat`; OCR stays the default. Guide: `llm-remote.md`.
+    5. Admin password (hidden; blank = random), as now.
+    6. Keep the Phase 12 marker comment for the mail question.
+  - **Re-runs** show the current answers and offer:
+    1. keep and restart;
+    2. change answers;
+    3. update (`git pull` of the pinned ref when it is a git checkout) and restart.
+    - Never change `POSTGRES_PASSWORD` or `DATABASE_URL` of an existing `.env`.
+  - **Quoting:** user-entered values (URL, API key, model, admin password) are written single-quoted and reject `'` or a newline, as now.
+  - **Run:** `docker compose up -d --build --wait` with `COMPOSE_PROFILES` from `.env`. On failure, print `docker compose ps` and the last 50 lines of the failing service's logs, then exit non-zero.
+  - **On success, print:**
+    - the URL;
+    - username `admin` and the generated password, read from the backend logs banner, only on first install;
+    - "you must change it at first login";
+    - the guides relevant to the answers.
+- **I6. `install.sh`** (repo root, POSIX `sh`), the `curl | sh` entry point.
+  - Preflight `git`, or fall back to downloading the GitHub tarball of `PAISA_REF` with `curl` and `tar`.
+  - Clone or update into `${PAISA_DIR:-$HOME/paisa}` at `PAISA_REF` (default: a tag variable `PAISA_DEFAULT_REF`, placeholder `main` with a comment telling the owner to pin it to a release tag).
+  - Then `exec sh ./setup.sh </dev/tty`.
+  - Refuses to run as root unless `PAISA_ALLOW_ROOT=1`. Docker group membership is enough; if docker needs sudo, say so.
+  - The whole body is wrapped in a function called on the last line, so a truncated download cannot run a partial script.
+- **I7. Docs.**
+  - `docs/selfhost/` gets these files:
+    - `README.md` (index);
+    - `cloudflare.md`;
+    - `proxy-caddy-bundled.md`, `proxy-host.md`, `proxy-docker.md`, `proxy-none.md`;
+    - `llm-local.md`, `llm-remote.md`;
+    - `backups.md`: DB dump command; keep `.env` and `SECRETS_KEY` apart from DB backups.
+  - Each is short and task-focused: what to do outside paisa, with copy-paste snippets.
+    - `proxy-host.md` shows that nginx needs `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`, that Caddy and HAProxy (`option forwardfor`) send it by default, and that the proxy should target `127.0.0.1:3000`.
+    - `proxy-docker.md` covers NPM and Traefik: attach to `paisa-network`, or enter its IP; both forward XFF by default.
+  - The main README's Self-hosting section becomes the one-liner, a "download, read, then run" alternative, and a link to `docs/selfhost/README.md`. Mention that the `curl | sh` URL should be pinned to a tag.
+- **I8. Tests.**
+  - **Backend:** the I2 skip/no-skip cases, and the limiter keying on the forwarded IP when it comes from a trusted proxy (existing tests may cover part).
+  - **nginx entrypoint script:** test it with plain `sh` in a temp dir by exporting the env vars and asserting the generated include. Invalid entries are skipped, and an empty list gives no `set_real_ip_from`. A small Python test that runs the script with `subprocess` is fine.
+  - **`setup.sh`:**
+    - add a non-interactive mode for tests (`PAISA_NONINTERACTIVE=1` plus env answers such as `PAISA_PROXY_MODE` and `PAISA_LLM=remote`);
+    - test that `.env` gets the right keys for at least: none / no CF / remote LLM, and caddy / CF (with a stubbed CF download via `PAISA_CF_IPS_FILE`) / local LLM;
+    - test that a re-run keeps the DB password;
+    - skip the final `docker compose up` via `PAISA_SKIP_UP=1`.
+  - **Static checks:** `sh -n` and `dash -n` on both scripts, and `docker compose config` for profiles none, caddy and llm with throwaway env.
   - The full suite stays green.
 
 ## Out of scope
 
-- Mail receiver, aliases, key pairs, Inbox, and the mail question in `setup.sh` (Phase 12).
-- Email sending, self-service password reset, 2FA, HTTPS termination inside the stack, and casino.
+- Mail (Phase 12).
+- Publishing to GitHub; the owner does that.
+- Kubernetes, Windows-native install (WSL is fine), and automatic OS package installation.
 
 ## Done when
 
-- All U-rulings are implemented and tested.
+- All I-rulings are implemented and tested.
 - `pytest -q` is green and `npm run build` is clean.
-- `docker-compose.yml` has no `--reload` or source bind mounts.
-- Report the files changed and any spec deviations, with reasons.
+- Both scripts pass `sh -n` and `dash -n`.
+- Report the files changed, the test summary line, and deviations with reasons.
+
+- **I9. Cloudflare detection only.** After the Public URL question, `setup.sh` resolves the host (getent/dig/python3/nslookup) and checks that every address is inside the Cloudflare ranges (same list as I1). If so, the Cloudflare question defaults to Yes ("Detected: the domain points to Cloudflare. Behind the Cloudflare proxy? [Y/n]"); otherwise it defaults to No. An unresolvable host warns "the domain does not resolve yet" and continues. No curl to the host, no third-party IP services. The reverse proxy is always asked (no detection). Non-interactive: explicit env answers win; detection runs only with `PAISA_DETECT=1`. Tests stub the resolver through PATH. Documented in `docs/selfhost/README.md`.
