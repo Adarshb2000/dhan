@@ -40,6 +40,7 @@ services:
       JWT_EXPIRE_DAYS: ${JWT_EXPIRE_DAYS:-7}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
       LLM_BACKEND: ${LLM_BACKEND:-llamacpp}
+      LLM_TIMEOUT: ${LLM_TIMEOUT:-180}
       MODEL_PATH: ${MODEL_PATH:-/data/models/qwen2.5-3b-instruct-q4_k_m.gguf}
       N_GPU_LAYERS: ${N_GPU_LAYERS:-0}
       AI_WORKER_POLL_INTERVAL: ${AI_WORKER_POLL_INTERVAL:-15}
@@ -100,6 +101,7 @@ services:
       JWT_EXPIRE_DAYS: ${JWT_EXPIRE_DAYS:-7}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
       LLM_BACKEND: ${LLM_BACKEND:-llamacpp}
+      LLM_TIMEOUT: ${LLM_TIMEOUT:-180}
       MODEL_PATH: ${MODEL_PATH:-/data/models/qwen2.5-3b-instruct-q4_k_m.gguf}
       N_GPU_LAYERS: ${N_GPU_LAYERS:-0}
       AI_WORKER_POLL_INTERVAL: ${AI_WORKER_POLL_INTERVAL:-15}
@@ -179,6 +181,13 @@ services:
     container_name: paisa-llm
     profiles: ["llm"]
     restart: unless-stopped
+    # 0 (or anything that is not a positive number) means never sleep: llama-server's
+    # "disabled" value is -1, so this small wrapper maps it.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - 'idle="$${LLM_IDLE_SECONDS:-300}"; [ "$$idle" -gt 0 ] 2>/dev/null || idle=-1; exec /app/llama-server "$$@" --sleep-idle-seconds "$$idle"'
+      - llama-server
     command: >
       -hf ${LLM_HF_MODEL:-unsloth/Qwen3.5-2B-GGUF:Q4_K_M}
       --no-mmproj --jinja
@@ -187,6 +196,7 @@ services:
     environment:
       HF_TOKEN: ${HUGGING_FACE_TOKEN:-}
       LLAMA_CACHE: /models
+      LLM_IDLE_SECONDS: ${LLM_IDLE_SECONDS:-300}
     volumes:
       - llama_cache:/models
     healthcheck:
@@ -203,12 +213,20 @@ services:
     container_name: paisa-ocr
     profiles: ["llm"]
     restart: unless-stopped
+    # 0 (or anything that is not a positive number) means never sleep: llama-server's
+    # "disabled" value is -1, so this small wrapper maps it.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - 'idle="$${LLM_IDLE_SECONDS:-300}"; [ "$$idle" -gt 0 ] 2>/dev/null || idle=-1; exec /app/llama-server "$$@" --sleep-idle-seconds "$$idle"'
+      - llama-server
     command: >
       -hf ${OCR_HF_MODEL:-ggml-org/GLM-OCR-GGUF:Q8_0}
       --jinja -c 8192 --host 0.0.0.0 --port 8080
     environment:
       HF_TOKEN: ${HUGGING_FACE_TOKEN:-}
       LLAMA_CACHE: /models
+      LLM_IDLE_SECONDS: ${LLM_IDLE_SECONDS:-300}
     volumes:
       - llama_cache:/models
     healthcheck:

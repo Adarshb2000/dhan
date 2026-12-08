@@ -13,6 +13,7 @@ import httpx
 
 from app.ai.ocr.base import OCRError
 from app.ai.receipt_processor import detect_file_type
+from app.ai.wake_retry import post_with_wake_retry
 
 logger = logging.getLogger(__name__)
 
@@ -91,10 +92,15 @@ class VLMOCRProvider:
             "max_tokens": MAX_TOKENS,
         }
         try:
-            async with httpx.AsyncClient(timeout=self._timeout, transport=self._transport) as client:
-                resp = await client.post(f"{self._base_url}/chat/completions", json=payload)
-                resp.raise_for_status()
-                content = resp.json()["choices"][0]["message"]["content"]
+            # The ocr server may be asleep (LLM_IDLE_SECONDS): wait for its model to load.
+            resp = await post_with_wake_retry(
+                f"{self._base_url}/chat/completions",
+                json=payload,
+                timeout=self._timeout,
+                transport=self._transport,
+            )
+            resp.raise_for_status()
+            content = resp.json()["choices"][0]["message"]["content"]
         except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
             raise OCRError(f"VLM OCR request failed: {exc.__class__.__name__}: {exc}") from exc
         if not isinstance(content, str):

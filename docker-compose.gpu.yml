@@ -1,0 +1,25 @@
+# NVIDIA GPU override for the local models (services llm and ocr). setup.sh enables it by
+# writing COMPOSE_FILE=docker-compose.yml:docker-compose.gpu.yml to .env, so a plain
+# `docker compose up -d` uses it. Needs the NVIDIA driver and the NVIDIA Container Toolkit:
+# see docs/selfhost/llm-gpu.md.
+#
+# The image is llama.cpp build b13043 (CUDA variant, tag server-cuda-b13043), the same build
+# as the CPU image in docker-compose.yml, pinned by digest. Update both together.
+x-gpu: &gpu
+  image: ghcr.io/ggml-org/llama.cpp:server-cuda@sha256:6bbf1bd33f7f5e12bbeb6d6f08c1df30367bb03727521bc222e286ee083eb5e3
+  environment:
+    # Offload every layer to the GPU.
+    LLAMA_ARG_N_GPU_LAYERS: "999"
+  deploy:
+    resources:
+      reservations:
+        devices:
+          - driver: nvidia
+            count: all
+            capabilities: [gpu]
+
+services:
+  llm:
+    <<: *gpu
+  ocr:
+    <<: *gpu

@@ -5,12 +5,13 @@ import logging
 import httpx
 
 from app.ai.llm.base import LLMError, LLMInvalidJSON, json_system_prompt, parse_json_object
+from app.ai.wake_retry import post_with_wake_retry
 
 logger = logging.getLogger(__name__)
 
 
 class OpenAICompatProvider:
-    def __init__(self, base_url: str, api_key: str, model: str, timeout: float = 120.0) -> None:
+    def __init__(self, base_url: str, api_key: str, model: str, timeout: float = 180.0) -> None:
         self._base_url = base_url.rstrip("/")
         self._api_key = api_key
         self._model = model
@@ -27,15 +28,18 @@ class OpenAICompatProvider:
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
         try:
-            async with httpx.AsyncClient(timeout=self._timeout) as client:
-                resp = await client.post(
-                    f"{self._base_url}/chat/completions", json=payload, headers=self._headers()
-                )
-                resp.raise_for_status()
-                body = resp.json()
-                if not isinstance(body, dict):
-                    raise LLMError("openai_compat response body is not a JSON object")
-                return body["choices"][0]["message"]["content"] or ""
+            # A local server may be asleep (LLM_IDLE_SECONDS): wait for its model to load.
+            resp = await post_with_wake_retry(
+                f"{self._base_url}/chat/completions",
+                json=payload,
+                headers=self._headers(),
+                timeout=self._timeout,
+            )
+            resp.raise_for_status()
+            body = resp.json()
+            if not isinstance(body, dict):
+                raise LLMError("openai_compat response body is not a JSON object")
+            return body["choices"][0]["message"]["content"] or ""
         except LLMError:
             raise
         except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:

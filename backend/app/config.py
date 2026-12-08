@@ -38,6 +38,9 @@ class Settings(BaseSettings):
     openai_compat_base_url: str = Field(default="https://openrouter.ai/api/v1", alias="OPENAI_COMPAT_BASE_URL")
     openai_compat_api_key: str = Field(default="", alias="OPENAI_COMPAT_API_KEY")
     openai_compat_model: str = Field(default="", alias="OPENAI_COMPAT_MODEL")
+    # Seconds one LLM request may take, and how long a sleeping local server (LLM_IDLE_SECONDS) is
+    # waited for while its model loads. Keep it at 180 or more for local models.
+    llm_timeout: float = Field(default=180, alias="LLM_TIMEOUT")
     # True (default; compose runs one worker): startup/idle recovery requeues ALL
     # 'processing' tasks. False: only tasks claimed by this worker id.
     ai_worker_single_instance: bool = Field(default=True, alias="AI_WORKER_SINGLE_INSTANCE")

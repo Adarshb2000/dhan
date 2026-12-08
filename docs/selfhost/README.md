@@ -41,12 +41,13 @@ The questions, in order:
    - `custom`: something else; you give its IP addresses.
    - `none`: no proxy, paisa on port 3000 ([guide](proxy-none.md)).
 4. **Local language model.** `yes` runs the models on this server (6 GB RAM, [guide](llm-local.md)); `no` asks for the address, key and model name of a remote OpenAI-compatible service ([guide](llm-remote.md)).
+   - **NVIDIA GPU.** Asked only when you chose local models: is an NVIDIA GPU already set up for Docker (driver plus NVIDIA Container Toolkit, so `docker run --rm --gpus all ubuntu nvidia-smi` works)? The default is no, and paisa never detects it for you. `yes` makes the models run on the GPU ([guide](llm-gpu.md)).
 5. **Mail.** `local` receives forwarded mail on this server (port 25, MX record, [guide](mail-local.md)); `cloudflare` uses a Cloudflare Email Worker and needs no open port ([guide](mail-cloudflare.md)); `none` skips it. You can add mail later by running `./setup.sh` again.
 6. **Admin password.** Leave blank to get a random one.
 
 ### Without a terminal
 
-For automation, set `PAISA_NONINTERACTIVE=1` and give the answers as environment variables: `PAISA_URL`, `PAISA_CLOUDFLARE`, `PAISA_PROXY_MODE`, `PAISA_LLM` (`local` or `remote`), `PAISA_MAIL` and so on (the names are listed at the top of `setup.sh`):
+For automation, set `PAISA_NONINTERACTIVE=1` and give the answers as environment variables: `PAISA_URL`, `PAISA_CLOUDFLARE`, `PAISA_PROXY_MODE`, `PAISA_LLM` (`local` or `remote`), `PAISA_LLM_GPU` (`nvidia` or `none`, local models only), `PAISA_MAIL` and so on (the names are listed at the top of `setup.sh`):
 
 ```
 curl -fsSL https://raw.githubusercontent.com/Adarshb2000/dhan/v1.0.0/install.sh | \

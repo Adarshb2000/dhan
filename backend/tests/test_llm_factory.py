@@ -21,6 +21,7 @@ def cfg(backend):
         openai_compat_base_url="http://localhost:9/v1",
         openai_compat_api_key="k",
         openai_compat_model="m",
+        llm_timeout=180,
     )
 
 

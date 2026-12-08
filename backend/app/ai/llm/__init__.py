@@ -21,6 +21,7 @@ def get_llm_provider(settings) -> LLMProvider:
             base_url=settings.openai_compat_base_url,
             api_key=settings.openai_compat_api_key,
             model=settings.openai_compat_model,
+            timeout=float(settings.llm_timeout),
         )
     if backend == "mock":
         from app.ai.llm.mock_provider import MockProvider

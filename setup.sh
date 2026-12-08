@@ -13,7 +13,8 @@
 # variables, then from the existing .env, then from defaults:
 #   PAISA_URL, PAISA_CLOUDFLARE (yes|no), PAISA_PROXY_MODE (none|caddy|host|docker|custom),
 #   PAISA_TRUSTED_PROXIES (docker, custom), PAISA_LLM (local|remote), PAISA_LLM_URL,
-#   PAISA_LLM_KEY, PAISA_LLM_MODEL, PAISA_MAIL (local|cloudflare|none), PAISA_MAIL_DOMAIN,
+#   PAISA_LLM_KEY, PAISA_LLM_MODEL, PAISA_LLM_GPU (nvidia|none, asked only for
+#   the local LLM), PAISA_MAIL (local|cloudflare|none), PAISA_MAIL_DOMAIN,
 #   PAISA_MAIL_SMTP_PORT, PAISA_ADMIN_PASSWORD, PAISA_ACTION (keep|change|update)
 # Other switches: PAISA_CF_IPS_FILE (read Cloudflare ranges from a file instead of
 # downloading them), PAISA_SKIP_UP=1 (write .env only: no Docker checks, no start).
@@ -68,6 +69,16 @@ set_val() {
     { print }
     END { if (!done) print key "=" v }
   ' .env > "$TMP"
+  cat "$TMP" > .env
+  rm -f "$TMP"
+  TMP=""
+}
+
+# del_val KEY: remove every KEY= line (same safe file writing as set_val). Needed for
+# COMPOSE_FILE: an empty `COMPOSE_FILE=` breaks docker compose, so it must be absent.
+del_val() {
+  TMP=$(mktemp)
+  awk -v key="$1=" 'index($0, key) != 1' .env > "$TMP"
   cat "$TMP" > .env
   rm -f "$TMP"
   TMP=""
@@ -545,6 +556,35 @@ MENU
   echo "   Guide: $(guide_url mail-cloudflare.md)"
 }
 
+# set_gpu nvidia|none: stores LLM_GPU and, for nvidia, adds the GPU compose override through
+# COMPOSE_FILE so a plain `docker compose up -d` uses it. For none COMPOSE_FILE is removed.
+set_gpu() {
+  set_val LLM_GPU "$1"
+  if [ "$1" = nvidia ]; then
+    set_val COMPOSE_FILE "docker-compose.yml:docker-compose.gpu.yml"
+  else
+    del_val COMPOSE_FILE
+  fi
+}
+
+# q_gpu: asked only for the local LLM. Never detected; the default is no.
+q_gpu() {
+  if [ "$(get_val LLM_GPU)" = nvidia ]; then _def=yes; else _def=no; fi
+  case $(env_answer PAISA_LLM_GPU) in
+    nvidia) PAISA_LLM_GPU=yes ;;
+    none) PAISA_LLM_GPU=no ;;
+  esac
+  while :; do
+    ask "   Is an NVIDIA GPU already set up for Docker (driver plus NVIDIA Container Toolkit, so \`docker run --rm --gpus all ubuntu nvidia-smi\` works)? (yes/no)" "$_def" PAISA_LLM_GPU
+    case $ANS in
+      [Yy]*|true) set_gpu nvidia; break ;;
+      [Nn]*|false) set_gpu none; break ;;
+      *) bad "Answer yes or no." ;;
+    esac
+  done
+  echo "   Guide: $(guide_url llm-gpu.md)"
+}
+
 q_llm() {
   if has_profile llm; then _def=local
   elif [ "$(get_val LLM_BACKEND)" = "openai_compat" ]; then _def=remote
@@ -578,9 +618,11 @@ q_llm() {
     set_val OCR_VLM_PROMPT "Text Recognition:"
     set_val OCR_VLM_TIMEOUT 300
     echo "   Guide: $(guide_url llm-local.md)"
+    q_gpu
     return 0
   fi
   LLM_LOCAL=0
+  set_gpu none
   _url=$(get_val OPENAI_COMPAT_BASE_URL)
   case $_url in "http://llm:8080/v1") _url="" ;; esac
   [ -n "$_url" ] || _url="https://openrouter.ai/api/v1"
@@ -678,7 +720,7 @@ show_answers() {
   echo "  Public URL:       $(get_val CORS_ORIGINS)"
   echo "  Cloudflare proxy: $(get_val BEHIND_CLOUDFLARE)"
   echo "  Reverse proxy:    $(get_val PROXY_MODE) (trusted: $(get_val TRUSTED_PROXIES))"
-  if has_profile llm; then echo "  LLM:              local models (profile llm)"
+  if has_profile llm; then echo "  LLM:              local models (profile llm), NVIDIA GPU: $(get_val LLM_GPU | sed 's/^nvidia$/yes/; s/^none$/no/; s/^$/no/')"
   elif [ "$(get_val LLM_BACKEND)" = "openai_compat" ]; then echo "  LLM:              remote, $(get_val OPENAI_COMPAT_BASE_URL)"
   else echo "  LLM:              default ($(get_val LLM_BACKEND))"; fi
   if has_profile mail; then echo "  Mail:             received on this server for $(get_val MAIL_DOMAIN) (profile mail)"
@@ -736,6 +778,9 @@ else
   chmod 600 .env 2>/dev/null || true
   NEW_ENV=0
 fi
+
+# An empty COMPOSE_FILE= (written by an earlier version) makes every docker compose command fail.
+if [ -z "$(get_val COMPOSE_FILE)" ]; then del_val COMPOSE_FILE; fi
 
 # Generated secrets are hex or URL-safe base64 only (no $, #, quotes or spaces), so they
 # are safe unquoted. Anything a person types is written single-quoted.
