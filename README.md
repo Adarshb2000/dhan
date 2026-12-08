@@ -11,7 +11,7 @@ The `backend` container runs `alembic upgrade head` before starting and exits if
 Everything you need to run paisa on a server is in the [production guide](docs/selfhost/README.md): requirements, DNS, the one-line install, first login, email, upgrades, backups and troubleshooting. To publish your own copy of the repository, see [publishing](docs/selfhost/publishing.md).
 
 ```
-curl -fsSL https://raw.githubusercontent.com/Adarshb2000/dhan/v1.1.0/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/Adarshb2000/dhan/v1.2.0/install.sh | sh
 ```
 
 Notes:
@@ -20,7 +20,7 @@ Notes:
 - `.env` holds `SECRETS_KEY`, which decrypts remembered document passwords. Keep `.env` out of database backups, and keep a separate copy of it ([backups](docs/selfhost/backups.md)).
 - Login is rate limited (10 failed attempts per client IP and username in 15 minutes). The counter is in memory, per backend process, and resets on restart. The client IP comes from `X-Forwarded-For`, trusted only from the proxies you named (`TRUSTED_PROXIES`, plus Cloudflare's ranges when `BEHIND_CLOUDFLARE=true`); with no proxy the per-IP limit is skipped for the Docker gateway address, see [no proxy](docs/selfhost/proxy-none.md).
 - Postgres and the backend port are not published in the default compose file.
-- Development with hot reload (bind-mounts `backend/` and `frontend/`): `docker compose -f docker-compose.yml -f docker-compose.dev.yml up`. The default `docker-compose.yml` is the production file and uses the code baked into the image; the dev file also publishes Postgres (5432) and the backend API (8000) on the host.
+- Development with hot reload (clone the repository first; `install.sh` installs releases only, without git). It bind-mounts `backend/` and `frontend/` and builds the images from source: `PAISA_VERSION=dev docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build` (the production file needs `PAISA_VERSION` set, any value will do here). The default `docker-compose.yml` is the production file and runs the prebuilt release images (`ghcr.io/adarshb2000/dhan-backend` and `-frontend`), published on port 3426; the dev file also publishes Postgres (5432) and the backend API (8000) on the host.
 
 ## Local models (profile `llm`)
 

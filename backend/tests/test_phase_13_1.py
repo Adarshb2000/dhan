@@ -249,7 +249,7 @@ def test_compose_idle_flag_on_both_models():
 @pytest.mark.parametrize("files", [["docker-compose.yml"], ["docker-compose.yml", "docker-compose.gpu.yml"]])
 def test_compose_config_valid(tmp_path, files):
     env = tmp_path / "t.env"
-    env.write_text("DATABASE_URL=x\nJWT_SECRET=x\n")
+    env.write_text("DATABASE_URL=x\nJWT_SECRET=x\nPAISA_VERSION=v0.0.0\n")
     cmd = ["docker", "compose", "--env-file", str(env)]
     for f in files:
         cmd += ["-f", str(ROOT / f)]
@@ -261,6 +261,7 @@ def _compose_dir(tmp_path):
     d = _setup_dir(tmp_path)
     for name in ("docker-compose.yml", "docker-compose.gpu.yml", "Caddyfile"):
         shutil.copy(ROOT / name, d / name)
+    (d / "VERSION").write_text("v0.0.0\n")  # the deploy bundle's VERSION file: setup.sh copies it to PAISA_VERSION
     return d
 
 

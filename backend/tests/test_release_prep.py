@@ -108,65 +108,12 @@ async def test_reset_password_unknown_user_fails_without_output(test_engine, cap
 # --- install.sh ------------------------------------------------------------------------------
 
 
-def _git(cwd, *args):
-    subprocess.run(
-        ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
-        cwd=cwd, check=True, capture_output=True,
-    )
-
-
-def _bare_repo(tmp_path) -> pathlib.Path:
-    """A local bare repository holding the files install.sh and setup.sh need, committed on main."""
-    work = tmp_path / "work"
-    work.mkdir()
-    for name in ("install.sh", "setup.sh", "nginx-real-ip.sh", ".env.example", "docker-compose.yml"):
-        (work / name).write_bytes((ROOT / name).read_bytes())
-    _git(work, "init", "-q", "-b", "main")
-    _git(work, "add", ".")
-    _git(work, "commit", "-q", "-m", "release")
-    bare = tmp_path / "paisa.git"
-    _git(tmp_path, "clone", "-q", "--bare", str(work), str(bare))
-    return bare
-
-
 def _run_install(tmp_path, **env):
     base = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "PAISA_ALLOW_ROOT": "1"}
     return subprocess.run(
         ["sh", str(ROOT / "install.sh")],
         cwd=tmp_path, env={**base, **env}, capture_output=True, text=True, stdin=subprocess.DEVNULL,
     )
-
-
-def _env_file(d):
-    out = {}
-    for line in (d / ".env").read_text().splitlines():
-        if "=" in line and not line.startswith("#"):
-            k, v = line.split("=", 1)
-            out[k] = v
-    return out
-
-
-def test_install_sh_noninteractive_end_to_end(tmp_path):
-    bare = _bare_repo(tmp_path)
-    target = tmp_path / "install"
-    proc = _run_install(
-        tmp_path,
-        PAISA_REPO=f"file://{bare}",
-        PAISA_REF="main",
-        PAISA_DIR=str(target),
-        PAISA_NONINTERACTIVE="1",
-        PAISA_SKIP_UP="1",
-        PAISA_URL="https://paisa.example.com",
-        PAISA_PROXY_MODE="none",
-        PAISA_LLM="local",
-    )
-    assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert (target / ".git").is_dir() and (target / "setup.sh").is_file() and (target / "docker-compose.yml").is_file()
-    env = _env_file(target)
-    assert env["PROXY_MODE"] == "none" and env["PAISA_REF"] == "main"
-    assert env["CORS_ORIGINS"].strip("'\"") == "https://paisa.example.com"
-    assert env["POSTGRES_PASSWORD"] and env["JWT_SECRET"]
-    assert "PAISA_SKIP_UP=1: not starting Docker." in proc.stdout
 
 
 def test_install_sh_refuses_the_owner_placeholder(tmp_path):

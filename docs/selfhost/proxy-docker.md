@@ -19,11 +19,11 @@ networks:
     name: paisa_paisa-network   # <project>_paisa-network: check with `docker network ls`
 ```
 
-Enter exactly that IP when setup asks. Paisa trusts only that address, and the web UI is bound to `127.0.0.1:3000` so nothing else can reach it.
+Enter exactly that IP when setup asks. Paisa trusts only that address, and the web UI is bound to `127.0.0.1:3426` so nothing else can reach it.
 
 ## No: the proxy uses the published port
 
-The proxy forwards to `host:3000`, so Paisa sees the Docker gateway `172.28.0.1` and trusts it. Because the gateway is trusted, anything that reaches port 3000 directly can forge its client address, so port 3000 must not be reachable from other machines: block it in the firewall, or bind it to the host (`PAISA_BIND=127.0.0.1` in `.env`) if your proxy can reach it that way. Prefer the first option.
+The proxy forwards to `host:3426`, so Paisa sees the Docker gateway `172.28.0.1` and trusts it. Because the gateway is trusted, anything that reaches port 3426 directly can forge its client address, so port 3426 must not be reachable from other machines: block it in the firewall, or bind it to the host (`PAISA_BIND=127.0.0.1` in `.env`) if your proxy can reach it that way. Prefer the first option.
 
 Nginx Proxy Manager and Traefik both forward `X-Forwarded-For` by default. Behind Cloudflare, Traefik needs `forwardedHeaders.trustedIPs` set to the Cloudflare ranges, see [Cloudflare](cloudflare.md).
 

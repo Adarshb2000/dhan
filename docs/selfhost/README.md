@@ -4,11 +4,11 @@ This is the production guide. Follow it top to bottom: it covers what the server
 
 ## 1. Server requirements
 
-- A Linux server with **Docker Engine** and **Docker Compose v2.17 or later** (`docker compose version`). Your user must be allowed to run `docker` without sudo ([Docker post-install steps](https://docs.docker.com/engine/install/linux-postinstall/)). `git`, `curl` and `openssl` must be installed.
+- A Linux server with **Docker Engine** and **Docker Compose v2.17 or later** (`docker compose version`). Your user must be allowed to run `docker` without sudo ([Docker post-install steps](https://docs.docker.com/engine/install/linux-postinstall/)). `curl` (or `wget`), `tar` and `openssl` must be installed. `git` is not needed.
 - **RAM:** 2 GB without the local language model, 6 GB with it.
 - **Disk:** about 5 GB free when you use the local models (they download about 2.5 GB once), less otherwise.
 - **Ports:**
-  - 80 and 443 for the bundled Caddy (automatic HTTPS), or whatever port your own reverse proxy uses. Without any proxy paisa listens on 3000.
+  - 80 and 443 for the bundled Caddy (automatic HTTPS), or whatever port your own reverse proxy uses. Without any proxy paisa listens on 3426.
   - 25 for the built-in mail receiver, only if you choose to receive mail on this server.
 
 ## 2. DNS
@@ -25,21 +25,21 @@ Details: [Cloudflare](cloudflare.md), [receive mail on this server](mail-local.m
 Run this on the server as a normal user (replace the repository name and tag with the ones in your release notes):
 
 ```
-curl -fsSL https://raw.githubusercontent.com/Adarshb2000/dhan/v1.1.0/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/Adarshb2000/dhan/v1.2.0/install.sh | sh
 ```
 
-It downloads paisa into `~/paisa` (set `PAISA_DIR` to change that), then runs `setup.sh`, which checks Docker, asks the questions below, writes `.env`, generates all secrets and starts everything. The first start builds images and can take several minutes. You can also read the script first: download `install.sh`, read it, and run `sh install.sh`.
+It downloads the release's deploy bundle (a small archive of compose files and scripts) into `~/paisa` (set `PAISA_DIR` to change that) and checks its SHA-256 checksum. Then it runs `setup.sh`, which checks Docker, asks the questions below, writes `.env`, generates all secrets, pulls the prebuilt images and starts everything. The first start downloads the images and can take several minutes. You can also read the script first: download `install.sh`, read it, and run `sh install.sh`.
 
 The questions, in order:
 
-1. **Public URL.** The address people type, such as `https://paisa.example.com`. Use `http://localhost:3000` only to try it on your own machine.
+1. **Public URL.** The address people type, such as `https://paisa.example.com`. Use `http://localhost:3426` only to try it on your own machine.
 2. **Cloudflare.** Whether the site sits behind the Cloudflare proxy (orange cloud). Setup detects it from DNS and suggests an answer. [Cloudflare guide](cloudflare.md).
 3. **Reverse proxy.** Who provides HTTPS and sits in front of paisa:
    - `caddy`: the bundled Caddy gets certificates automatically (needs ports 80 and 443). The easiest choice. [Guide](proxy-caddy-bundled.md).
    - `host`: your own proxy on this machine ([guide](proxy-host.md)).
    - `docker`: your own proxy in another container ([guide](proxy-docker.md)).
    - `custom`: something else; you give its IP addresses.
-   - `none`: no proxy, paisa on port 3000 ([guide](proxy-none.md)).
+   - `none`: no proxy, paisa on port 3426 ([guide](proxy-none.md)).
 4. **Local language model.** `yes` runs the models on this server (6 GB RAM, [guide](llm-local.md)); `no` asks for the address, key and model name of a remote OpenAI-compatible service ([guide](llm-remote.md)).
    - **NVIDIA GPU.** Asked only when you chose local models: is an NVIDIA GPU already set up for Docker (driver plus NVIDIA Container Toolkit, so `docker run --rm --gpus all ubuntu nvidia-smi` works)? The default is no, and paisa never detects it for you. `yes` makes the models run on the GPU ([guide](llm-gpu.md)).
 5. **Mail.** `local` receives forwarded mail on this server (port 25, MX record, [guide](mail-local.md)); `cloudflare` uses a Cloudflare Email Worker and needs no open port ([guide](mail-cloudflare.md)); `none` skips it. You can add mail later by running `./setup.sh` again.
@@ -50,7 +50,7 @@ The questions, in order:
 For automation, set `PAISA_NONINTERACTIVE=1` and give the answers as environment variables: `PAISA_URL`, `PAISA_CLOUDFLARE`, `PAISA_PROXY_MODE`, `PAISA_LLM` (`local` or `remote`), `PAISA_LLM_GPU` (`nvidia` or `none`, local models only), `PAISA_MAIL` and so on (the names are listed at the top of `setup.sh`):
 
 ```
-curl -fsSL https://raw.githubusercontent.com/Adarshb2000/dhan/v1.1.0/install.sh | \
+curl -fsSL https://raw.githubusercontent.com/Adarshb2000/dhan/v1.2.0/install.sh | \
   PAISA_NONINTERACTIVE=1 PAISA_URL=https://paisa.example.com PAISA_PROXY_MODE=caddy PAISA_LLM=local PAISA_MAIL=none sh
 ```
 
@@ -86,7 +86,7 @@ In the paisa folder run:
 ./setup.sh
 ```
 
-It shows your answers and offers `1) keep and restart`, `2) change answers`, `3) update Paisa and restart`. Choose **3**. It asks for the tag to move to (for example `v1.1.0`; blank pulls the current branch), fetches it, rebuilds the images and restarts. The database is migrated automatically when the backend starts. It never changes your database password or secrets. Back up first ([section 8](#8-backups)).
+It shows your answers and offers `1) keep and restart`, `2) change answers`, `3) update Paisa and restart`. Choose **3**. It asks for the tag to move to (the latest release is the default), downloads and verifies that release's deploy bundle, replaces the compose files and scripts (never `.env` or your data), pulls the new images and restarts. The database is migrated automatically when the backend starts. It never changes your database password or secrets. Back up first ([section 8](#8-backups)).
 
 ## 8. Backups
 

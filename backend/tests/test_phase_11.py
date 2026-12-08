@@ -474,7 +474,7 @@ def test_compose_trusts_proxy_headers_from_a_fixed_subnet():
     assert "subnet: 172.28.0.0/16" in compose
     assert "--proxy-headers --forwarded-allow-ips" in compose
     assert '"8000:8000"' not in compose and "5432:5432" not in compose
-    assert "PAISA_BIND:-0.0.0.0}:3000:3000" in compose
+    assert "PAISA_BIND:-0.0.0.0}:${PAISA_PORT:-3426}:3000" in compose
     dev = (root / "docker-compose.dev.yml").read_text()
     assert "--proxy-headers --forwarded-allow-ips" in dev and "8000:8000" in dev and "}:5432" in dev
     nginx = (root / "nginx.conf").read_text()

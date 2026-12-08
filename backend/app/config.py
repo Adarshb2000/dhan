@@ -17,7 +17,7 @@ class Settings(BaseSettings):
     jwt_expire_days: int = Field(default=7, alias="JWT_EXPIRE_DAYS")
 
     # CORS — comma-separated list; split into a list on access.
-    cors_origins_raw: str = Field(default="http://localhost:3000", alias="CORS_ORIGINS")
+    cors_origins_raw: str = Field(default="http://localhost:3426", alias="CORS_ORIGINS")
 
     # Public sign-up (POST /auth/register). Off by default: the admin creates users.
     allow_signup: bool = Field(default=False, alias="ALLOW_SIGNUP")

@@ -2,7 +2,8 @@
 # which lives at the root, can be copied into the image.
 
 # --- dev: Vite dev server with HMR (used by docker-compose.dev.yml) ----------
-FROM node:20-alpine AS dev
+# Runs on the build machine: the output is static files, the same for every platform.
+FROM --platform=$BUILDPLATFORM node:20-alpine AS dev
 WORKDIR /app
 COPY frontend/package*.json ./
 RUN npm ci
@@ -16,6 +17,9 @@ RUN npm run build
 
 # --- production (default target): nginx serves dist/ and proxies /api -------
 FROM nginx:alpine AS production
+
+# Links the GHCR package to the repository.
+LABEL org.opencontainers.image.source="https://github.com/Adarshb2000/dhan"
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY nginx-security-headers.conf /etc/nginx/snippets/security-headers.conf
 # Generates /etc/nginx/snippets/real-ip.conf from the environment at container start.

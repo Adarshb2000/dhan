@@ -18,9 +18,7 @@ services:
       - paisa-network
 
   backend:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
+    image: ${PAISA_IMAGE_PREFIX:-ghcr.io/adarshb2000/dhan}-backend:${PAISA_VERSION:?PAISA_VERSION is not set; run ./setup.sh}
     container_name: paisa-backend
     restart: unless-stopped
     # Migrations run only here (ai-worker shares the image but must not); a failed
@@ -38,7 +36,7 @@ services:
       JWT_SECRET: ${JWT_SECRET}
       JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
       JWT_EXPIRE_DAYS: ${JWT_EXPIRE_DAYS:-7}
-      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:${PAISA_PORT:-3426}}
       LLM_BACKEND: ${LLM_BACKEND:-llamacpp}
       LLM_TIMEOUT: ${LLM_TIMEOUT:-180}
       MODEL_PATH: ${MODEL_PATH:-/data/models/qwen2.5-3b-instruct-q4_k_m.gguf}
@@ -83,9 +81,7 @@ services:
       - paisa-network
 
   ai-worker:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
+    image: ${PAISA_IMAGE_PREFIX:-ghcr.io/adarshb2000/dhan}-backend:${PAISA_VERSION:?PAISA_VERSION is not set; run ./setup.sh}
     container_name: paisa-ai-worker
     restart: unless-stopped
     # No healthcheck on purpose: the worker serves no port, and `up --wait` accepts a
@@ -99,7 +95,7 @@ services:
       JWT_SECRET: ${JWT_SECRET}
       JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
       JWT_EXPIRE_DAYS: ${JWT_EXPIRE_DAYS:-7}
-      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:${PAISA_PORT:-3426}}
       LLM_BACKEND: ${LLM_BACKEND:-llamacpp}
       LLM_TIMEOUT: ${LLM_TIMEOUT:-180}
       MODEL_PATH: ${MODEL_PATH:-/data/models/qwen2.5-3b-instruct-q4_k_m.gguf}
@@ -137,9 +133,7 @@ services:
   # port 25 (override with MAIL_SMTP_PORT); the host or router must forward it, and MAIL_DOMAIN's
   # MX record must point at this host. Needs SECRETS_KEY too.
   mail:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
+    image: ${PAISA_IMAGE_PREFIX:-ghcr.io/adarshb2000/dhan}-backend:${PAISA_VERSION:?PAISA_VERSION is not set; run ./setup.sh}
     container_name: paisa-mail
     profiles: ["mail"]
     restart: unless-stopped
@@ -238,20 +232,18 @@ services:
     networks:
       - paisa-network
 
-  # Production-like by default: nginx serves the built app on :3000 and
-  # proxies /api/ to the backend. For hot-reload development run
-  #   docker compose -f docker-compose.yml -f docker-compose.dev.yml up
+  # nginx serves the built app (container port 3000, published on PAISA_PORT, default
+  # 3426) and proxies /api/ to the backend. Images come from the registry; for
+  # development from source run
+  #   docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
   frontend:
-    build:
-      context: .
-      dockerfile: frontend/Dockerfile
-      target: production
+    image: ${PAISA_IMAGE_PREFIX:-ghcr.io/adarshb2000/dhan}-frontend:${PAISA_VERSION:?PAISA_VERSION is not set; run ./setup.sh}
     container_name: paisa-frontend
     restart: unless-stopped
     # Set PAISA_BIND=127.0.0.1 when a reverse proxy on this host terminates HTTPS
     # (setup.sh does it for the bundled Caddy and for a proxy on the host).
     ports:
-      - "${PAISA_BIND:-0.0.0.0}:3000:3000"
+      - "${PAISA_BIND:-0.0.0.0}:${PAISA_PORT:-3426}:3000"
     environment:
       # Proxies whose X-Forwarded-For nginx trusts (see nginx-real-ip.sh). Empty trusts nothing.
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}

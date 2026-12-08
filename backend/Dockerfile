@@ -1,5 +1,8 @@
 FROM python:3.12-slim
 
+# Links the GHCR package to the repository.
+LABEL org.opencontainers.image.source="https://github.com/Adarshb2000/dhan"
+
 WORKDIR /app
 
 # Install system dependencies
@@ -19,6 +22,8 @@ COPY requirements.txt requirements-ai.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
 # Heavy AI libraries (llama-cpp-python compiles from source: slow, needs g++/cmake)
+# Portable llama.cpp build: no -march=native, so the image does not crash (SIGILL) on other CPUs.
+ENV CMAKE_ARGS="-DGGML_NATIVE=OFF"
 RUN pip install --no-cache-dir -r requirements-ai.txt
 
 # Copy application code

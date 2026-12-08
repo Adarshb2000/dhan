@@ -280,7 +280,7 @@ def test_setup_caddy_cloudflare_local_llm(tmp_path):
 
 def test_setup_host_and_custom_modes(tmp_path):
     d = _setup_dir(tmp_path)
-    assert _run_setup(d, PAISA_URL="http://localhost:3000", PAISA_PROXY_MODE="host", PAISA_LLM="remote",
+    assert _run_setup(d, PAISA_URL="http://localhost:3426", PAISA_PROXY_MODE="host", PAISA_LLM="remote",
                       PAISA_LLM_MODEL="m").returncode == 0
     env = _env(d)
     assert env["TRUSTED_PROXIES"] == "172.28.0.1" and env["PAISA_BIND"] == "127.0.0.1"
@@ -288,7 +288,7 @@ def test_setup_host_and_custom_modes(tmp_path):
     d2 = tmp_path / "two"
     d2.mkdir()
     _setup_dir(d2)
-    proc = _run_setup(d2, PAISA_URL="http://localhost:3000", PAISA_PROXY_MODE="custom", PAISA_LLM="local",
+    proc = _run_setup(d2, PAISA_URL="http://localhost:3426", PAISA_PROXY_MODE="custom", PAISA_LLM="local",
                       PAISA_TRUSTED_PROXIES="10.0.0.0/8, 192.168.1.5")
     assert proc.returncode == 0, proc.stderr
     assert _env(d2)["TRUSTED_PROXIES"] == "10.0.0.0/8,192.168.1.5"
@@ -296,7 +296,7 @@ def test_setup_host_and_custom_modes(tmp_path):
     d3 = tmp_path / "three"
     d3.mkdir()
     _setup_dir(d3)
-    proc = _run_setup(d3, PAISA_URL="http://localhost:3000", PAISA_PROXY_MODE="custom", PAISA_LLM="local",
+    proc = _run_setup(d3, PAISA_URL="http://localhost:3426", PAISA_PROXY_MODE="custom", PAISA_LLM="local",
                       PAISA_TRUSTED_PROXIES="10.0.0.0/8, nope")
     assert proc.returncode != 0
 
@@ -314,7 +314,7 @@ def test_setup_cloudflare_falls_back_to_builtin_ranges(tmp_path):
 
 def test_setup_requires_llm_answer_without_terminal(tmp_path):
     d = _setup_dir(tmp_path)
-    proc = _run_setup(d, PAISA_URL="http://localhost:3000", PAISA_PROXY_MODE="none")
+    proc = _run_setup(d, PAISA_URL="http://localhost:3426", PAISA_PROXY_MODE="none")
     assert proc.returncode != 0
     assert "PAISA_LLM" in proc.stderr
 
@@ -468,7 +468,7 @@ def test_setup_docker_mode_attached_and_published(tmp_path):
                       PAISA_DOCKER_ATTACHED="no")
     assert proc.returncode == 0, proc.stderr
     assert _env(d2)["TRUSTED_PROXIES"] == "172.28.0.1"
-    assert "port 3000 must not be reachable" in proc.stdout
+    assert "port 3426 must not be reachable" in proc.stdout
     # A range is not accepted for the attached case.
     d3 = tmp_path / "three"
     d3.mkdir()
@@ -488,7 +488,7 @@ def test_setup_rejects_bad_hosts_and_accepts_bracketed_ipv6(tmp_path):
     d = tmp_path / "ok"
     d.mkdir()
     _setup_dir(d)
-    assert _run_setup(d, PAISA_URL="http://[::1]:3000", PAISA_PROXY_MODE="none", PAISA_LLM="local").returncode == 0
+    assert _run_setup(d, PAISA_URL="http://[::1]:3426", PAISA_PROXY_MODE="none", PAISA_LLM="local").returncode == 0
     assert _env(d)["PAISA_DOMAIN"] == "'[::1]'"
 
 
@@ -499,14 +499,16 @@ def test_setup_warns_for_cloudflare_without_proxy(tmp_path):
     proc = _run_setup(d, PAISA_URL="https://p.example.com", PAISA_CLOUDFLARE="yes", PAISA_PROXY_MODE="none",
                       PAISA_LLM="local", PAISA_CF_IPS_FILE=str(cf))
     assert proc.returncode == 0, proc.stderr
-    assert "does not proxy port 3000" in proc.stdout
+    assert "does not proxy port 3426" in proc.stdout
 
 
-def test_setup_records_the_installed_ref(tmp_path):
+def test_setup_records_the_bundle_version_and_port(tmp_path):
     d = _setup_dir(tmp_path)
+    (d / "VERSION").write_text("v1.2.3\n")
     assert _run_setup(d, PAISA_URL="https://p.example.com", PAISA_PROXY_MODE="none", PAISA_LLM="local",
                       PAISA_REF="v1.2.3").returncode == 0
-    assert _env(d)["PAISA_REF"] == "v1.2.3"
+    env = _env(d)
+    assert env["PAISA_VERSION"] == "v1.2.3" and env["PAISA_PORT"] == "3426"
 
 
 # --- second review round ------------------------------------------------------------------

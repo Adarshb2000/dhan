@@ -1,0 +1,161 @@
+# Release: on a pushed tag v*, build the two images natively on amd64 and arm64 runners
+# (no QEMU), push them to GHCR by digest, merge the digests into one multi-arch tag per
+# image, then create the GitHub release with the deploy bundle attached.
+# See docs/selfhost/publishing.md.
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  images:
+    runs-on: ${{ matrix.platform.runner }}
+    strategy:
+      fail-fast: true
+      matrix:
+        image:
+          - name: backend
+            context: backend
+            file: backend/Dockerfile
+            target: ""
+            cache_mode: min
+          - name: frontend
+            context: .
+            file: frontend/Dockerfile
+            target: production
+            cache_mode: max
+        platform:
+          - os: linux/amd64
+            arch: amd64
+            runner: ubuntu-24.04
+          - os: linux/arm64
+            arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      # actions/checkout v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Compute the image name
+        id: meta
+        env:
+          IMAGE_NAME: ${{ matrix.image.name }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          owner=$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')
+          echo "image=ghcr.io/${owner}/dhan-${IMAGE_NAME}" >> "$GITHUB_OUTPUT"
+
+      # docker/setup-buildx-action v4.4.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+
+      # docker/login-action v4.8.0
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # docker/build-push-action v7.4.0
+      - name: Build and push by digest
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        with:
+          context: ${{ matrix.image.context }}
+          file: ${{ matrix.image.file }}
+          target: ${{ matrix.image.target }}
+          platforms: ${{ matrix.platform.os }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ github.ref_name }}
+          outputs: type=image,name=${{ steps.meta.outputs.image }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=${{ matrix.image.name }}-${{ matrix.platform.arch }}
+          cache-to: type=gha,scope=${{ matrix.image.name }}-${{ matrix.platform.arch }},mode=${{ matrix.image.cache_mode }}
+
+      - name: Export the digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          mkdir -p "${RUNNER_TEMP}/digests"
+          touch "${RUNNER_TEMP}/digests/${DIGEST#sha256:}"
+
+      # actions/upload-artifact v7.0.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: digests-${{ matrix.image.name }}-${{ matrix.platform.arch }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  merge:
+    needs: images
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        image: [backend, frontend]
+    steps:
+      # actions/download-artifact v8.0.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: digests-${{ matrix.image }}-*
+          merge-multiple: true
+
+      # docker/setup-buildx-action v4.4.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+
+      # docker/login-action v4.8.0
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create the multi-arch tags
+        env:
+          IMAGE_NAME: ${{ matrix.image }}
+          TAG: ${{ github.ref_name }}
+          OWNER: ${{ github.repository_owner }}
+          REPO: ${{ github.repository }}
+        run: |
+          owner=$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')
+          image="ghcr.io/${owner}/dhan-${IMAGE_NAME}"
+          tags="-t ${image}:${TAG}"
+          # :latest only for final releases (no "-" in the tag, so not v1.2.0-rc1)
+          case $TAG in *-*) ;; *) tags="$tags -t ${image}:latest" ;; esac
+          cd "${RUNNER_TEMP}/digests"
+          refs=""
+          for d in *; do refs="$refs ${image}@sha256:${d}"; done
+          # shellcheck disable=SC2086
+          docker buildx imagetools create \
+            --annotation "index:org.opencontainers.image.source=https://github.com/${REPO}" \
+            $tags $refs
+          docker buildx imagetools inspect "${image}:${TAG}"
+
+  bundle:
+    needs: merge
+    runs-on: ubuntu-24.04
+    steps:
+      # actions/checkout v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Build the deploy bundle
+        run: sh scripts/make-deploy-bundle.sh "$GITHUB_REF_NAME" dist
+
+      - name: Create or update the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" --clobber \
+              dist/paisa-deploy.tar.gz dist/paisa-deploy.tar.gz.sha256
+          else
+            flags=""
+            case $GITHUB_REF_NAME in *-*) flags="--prerelease" ;; esac
+            gh release create "$GITHUB_REF_NAME" $flags --generate-notes --title "$GITHUB_REF_NAME" \
+              dist/paisa-deploy.tar.gz dist/paisa-deploy.tar.gz.sha256
+          fi

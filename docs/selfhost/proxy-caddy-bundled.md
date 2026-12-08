@@ -1,6 +1,6 @@
 # Bundled Caddy
 
-Choose "caddy" and Paisa starts a Caddy container (compose profile `caddy`, fixed address `172.28.255.250`). It gets and renews a Let's Encrypt certificate for the host in your public URL. The web UI is then bound to `127.0.0.1:3000`, so the only way in is through Caddy.
+Choose "caddy" and Paisa starts a Caddy container (compose profile `caddy`, fixed address `172.28.255.250`). It gets and renews a Let's Encrypt certificate for the host in your public URL. The web UI is then bound to `127.0.0.1:3426`, so the only way in is through Caddy.
 
 What you do:
 

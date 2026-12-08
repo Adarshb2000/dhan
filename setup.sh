@@ -15,9 +15,13 @@
 #   PAISA_TRUSTED_PROXIES (docker, custom), PAISA_LLM (local|remote), PAISA_LLM_URL,
 #   PAISA_LLM_KEY, PAISA_LLM_MODEL, PAISA_LLM_GPU (nvidia|none, asked only for
 #   the local LLM), PAISA_MAIL (local|cloudflare|none), PAISA_MAIL_DOMAIN,
-#   PAISA_MAIL_SMTP_PORT, PAISA_ADMIN_PASSWORD, PAISA_ACTION (keep|change|update)
+#   PAISA_MAIL_SMTP_PORT, PAISA_ADMIN_PASSWORD, PAISA_ACTION (keep|change|update),
+#   PAISA_REF (release tag to update to)
 # Other switches: PAISA_CF_IPS_FILE (read Cloudflare ranges from a file instead of
-# downloading them), PAISA_SKIP_UP=1 (write .env only: no Docker checks, no start).
+# downloading them), PAISA_SKIP_UP=1 (write .env only: no Docker checks, no start),
+# PAISA_SKIP_PULL=1 (start without `docker compose pull`, for locally built images),
+# PAISA_BUNDLE_URL (use this deploy bundle, e.g. file:///tmp/paisa-deploy.tar.gz, for
+# tests; its checksum is read from the same URL plus ".sha256").
 set -eu
 
 cd "$(dirname "$0")"
@@ -47,6 +51,51 @@ if [ "${PAISA_NONINTERACTIVE:-0}" = "1" ]; then
 elif ! (: </dev/tty) 2>/dev/null; then
   NONINT=1
 fi
+
+# --- bundle download (this block is duplicated in install.sh; keep both in step) ---------
+# fetch_file URL DEST: download (or, for file://, copy) one file.
+fetch_file() {
+  case $1 in
+    file://*) cp "${1#file://}" "$2" ;;
+    *)
+      if command -v curl >/dev/null 2>&1; then curl -fsSL --retry 2 -o "$2" "$1"
+      else wget -q -O "$2" "$1"; fi
+      ;;
+  esac
+}
+
+# sha256_of FILE: the SHA-256 of FILE as hex (sha256sum, or shasum on macOS).
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1
+  elif command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | cut -d' ' -f1
+  else echo "Neither sha256sum nor shasum found; cannot verify the download." >&2; return 1; fi
+}
+
+# fetch_bundle URL DESTDIR: download URL and URL.sha256 into DESTDIR, verify the checksum
+# and unpack it there (top-level directory paisa/). Nothing is unpacked on a mismatch.
+fetch_bundle() {
+  fetch_file "$1" "$2/paisa-deploy.tar.gz" || { echo "Could not download $1" >&2; return 1; }
+  fetch_file "$1.sha256" "$2/paisa-deploy.tar.gz.sha256" || { echo "Could not download $1.sha256" >&2; return 1; }
+  _want=$(cut -d' ' -f1 "$2/paisa-deploy.tar.gz.sha256" | head -n 1)
+  _got=$(sha256_of "$2/paisa-deploy.tar.gz") || return 1
+  if [ -z "$_want" ] || [ "$_want" != "$_got" ]; then
+    echo "Checksum mismatch for $1: the download is corrupt or has been tampered with. Nothing was installed." >&2
+    return 1
+  fi
+  # Look before extracting: only paisa/..., no "..", no symlinks or hardlinks.
+  tar -tzf "$2/paisa-deploy.tar.gz" 2>/dev/null | awk '
+    $0 == "paisa" || $0 == "paisa/" || index($0, "paisa/") == 1 { if (index($0, "..")) bad = 1; next }
+    { bad = 1 }
+    END { exit bad }' || { echo "The bundle has unexpected entries (outside paisa/ or with ..). Nothing was installed." >&2; return 1; }
+  if tar -tvzf "$2/paisa-deploy.tar.gz" 2>/dev/null | cut -c1 | grep -Eq '^[lh]$'; then
+    echo "The bundle contains links. Nothing was installed." >&2
+    return 1
+  fi
+  tar -xzf "$2/paisa-deploy.tar.gz" -C "$2" || { echo "Could not unpack the bundle." >&2; return 1; }
+  [ -f "$2/paisa/setup.sh" ] && [ -f "$2/paisa/docker-compose.yml" ] && [ -f "$2/paisa/VERSION" ] \
+    || { echo "The bundle is missing setup.sh, docker-compose.yml or VERSION." >&2; return 1; }
+}
+# --- end of the duplicated block ---------------------------------------------------------
 
 # --- .env helpers ----------------------------------------------------------------------
 
@@ -114,10 +163,11 @@ has_profile() {
 }
 
 guide_url() {
-  _repo=${PAISA_REPO:-}
+  _repo=${PAISA_REPO:-https://github.com/Adarshb2000/dhan.git}
+  _ref=${PAISA_REF:-$(get_val PAISA_VERSION)}
   case $_repo in
-    ""|*OWNER*) echo "docs/selfhost/$1" ;;
-    *) echo "${_repo%.git}/blob/${PAISA_REF:-main}/docs/selfhost/$1" ;;
+    *OWNER*) echo "docs/selfhost/$1" ;;
+    *) echo "${_repo%.git}/blob/${_ref:-main}/docs/selfhost/$1" ;;
   esac
 }
 
@@ -356,9 +406,9 @@ classify_services() {
 
 q_url() {
   _def=$(get_val CORS_ORIGINS)
-  [ -n "$_def" ] || _def="http://localhost:3000"
+  [ -n "$_def" ] || _def="http://localhost:3426"
   while :; do
-    ask "1. Public URL of this server (https://paisa.example.com, or http://localhost:3000 for local use)" "$_def" PAISA_URL
+    ask "1. Public URL of this server (https://paisa.example.com, or http://localhost:3426 for local use)" "$_def" PAISA_URL
     url=${ANS%/}
     case $url in
       http://?*|https://?*) ;;
@@ -404,7 +454,7 @@ q_proxy() {
      host    - your own proxy on this machine (nginx, Caddy, HAProxy)
      docker  - your own proxy in another container (Nginx Proxy Manager, Traefik)
      custom  - something else (you give its IPs)
-     none    - none; Paisa listens on port 3000 directly
+     none    - none; Paisa listens on port 3426 directly
 MENU
   fi
   while :; do
@@ -444,7 +494,7 @@ MENU
         BIND=127.0.0.1
       else
         TRUSTED="172.28.0.1"
-        echo "   Warning: Paisa will trust the Docker gateway, so port 3000 must not be reachable from other machines."
+        echo "   Warning: Paisa will trust the Docker gateway, so port 3426 must not be reachable from other machines."
         echo "   Block it in your firewall, or set PAISA_BIND=127.0.0.1 in .env if your proxy can still reach it."
       fi
       ;;
@@ -685,7 +735,7 @@ questions() {
   q_cloudflare
   q_proxy
   if [ "$CF" = true ] && [ "$PROXY" = none ]; then
-    echo "   Warning: Cloudflare does not proxy port 3000, so visitors cannot reach Paisa this way."
+    echo "   Warning: Cloudflare does not proxy port 3426, so visitors cannot reach Paisa this way."
     echo "   The bundled Caddy (answer \"caddy\") serves ports 80/443, which Cloudflare does proxy."
   fi
   q_llm
@@ -730,35 +780,66 @@ show_answers() {
 
 # --- update ----------------------------------------------------------------------------
 
+# latest_tag: tag_name of the latest GitHub release, empty when it cannot be read.
+latest_tag() {
+  _slug=${PAISA_REPO:-https://github.com/Adarshb2000/dhan.git}
+  _slug=${_slug%.git}
+  _slug=${_slug#https://github.com/}
+  _api="https://api.github.com/repos/$_slug/releases/latest"
+  if command -v curl >/dev/null 2>&1; then _json=$(curl -fsSL --max-time 15 "$_api" 2>/dev/null || true)
+  elif command -v wget >/dev/null 2>&1; then _json=$(wget -qO- -T 15 "$_api" 2>/dev/null || true)
+  else _json=""; fi
+  printf '%s' "$_json" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1
+}
+
+# install_bundle_files SRC: copy the unpacked bundle over the current folder. The bundle
+# holds no .env and no data. setup.sh is replaced through a new file and mv, so this running
+# shell keeps reading the old one.
+install_bundle_files() {
+  cp "$1/setup.sh" ./setup.sh.new
+  chmod 755 ./setup.sh.new
+  rm -f "$1/setup.sh"
+  cp -R "$1/." ./
+  mv ./setup.sh.new ./setup.sh
+}
+
 do_update() {
-  if ! command -v git >/dev/null 2>&1 || ! git rev-parse --git-dir >/dev/null 2>&1; then
-    echo "Not a git checkout: download the new version yourself, then re-run setup.sh."
-    return 0
+  _cur=$(get_val PAISA_VERSION)
+  if [ "$NONINT" -eq 0 ] || [ -z "${PAISA_REF:-}" ]; then
+    _latest=$(latest_tag)
+    _def=${_latest:-$_cur}
   fi
-  _cur=${PAISA_REF:-$(get_val PAISA_REF)}
   if [ "$NONINT" -eq 0 ]; then
-    ask "Tag or branch to update to (blank = pull the current branch)" "$_cur" PAISA_REF
+    if [ -n "$_latest" ]; then echo "Latest release: $_latest (installed: ${_cur:-unknown})."
+    else echo "Could not look up the latest release (installed: ${_cur:-unknown})."; fi
+    ask "Release tag to update to" "${PAISA_REF:-$_def}" PAISA_REF
     _ref=$ANS
   else
-    _ref=$_cur
+    _ref=${PAISA_REF:-$_def}
   fi
+  [ -n "$_ref" ] || die "No release tag to update to. Non-interactive: set PAISA_REF=<tag>."
   case $_ref in
-    *[!A-Za-z0-9._/-]*) die "Invalid ref: $_ref" ;;
+    v[0-9]*) ;;
+    *) die "Invalid release tag: $_ref (releases are named like v1.2.0)." ;;
   esac
-  if [ -z "$_ref" ] && ! git symbolic-ref -q HEAD >/dev/null 2>&1; then
-    die "This checkout is on a detached HEAD (a tag) and no ref is recorded. Run again and enter the tag or branch to update to (non-interactive: set PAISA_REF)."
+  case $_ref in
+    *[!A-Za-z0-9._-]*) die "Invalid release tag: $_ref" ;;
+  esac
+  _repo=${PAISA_REPO:-https://github.com/Adarshb2000/dhan.git}
+  _url=${PAISA_BUNDLE_URL:-${_repo%.git}/releases/download/$_ref/paisa-deploy.tar.gz}
+  _work=$(mktemp -d)
+  trap 'rm -rf "$_work"; cleanup' EXIT
+  echo "Downloading Paisa $_ref ..."
+  fetch_bundle "$_url" "$_work" || exit 1
+  if [ "$(cat "$_work/paisa/VERSION")" != "$_ref" ]; then
+    _got=$(cat "$_work/paisa/VERSION")
+    die "The bundle is for $_got, not $_ref. Nothing was changed."
   fi
-  git fetch --tags origin || die "git fetch failed."
-  if [ -n "$_ref" ]; then
-    git checkout -q "$_ref" || die "Could not check out $_ref."
-    if git show-ref --verify --quiet "refs/remotes/origin/$_ref"; then
-      git merge --ff-only -q "origin/$_ref" || die "Could not fast-forward to origin/$_ref."
-    fi
-  else
-    git pull --ff-only || die "git pull failed (local changes or diverged history)."
-  fi
-  if [ -n "$_ref" ]; then set_val PAISA_REF "$_ref"; fi
-  echo "Updated the code. Re-running setup with the new version."
+  install_bundle_files "$_work/paisa"
+  rm -rf "$_work"
+  trap cleanup EXIT
+  set_val PAISA_VERSION "$_ref"
+  echo "Updated the program files to $_ref. Re-running setup with the new version."
   PAISA_REF=$_ref PAISA_ACTION=keep PAISA_UPDATED=1 exec sh ./setup.sh
 }
 
@@ -815,7 +896,7 @@ else
   echo
   echo "  1) keep these answers and restart"
   echo "  2) change answers"
-  echo "  3) update Paisa (git pull) and restart"
+  echo "  3) update Paisa (download a release) and restart"
   while :; do
     if [ "${PAISA_UPDATED:-0}" = "1" ]; then ANS=keep; else ask "Choose" "1" PAISA_ACTION; fi
     case $ANS in
@@ -832,20 +913,28 @@ else
   esac
 fi
 
-# Remember the installed ref (set by install.sh) so a later update knows where to go.
-if [ -n "${PAISA_REF:-}" ]; then
-  case $PAISA_REF in
-    *[!A-Za-z0-9._/-]*) ;;
-    *) set_val PAISA_REF "$PAISA_REF" ;;
+# The images to run: the release in the VERSION file of the deploy bundle (a source checkout
+# has none and sets PAISA_VERSION itself). The host port of the web UI is always written.
+if [ -f VERSION ]; then
+  _v=$(head -n 1 VERSION)
+  case $_v in
+    ""|*[!A-Za-z0-9._-]*) die "VERSION holds an invalid value." ;;
   esac
+  set_val PAISA_VERSION "$_v"
 fi
+if [ -z "$(get_val PAISA_PORT)" ]; then set_val PAISA_PORT 3426; fi
 
 if [ "${PAISA_SKIP_UP:-0}" = "1" ]; then
   echo "PAISA_SKIP_UP=1: not starting Docker."
 else
   echo
-  echo "Starting Paisa (the first build and model downloads can take a while)..."
-  if ! docker compose up -d --build --wait; then
+  [ -n "$(get_val PAISA_VERSION)" ] || die "PAISA_VERSION is not set (no VERSION file). Source checkouts use docker-compose.dev.yml; see README."
+  if [ "${PAISA_SKIP_PULL:-0}" != "1" ]; then
+    echo "Downloading the Paisa images (this can take a while)..."
+    docker compose pull || die "docker compose pull failed. Check your network and that the images for $(get_val PAISA_VERSION) are published (docs/selfhost/publishing.md)."
+  fi
+  echo "Starting Paisa (model downloads can take a while)..."
+  if ! docker compose up -d --wait; then
     classes=$(docker compose ps -a --format '{{.Service}}|{{.State}}|{{.Health}}' 2>/dev/null | classify_services)
     failing=$(printf '%s\n' "$classes" | sed -n 's/^fail //p')
     models=$(printf '%s\n' "$classes" | grep -Ec '^benign (llm|ocr)$' || true)
@@ -868,7 +957,7 @@ fi
 
 url=$(get_val CORS_ORIGINS)
 echo
-echo "Paisa is ready: ${url:-http://localhost:3000}"
+echo "Paisa is ready: ${url:-http://localhost:3426}"
 if [ "$NEW_ENV" -eq 1 ] && [ "${PAISA_SKIP_UP:-0}" != "1" ]; then
   echo "Sign in as \"admin\"."
   if [ -z "$(get_val ADMIN_PASSWORD)" ]; then

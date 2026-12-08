@@ -7,7 +7,7 @@ What setup does: it downloads Cloudflare's published IP ranges (`https://www.clo
 What you do:
 
 1. In Cloudflare, add the DNS record for your domain pointing at this server, orange cloud on.
-2. Cloudflare only proxies certain ports (443 and 80 among them, not 3000). Run a proxy on 443: the bundled Caddy is the simplest. With no reverse proxy, visitors cannot reach Paisa through Cloudflare.
+2. Cloudflare only proxies certain ports (443 and 80 among them, not 3426). Run a proxy on 443: the bundled Caddy is the simplest. With no reverse proxy, visitors cannot reach Paisa through Cloudflare.
 3. SSL/TLS mode: "Full (strict)" with the bundled Caddy or your own proxy with a valid certificate.
 4. Open ports 80 and 443 on the server firewall.
 
