@@ -152,6 +152,7 @@ def test_install_sh_noninteractive_end_to_end(tmp_path):
     proc = _run_install(
         tmp_path,
         PAISA_REPO=f"file://{bare}",
+        PAISA_REF="main",
         PAISA_DIR=str(target),
         PAISA_NONINTERACTIVE="1",
         PAISA_SKIP_UP="1",
@@ -169,7 +170,9 @@ def test_install_sh_noninteractive_end_to_end(tmp_path):
 
 
 def test_install_sh_refuses_the_owner_placeholder(tmp_path):
-    proc = _run_install(tmp_path, PAISA_DIR=str(tmp_path / "x"), PAISA_NONINTERACTIVE="1")
+    proc = _run_install(
+        tmp_path, PAISA_REPO="https://github.com/OWNER/paisa.git", PAISA_DIR=str(tmp_path / "x"), PAISA_NONINTERACTIVE="1"
+    )
     assert proc.returncode == 1
     assert "Set PAISA_REPO in install.sh to your GitHub repository (see docs/selfhost/publishing.md)" in proc.stderr
     assert not (tmp_path / "x").exists()

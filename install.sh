@@ -1,7 +1,7 @@
 #!/bin/sh
 # One-command installer for Paisa:
 #
-#   curl -fsSL https://raw.githubusercontent.com/OWNER/paisa/<tag>/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/Adarshb2000/dhan/v1.0.0/install.sh | sh
 #
 # Pin <tag> to a release instead of a branch, so you run the code you reviewed.
 # It fetches Paisa into $PAISA_DIR (default ~/paisa) and runs setup.sh, which checks
@@ -13,12 +13,12 @@
 #
 # All the work is in main(), called on the last line, so a truncated download runs nothing.
 
-# EDIT BEFORE PUBLISHING (see docs/selfhost/publishing.md): replace OWNER with your GitHub
-# user or organisation. install.sh refuses to run while OWNER is still in this line.
-PAISA_REPO="${PAISA_REPO:-https://github.com/OWNER/paisa.git}"
+# The repository the installer clones. A fork sets its own here (see docs/selfhost/publishing.md);
+# install.sh refuses to run while this still holds the OWNER placeholder.
+PAISA_REPO="${PAISA_REPO:-https://github.com/Adarshb2000/dhan.git}"
 # EDIT AT EACH RELEASE: the tag the one-liner installs (for example v1.0.0). "main" follows
 # the latest commit instead.
-PAISA_DEFAULT_REF="main"
+PAISA_DEFAULT_REF="v1.0.0"
 
 main() {
   set -eu
