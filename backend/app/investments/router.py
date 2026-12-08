@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.database import get_db
-from app.dependencies import get_current_user
+from app.dependencies import get_active_user
 from app.investments import parsing, prices, service
 from app.investments.schemas import ApplyIn, ImportOut, ImportSummary, PortfolioOut, PriceRefreshOut, UnlockIn
 from app.models import User
@@ -46,7 +46,7 @@ async def create_import(
     account_id: uuid.UUID = Form(...),
     file: UploadFile = File(...),
     as_of: date | None = Form(default=None),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ) -> dict:
     content = await _read_capped(file)
@@ -60,7 +60,7 @@ async def create_import(
 @router.get("/imports", response_model=list[ImportSummary])
 async def list_imports(
     status_filter: str | None = Query(default=None, alias="status"),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ) -> list[dict]:
     try:
@@ -73,7 +73,7 @@ async def list_imports(
 async def unlock_import(
     import_id: uuid.UUID,
     data: UnlockIn,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ) -> dict:
     try:
@@ -87,7 +87,7 @@ async def unlock_import(
 @router.get("/imports/{import_id}", response_model=ImportOut)
 async def get_import(
     import_id: uuid.UUID,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ) -> dict:
     try:
@@ -102,7 +102,7 @@ async def apply_import(
     import_id: uuid.UUID,
     data: ApplyIn | None = None,
     force: bool = False,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ) -> dict:
     try:
@@ -118,7 +118,7 @@ async def apply_import(
 @router.post("/imports/{import_id}/discard", response_model=ImportOut)
 async def discard_import(
     import_id: uuid.UUID,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ) -> dict:
     try:
@@ -132,7 +132,7 @@ async def discard_import(
 @router.get("/portfolio", response_model=PortfolioOut)
 async def portfolio(
     account_id: uuid.UUID | None = None,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ) -> dict:
     try:
@@ -155,7 +155,7 @@ async def _run_refresh(maker: async_sessionmaker[AsyncSession]) -> dict:
 
 @router.post("/prices/refresh", response_model=PriceRefreshOut, responses={202: {"description": "Still running"}})
 async def refresh_prices(
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ):
     running = JSONResponse(

@@ -5,17 +5,30 @@ from datetime import date, datetime
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
+from app.auth.usernames import normalize_username
+
+
+class AuthConfig(BaseModel):
+    allow_signup: bool
+
 
 class RegisterRequest(BaseModel):
-    email: EmailStr
+    username: str
+    email: EmailStr | None = None
     password: str = Field(min_length=8, max_length=128)
     name: str = Field(min_length=1, max_length=100)
     date_of_birth: date | None = None
     default_currency: str = Field(default="INR", min_length=3, max_length=3)
 
+    @field_validator("username")
+    @classmethod
+    def _username(cls, value: str) -> str:
+        return normalize_username(value)
+
 
 class LoginRequest(BaseModel):
-    email: EmailStr
+    # A value containing "@" is matched against the email instead of the username.
+    username: str = Field(min_length=1, max_length=255)
     password: str
 
 
@@ -23,10 +36,13 @@ class UserOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: uuid.UUID
-    email: EmailStr
+    username: str
+    email: EmailStr | None = None
     name: str
     date_of_birth: date | None
     default_currency: str
+    is_admin: bool
+    must_change_password: bool
     created_at: datetime
 
 
@@ -53,6 +69,12 @@ class ProfileUpdate(BaseModel):
         return value
 
 
-class ChangePasswordRequest(BaseModel):
+class ChangeCredentialsRequest(BaseModel):
     current_password: str
     new_password: str = Field(min_length=8, max_length=128)
+    new_username: str | None = None
+
+    @field_validator("new_username")
+    @classmethod
+    def _new_username(cls, value: str | None) -> str | None:
+        return None if value is None else normalize_username(value)

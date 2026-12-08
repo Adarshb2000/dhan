@@ -17,7 +17,7 @@ from app.dashboard.schemas import (
 )
 from app.categories.service import CategoryValidationError, check_date_bounds
 from app.database import get_db
-from app.dependencies import get_current_user
+from app.dependencies import get_active_user
 from app.models import User
 from app.transactions.schemas import TransactionOut
 
@@ -51,7 +51,7 @@ def _range(date_from: date | None, date_to: date | None) -> tuple[date, date]:
 @router.get("/summary", response_model=SummaryOut)
 async def summary(
     period: Literal["monthly", "weekly", "yearly"] = "monthly",
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ) -> dict:
     return await service.get_summary(
@@ -64,7 +64,7 @@ async def spending_by_category(
     date_from: date | None = Query(default=None, alias="from"),
     date_to: date | None = Query(default=None, alias="to"),
     depth: int = Query(default=1, ge=1, le=5),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ) -> dict:
     start, end = _range(date_from, date_to)
@@ -76,7 +76,7 @@ async def spending_by_category(
 @router.get("/spending-trend", response_model=list[TrendPoint])
 async def spending_trend(
     months: int = Query(default=6, ge=1, le=24),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ) -> list[dict]:
     return await service.spending_trend(session, current_user.id, months, _today())
@@ -84,7 +84,7 @@ async def spending_trend(
 
 @router.get("/budget-progress", response_model=list[BudgetProgressOut])
 async def budget_progress(
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ) -> list[dict]:
     return await service.budget_progress(session, current_user.id, _today())
@@ -93,7 +93,7 @@ async def budget_progress(
 @router.get("/recent", response_model=list[TransactionOut])
 async def recent(
     limit: int = Query(default=10, ge=1, le=50),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ) -> list:
     return await service.recent_transactions(session, current_user.id, limit)
@@ -101,7 +101,7 @@ async def recent(
 
 @router.get("/account-balances", response_model=AccountBalancesOut)
 async def account_balances(
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ) -> dict:
     return await service.account_balances(session, current_user.id, current_user.default_currency)
@@ -112,7 +112,7 @@ async def top_merchants(
     date_from: date | None = Query(default=None, alias="from"),
     date_to: date | None = Query(default=None, alias="to"),
     limit: int = Query(default=5, ge=1, le=50),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ) -> list[dict]:
     start, end = _range(date_from, date_to)

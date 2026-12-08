@@ -5,11 +5,24 @@ export async function updateProfile(payload) {
   return data
 }
 
-export async function changePassword(currentPassword, newPassword) {
-  await api.post('/auth/change-password', {
+export async function getAuthConfig() {
+  const { data } = await api.get('/auth/config')
+  return data
+}
+
+export async function getMe() {
+  const { data } = await api.get('/auth/me')
+  return data
+}
+
+// Returns { access_token, user }: the old token stops working, so the caller must store the new one.
+export async function changeCredentials({ currentPassword, newPassword, newUsername }) {
+  const { data } = await api.post('/auth/change-credentials', {
     current_password: currentPassword,
     new_password: newPassword,
+    ...(newUsername ? { new_username: newUsername } : {}),
   })
+  return data
 }
 
 // Transactions exist -> the default currency is locked. Uses the list total.

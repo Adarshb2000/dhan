@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.currency.service import RateUnavailable
 from app.database import get_db
-from app.dependencies import get_current_user
+from app.dependencies import get_active_user
 from app.models import Split, User
 from app.splits import service
 from app.splits.schemas import (
@@ -61,7 +61,7 @@ def _raise_for(exc: Exception) -> None:
 async def create_split(
     transaction_id: uuid.UUID,
     data: SplitCreate,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ) -> SplitOut:
     try:
@@ -74,7 +74,7 @@ async def create_split(
 @router.get("/transactions/{transaction_id}/splits", response_model=list[SplitOut])
 async def list_transaction_splits(
     transaction_id: uuid.UUID,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ) -> list[SplitOut]:
     try:
@@ -86,7 +86,7 @@ async def list_transaction_splits(
 
 @router.get("/splits/summary", response_model=SplitSummaryOut)
 async def split_summary(
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ) -> SplitSummaryOut:
     rows = await service.summary(session, current_user.id)
@@ -114,7 +114,7 @@ async def split_summary(
 async def list_splits(
     person_name: str | None = Query(default=None, max_length=100),
     is_settled: bool | None = Query(default=None),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ) -> list[SplitListOut]:
     rows = await service.list_splits(
@@ -135,7 +135,7 @@ async def list_splits(
 async def settle_split(
     split_id: uuid.UUID,
     data: SettleRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ) -> SettleOut:
     try:
@@ -155,7 +155,7 @@ async def settle_split(
 @router.delete("/splits/{split_id}", status_code=http_status.HTTP_204_NO_CONTENT)
 async def delete_split(
     split_id: uuid.UUID,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ) -> None:
     try:

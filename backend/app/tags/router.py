@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, status as http_status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
-from app.dependencies import get_current_user
+from app.dependencies import get_active_user
 from app.models import User
 from app.tags import service
 from app.tags.schemas import TagCreate, TagOut, TagUpdate
@@ -17,7 +17,7 @@ router = APIRouter()
 
 @router.get("", response_model=list[TagOut])
 async def list_tags(
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ) -> list[TagOut]:
     tags = await service.list_tags(session, current_user.id)
@@ -27,7 +27,7 @@ async def list_tags(
 @router.post("", status_code=http_status.HTTP_201_CREATED, response_model=TagOut)
 async def create_tag(
     data: TagCreate,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ) -> TagOut:
     try:
@@ -41,7 +41,7 @@ async def create_tag(
 async def update_tag(
     tag_id: uuid.UUID,
     data: TagUpdate,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ) -> TagOut:
     try:
@@ -56,7 +56,7 @@ async def update_tag(
 @router.delete("/{tag_id}", status_code=http_status.HTTP_204_NO_CONTENT)
 async def delete_tag(
     tag_id: uuid.UUID,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ) -> None:
     try:

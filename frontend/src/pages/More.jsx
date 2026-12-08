@@ -21,7 +21,7 @@ export default function More() {
         {user && (
           <>
             <p style={{ fontWeight: 700 }}>{user.name}</p>
-            <p style={{ color: 'var(--text-secondary)', fontSize: 'var(--font-size-sm)' }}>{user.email}</p>
+            <p style={{ color: 'var(--text-secondary)', fontSize: 'var(--font-size-sm)' }}>@{user.username}</p>
             <p style={{ color: 'var(--text-muted)', fontSize: 'var(--font-size-xs)', marginTop: 'var(--space-1)' }}>
               {user.default_currency} · since {new Date(user.created_at).toLocaleDateString()}
             </p>
@@ -51,6 +51,11 @@ export default function More() {
           <Link to="/settings" className="btn btn-ghost btn-block">
             Settings
           </Link>
+          {user?.is_admin && (
+            <Link to="/admin/users" className="btn btn-ghost btn-block">
+              Manage users
+            </Link>
+          )}
         </nav>
 
         <div style={{ marginTop: 'var(--space-6)' }}>

@@ -8,6 +8,7 @@ export default function Register() {
   const navigate = useNavigate()
   const [form, setForm] = useState({
     name: '',
+    username: '',
     email: '',
     password: '',
     date_of_birth: '',
@@ -27,6 +28,7 @@ export default function Register() {
     try {
       await register({
         ...form,
+        email: form.email || null,
         date_of_birth: form.date_of_birth || null,
       })
       navigate('/')
@@ -51,8 +53,11 @@ export default function Register() {
         <label htmlFor="name">Name</label>
         <input id="name" value={form.name} onChange={update('name')} placeholder="Ada Lovelace" required autoComplete="name" />
 
-        <label htmlFor="email">Email</label>
-        <input id="email" type="email" value={form.email} onChange={update('email')} placeholder="you@example.com" required autoComplete="email" />
+        <label htmlFor="username">Username (letters, digits, . _ -)</label>
+        <input id="username" value={form.username} onChange={update('username')} placeholder="ada" required minLength={3} maxLength={32} pattern="[A-Za-z0-9][A-Za-z0-9._\-]{2,31}" autoComplete="username" autoCapitalize="none" spellCheck={false} />
+
+        <label htmlFor="email">Email (optional)</label>
+        <input id="email" type="email" value={form.email} onChange={update('email')} placeholder="you@example.com" autoComplete="email" />
 
         <label htmlFor="password">Password (min 8 characters)</label>
         <input id="password" type="password" value={form.password} onChange={update('password')} placeholder="••••••••" required minLength={8} autoComplete="new-password" />

@@ -85,9 +85,9 @@ async def test_change_password(client, user_auth):
     resp = await client.post("/auth/change-password", json={"current_password": "password123", "new_password": "short"}, headers=h)
     assert resp.status_code == 422
     resp = await client.post("/auth/change-password", json={"current_password": "password123", "new_password": "newpassword1"}, headers=h)
-    assert resp.status_code == 204
-    assert (await client.post("/auth/login", json={"email": email, "password": "password123"})).status_code == 401
-    assert (await client.post("/auth/login", json={"email": email, "password": "newpassword1"})).status_code == 200
+    assert resp.status_code == 200  # the alias returns a fresh token, like /auth/change-credentials
+    assert (await client.post("/auth/login", json={"username": email, "password": "password123"})).status_code == 401
+    assert (await client.post("/auth/login", json={"username": email, "password": "newpassword1"})).status_code == 200
 
 
 async def test_settings_endpoints_isolated_and_authenticated(client, user_auth):

@@ -6,6 +6,7 @@ from datetime import date, datetime, timedelta, timezone
 from jose import JWTError, jwt
 from passlib.context import CryptContext
 from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.schemas import LoginRequest, ProfileUpdate, RegisterRequest
@@ -14,6 +15,8 @@ from app.config import settings
 from app.models import Account, Transaction, User
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+# Verified against when a login names no user, to even out response time.
+_DUMMY_HASH = pwd_context.hash("not-a-real-password")
 
 
 class AuthError(Exception):
@@ -28,6 +31,17 @@ class WrongPassword(AuthError):
     """Current password did not match (mapped to 400)."""
 
 
+class DuplicateUser(AuthError):
+    """Username or email already in use."""
+
+
+class CredentialsError(AuthError):
+    """Unacceptable new credentials (mapped to 422)."""
+
+
+BOOTSTRAP_USERNAME = "admin"
+
+
 MIN_DATE_OF_BIRTH = date(1900, 1, 1)
 
 
@@ -39,20 +53,22 @@ def verify_password(plain: str, hashed: str) -> bool:
     return pwd_context.verify(plain, hashed)
 
 
-def create_access_token(user_id: uuid.UUID) -> str:
+def create_access_token(user: User) -> str:
+    """JWT for the user. "ver" ties it to user.token_version so a bump revokes it."""
     expire = datetime.now(timezone.utc) + timedelta(days=settings.jwt_expire_days)
-    payload = {"sub": str(user_id), "exp": expire}
+    payload = {"sub": str(user.id), "ver": user.token_version, "exp": expire}
     return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
 
 
-def decode_access_token(token: str) -> uuid.UUID:
-    """Return the user id from a valid token, else raise AuthError."""
+def decode_access_token(token: str) -> tuple[uuid.UUID, int | None]:
+    """Return (user id, token version or None if absent) from a valid token, else raise AuthError."""
     try:
         payload = jwt.decode(token, settings.jwt_secret, algorithms=[settings.jwt_algorithm])
         sub = payload.get("sub")
         if sub is None:
             raise AuthError("Token missing subject")
-        return uuid.UUID(sub)
+        ver = payload.get("ver")
+        return uuid.UUID(sub), ver if isinstance(ver, int) and not isinstance(ver, bool) else None
     except (JWTError, ValueError) as exc:
         raise AuthError("Invalid or expired token") from exc
 
@@ -62,21 +78,49 @@ async def get_user_by_email(session: AsyncSession, email: str) -> User | None:
     return result.scalar_one_or_none()
 
 
-async def register_user(session: AsyncSession, data: RegisterRequest) -> User:
-    """Create the user + run registration seeding in the same transaction."""
-    existing = await get_user_by_email(session, data.email)
-    if existing is not None:
-        raise AuthError("Email already registered")
+async def get_user_by_username(session: AsyncSession, username: str) -> User | None:
+    result = await session.execute(select(User).where(User.username == username.strip().lower()))
+    return result.scalar_one_or_none()
+
+
+async def create_user(
+    session: AsyncSession,
+    *,
+    username: str,
+    password: str,
+    name: str,
+    email: str | None = None,
+    date_of_birth: date | None = None,
+    default_currency: str = "INR",
+    is_admin: bool = False,
+    must_change_password: bool = False,
+) -> User:
+    """Create a user and run registration seeding in the same transaction. Commits.
+
+    Registration, the admin API and the bootstrap all go through here.
+    """
+    email = email.lower() if email else None
+    if await get_user_by_username(session, username) is not None:
+        raise DuplicateUser("Username already taken")
+    if email is not None and await get_user_by_email(session, email) is not None:
+        raise DuplicateUser("Email already registered")
 
     user = User(
-        email=data.email.lower(),
-        password_hash=hash_password(data.password),
-        name=data.name,
-        date_of_birth=data.date_of_birth,
-        default_currency=data.default_currency,
+        username=username.strip().lower(),
+        email=email,
+        password_hash=hash_password(password),
+        name=name,
+        date_of_birth=date_of_birth,
+        default_currency=default_currency.upper(),
+        is_admin=is_admin,
+        must_change_password=must_change_password,
     )
     session.add(user)
-    await session.flush()  # assign user.id before seeding FKs
+    try:
+        await session.flush()  # assign user.id before seeding FKs
+    except IntegrityError as exc:  # lost a race against a concurrent create
+        await session.rollback()
+        raise DuplicateUser("Username or email already in use") from exc
 
     await seed_defaults(session, user)
     await session.commit()
@@ -84,10 +128,74 @@ async def register_user(session: AsyncSession, data: RegisterRequest) -> User:
     return user
 
 
+async def register_user(session: AsyncSession, data: RegisterRequest) -> User:
+    return await create_user(
+        session,
+        username=data.username,
+        password=data.password,
+        name=data.name,
+        email=data.email,
+        date_of_birth=data.date_of_birth,
+        default_currency=data.default_currency,
+    )
+
+
 async def authenticate_user(session: AsyncSession, data: LoginRequest) -> User:
-    user = await get_user_by_email(session, data.email)
-    if user is None or not verify_password(data.password, user.password_hash):
-        raise AuthError("Invalid email or password")
+    """Look the user up by username (or by email when the identifier has an "@") and check the password.
+
+    Unknown user, wrong password and disabled account all give the same error.
+    """
+    ident = data.username.strip().lower()
+    user = await (get_user_by_email(session, ident) if "@" in ident else get_user_by_username(session, ident))
+    if user is None:
+        # Spend comparable time so a missing user is not distinguishable by latency.
+        verify_password(data.password, _DUMMY_HASH)
+        raise AuthError("Invalid username or password")
+    if not verify_password(data.password, user.password_hash) or user.disabled_at is not None:
+        raise AuthError("Invalid username or password")
+    return user
+
+
+async def set_password(session: AsyncSession, user: User, new_password: str, *, must_change: bool) -> None:
+    """The one place a password is set or reset: hash, force-change flag, session revocation.
+
+    Does not commit. Change-credentials and the admin reset both call it. Phase 12
+    (per-user key pairs) will hook in here, since a reset must also replace the user's keys.
+    """
+    user.password_hash = hash_password(new_password)
+    user.must_change_password = must_change
+    user.token_version = (user.token_version or 0) + 1
+
+
+async def change_credentials(
+    session: AsyncSession,
+    user: User,
+    current_password: str,
+    new_password: str,
+    new_username: str | None = None,
+) -> User:
+    """Change the password (and optionally the username) after verifying the current password. Commits."""
+    if not verify_password(current_password, user.password_hash):
+        raise WrongPassword("Current password is incorrect")
+    if verify_password(new_password, user.password_hash):
+        raise CredentialsError("New password must differ from the current password")
+
+    is_bootstrap_admin = user.must_change_password and user.is_admin and user.username == BOOTSTRAP_USERNAME
+    if is_bootstrap_admin and (new_username is None or new_username == BOOTSTRAP_USERNAME):
+        raise CredentialsError("Choose a new username (not 'admin') along with the new password")
+
+    if new_username is not None and new_username != user.username:
+        if await get_user_by_username(session, new_username) is not None:
+            raise DuplicateUser("Username already taken")
+        user.username = new_username
+
+    await set_password(session, user, new_password, must_change=False)
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise DuplicateUser("Username already taken") from exc
+    await session.refresh(user)
     return user
 
 
@@ -139,12 +247,3 @@ async def update_profile(session: AsyncSession, user: User, data: ProfileUpdate)
     await session.commit()
     await session.refresh(user)
     return user
-
-
-async def change_password(
-    session: AsyncSession, user: User, current_password: str, new_password: str
-) -> None:
-    if not verify_password(current_password, user.password_hash):
-        raise WrongPassword("Current password is incorrect")
-    user.password_hash = hash_password(new_password)
-    await session.commit()

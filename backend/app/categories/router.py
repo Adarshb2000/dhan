@@ -20,7 +20,7 @@ from app.categories.schemas import (
     CategoryUpdate,
 )
 from app.database import get_db
-from app.dependencies import get_current_user
+from app.dependencies import get_active_user
 from app.models import User
 
 router = APIRouter()
@@ -28,7 +28,7 @@ router = APIRouter()
 
 @router.get("", response_model=list[CategoryOut])
 async def list_categories(
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ) -> list[CategoryOut]:
     categories = await service.list_categories(session, current_user.id)
@@ -37,7 +37,7 @@ async def list_categories(
 
 @router.get("/tree", response_model=list[CategoryNodeOut])
 async def get_category_tree(
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ) -> list[dict]:
     categories = await service.list_categories(session, current_user.id)
@@ -48,7 +48,7 @@ async def get_category_tree(
 async def get_aggregated_tree(
     from_: date | None = Query(default=None, alias="from"),
     to: date | None = Query(default=None),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ) -> list[dict]:
     """Nested tree with net spend rolled up per node.
@@ -68,7 +68,7 @@ async def get_aggregated_tree(
 @router.post("", status_code=http_status.HTTP_201_CREATED, response_model=CategoryNodeOut)
 async def create_category(
     data: CategoryCreate,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ) -> dict:
     try:
@@ -88,7 +88,7 @@ async def create_category(
 async def update_category(
     category_id: uuid.UUID,
     data: CategoryUpdate,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ) -> dict:
     try:
@@ -106,7 +106,7 @@ async def update_category(
 async def move_category(
     category_id: uuid.UUID,
     data: CategoryMove,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ) -> dict:
     try:
@@ -125,7 +125,7 @@ async def move_category(
 @router.delete("/{category_id}", status_code=http_status.HTTP_204_NO_CONTENT)
 async def delete_category(
     category_id: uuid.UUID,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ) -> None:
     try:

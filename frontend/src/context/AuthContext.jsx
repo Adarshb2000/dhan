@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useState } from 'react'
-import api, { setUnauthorizedHandler } from '../api/client.js'
+import { getAuthConfig, getMe } from '../api/auth.js'
+import api, { setPasswordChangeHandler, setUnauthorizedHandler } from '../api/client.js'
 import { clearAppCaches } from '../utils/pwa.js'
 
 const TOKEN_KEY = 'paisa_token'
@@ -18,11 +19,39 @@ export function AuthProvider({ children }) {
     }
   })
   const [loading, setLoading] = useState(false)
+  // null until GET /auth/config answers; the sign-up link stays hidden meanwhile.
+  const [allowSignup, setAllowSignup] = useState(null)
 
   useEffect(() => {
     setUnauthorizedHandler(clearSession)
-    return () => setUnauthorizedHandler(null)
+    // A 403 password_change_required from any call: flag the user so the app redirects.
+    setPasswordChangeHandler(() => setUser((u) => (u && !u.must_change_password ? withFlag(u) : u)))
+    return () => {
+      setUnauthorizedHandler(null)
+      setPasswordChangeHandler(null)
+    }
   }, [])
+
+  useEffect(() => {
+    getAuthConfig()
+      .then((cfg) => setAllowSignup(Boolean(cfg.allow_signup)))
+      .catch(() => setAllowSignup(false))
+  }, [])
+
+  // Refresh the stored user once per load: the admin may have changed flags or reset the password.
+  useEffect(() => {
+    if (!token) return
+    getMe()
+      .then((fresh) => updateUser(fresh))
+      .catch(() => {})
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [token])
+
+  function withFlag(u) {
+    const next = { ...u, must_change_password: true }
+    localStorage.setItem(USER_KEY, JSON.stringify(next))
+    return next
+  }
 
   function clearSession() {
     localStorage.removeItem(TOKEN_KEY)
@@ -32,10 +61,10 @@ export function AuthProvider({ children }) {
     setUser(null)
   }
 
-  async function login(email, password) {
+  async function login(username, password) {
     setLoading(true)
     try {
-      const { data } = await api.post('/auth/login', { email, password })
+      const { data } = await api.post('/auth/login', { username, password })
       persistSession(data)
       return data
     } finally {
@@ -72,9 +101,21 @@ export function AuthProvider({ children }) {
   }
 
   const value = useMemo(
-    () => ({ token, user, loading, login, register, logout, updateUser, isAuthenticated: Boolean(token) }),
+    () => ({
+      token,
+      user,
+      loading,
+      allowSignup,
+      login,
+      register,
+      logout,
+      updateUser,
+      // Store a session returned by the server (e.g. after changing credentials).
+      applySession: persistSession,
+      isAuthenticated: Boolean(token),
+    }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [token, user, loading],
+    [token, user, loading, allowSignup],
   )
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>

@@ -16,7 +16,7 @@ from app.accounts.schemas import (
 )
 from app.database import get_db
 from app.investments.service import account_holdings_values
-from app.dependencies import get_current_user
+from app.dependencies import get_active_user
 from app.models import Account, User
 
 router = APIRouter()
@@ -53,7 +53,7 @@ def _to_out(
 @router.post("", status_code=status.HTTP_201_CREATED, response_model=AccountOut)
 async def create_account(
     data: AccountCreate,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ) -> AccountOut:
     account = await service.create_account(session, current_user.id, data)
@@ -70,7 +70,7 @@ async def create_account(
 @router.get("", response_model=list[AccountOut])
 async def list_accounts(
     include_inactive: bool = False,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ) -> list[AccountOut]:
     accounts = await service.list_accounts(session, current_user.id, include_inactive)
@@ -90,7 +90,7 @@ async def list_accounts(
 @router.get("/{account_id}", response_model=AccountDetailOut)
 async def get_account(
     account_id: uuid.UUID,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ) -> AccountDetailOut:
     try:
@@ -116,7 +116,7 @@ async def get_account(
 async def update_account(
     account_id: uuid.UUID,
     data: AccountUpdate,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ) -> AccountOut:
     try:
@@ -142,7 +142,7 @@ async def update_account(
 @router.delete("/{account_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_account(
     account_id: uuid.UUID,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ) -> None:
     try:

@@ -17,8 +17,32 @@ import Upload from './pages/Upload.jsx'
 import Review from './pages/Review.jsx'
 import More from './pages/More.jsx'
 import Settings from './pages/Settings.jsx'
+import ChangeCredentials from './pages/ChangeCredentials.jsx'
+import AdminUsers from './pages/AdminUsers.jsx'
 
 function RequireAuth({ children }) {
+  const { isAuthenticated, user } = useAuth()
+  if (!isAuthenticated) return <Navigate to="/login" replace />
+  // Temporary password: nothing else is reachable until it is changed.
+  if (user?.must_change_password) return <Navigate to="/change-credentials" replace />
+  return children
+}
+
+function RequireAdmin({ children }) {
+  const { user } = useAuth()
+  if (!user?.is_admin) return <Navigate to="/" replace />
+  return children
+}
+
+// Sign-up is a server setting: /register only exists while GET /auth/config allows it.
+function RegisterGate({ children }) {
+  const { allowSignup } = useAuth()
+  if (allowSignup === null) return null
+  if (!allowSignup) return <Navigate to="/login" replace />
+  return children
+}
+
+function RequireChangeAuth({ children }) {
   const { isAuthenticated } = useAuth()
   if (!isAuthenticated) return <Navigate to="/login" replace />
   return children
@@ -45,8 +69,18 @@ export default function App() {
         path="/register"
         element={
           <RedirectIfAuthed>
-            <Register />
+            <RegisterGate>
+              <Register />
+            </RegisterGate>
           </RedirectIfAuthed>
+        }
+      />
+      <Route
+        path="/change-credentials"
+        element={
+          <RequireChangeAuth>
+            <ChangeCredentials />
+          </RequireChangeAuth>
         }
       />
 
@@ -71,6 +105,14 @@ export default function App() {
         <Route path="/review" element={<Review />} />
         <Route path="/more" element={<More />} />
         <Route path="/settings" element={<Settings />} />
+        <Route
+          path="/admin/users"
+          element={
+            <RequireAdmin>
+              <AdminUsers />
+            </RequireAdmin>
+          }
+        />
       </Route>
 
       <Route path="*" element={<Navigate to="/" replace />} />

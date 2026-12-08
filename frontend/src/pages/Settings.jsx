@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { changePassword, countTransactions, updateProfile } from '../api/auth.js'
+import { changeCredentials, countTransactions, updateProfile } from '../api/auth.js'
 import DocumentPasswords from '../components/settings/DocumentPasswords.jsx'
 import CurrencyPicker from '../components/ui/CurrencyPicker.jsx'
 import { useAuth } from '../context/AuthContext.jsx'
@@ -19,7 +19,7 @@ function Section({ title, children }) {
 }
 
 export default function Settings() {
-  const { user, updateUser, logout } = useAuth()
+  const { user, updateUser, applySession, logout } = useAuth()
   const { theme, toggle } = useTheme()
   const { canInstall, promptInstall, showIosHint, dismissIosHint } = usePwa()
   const toast = useToast()
@@ -81,7 +81,8 @@ export default function Settings() {
     }
     setSavingPw(true)
     try {
-      await changePassword(current, next)
+      // The server revokes every other session and returns a fresh token for this one.
+      applySession(await changeCredentials({ currentPassword: current, newPassword: next }))
       setCurrent('')
       setNext('')
       setConfirm('')
@@ -105,7 +106,7 @@ export default function Settings() {
 
       <Section title="Profile">
         <form onSubmit={saveProfile} className="settings-form">
-          <p className="settings-email">{user?.email}</p>
+          <p className="settings-email">@{user?.username}</p>
           <div className="form-field">
             <label htmlFor="set-name">Name</label>
             <input id="set-name" value={name} maxLength={100} required onChange={(e) => setName(e.target.value)} />

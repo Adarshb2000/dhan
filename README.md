@@ -3,11 +3,34 @@
 Self-hosted AI expense tracker. FastAPI + Postgres backend, React/Vite frontend, Docker Compose.
 
 ```
-cp .env.example .env      # set JWT_SECRET
-docker compose up --build # postgres, backend, ai-worker, frontend (http://localhost:3000)
+./setup.sh                    # creates .env with generated secrets
+docker compose up -d --build  # postgres, backend, ai-worker, frontend (http://localhost:3000)
 ```
 
+See [Self-hosting](#self-hosting) below.
+
 The `backend` container runs `alembic upgrade head` before starting and exits if it fails; `ai-worker` never migrates.
+
+## Self-hosting
+
+1. Run `./setup.sh`. It creates `.env` from `.env.example` and fills in `JWT_SECRET`, `SECRETS_KEY` and a random database password. It asks for your public URL (used for CORS) and an optional admin password. It never prints secrets. Re-running it only fills empty secrets and leaves the database password alone.
+2. Run `docker compose up -d --build`. The backend migrates the database, then creates the first account if no user exists.
+3. Open the app and sign in as `admin`. If you gave no admin password, read the generated one with `docker compose logs backend | grep -A3 "paisa admin"`.
+4. You must choose a new username and password before anything else works. This is the forced first-login change.
+5. The admin creates the other users under More, Manage users (temporary password, which they must change at first login). The admin is also a normal user with their own data. Public sign-up is off; set `ALLOW_SIGNUP=true` in `.env` to open it.
+
+Notes:
+
+- `.env` holds `SECRETS_KEY`, which decrypts remembered document passwords. Keep `.env` out of database backups, and keep a separate copy of it.
+- Login is rate limited (10 failed attempts per client IP and username in 15 minutes). The counter is in memory, per backend process, and resets on restart.
+- Put HTTPS in front with a reverse proxy. With Caddy, a `Caddyfile` of
+  ```
+  paisa.example.com {
+      reverse_proxy localhost:3000
+  }
+  ```
+  is enough; set the same address as the public URL (`CORS_ORIGINS`) in `.env`, and set `PAISA_BIND=127.0.0.1` so the UI is reachable only through the proxy (by default port 3000 listens on all interfaces). Postgres and the backend port are not published in the default compose file. The client IP for login rate limiting is taken from `X-Forwarded-For`, trusted only from the paisa-network gateway (`172.28.0.1`), which is how a proxy on the host appears. For internet exposure, use `PAISA_BIND=127.0.0.1` behind a host proxy. Known limits when port 3000 is published directly: on Docker Desktop (macOS, Windows), and for IPv6 clients forwarded by docker-proxy on Linux, clients appear as the gateway, so they share one rate-limit bucket and can set their own IP.
+- Development with hot reload (bind-mounts `backend/` and `frontend/`): `docker compose -f docker-compose.yml -f docker-compose.dev.yml up`. The default `docker-compose.yml` is the production file and uses the code baked into the image; the dev file also publishes Postgres (5432) and the backend API (8000) on the host.
 
 ## Local models (profile `llm`)
 

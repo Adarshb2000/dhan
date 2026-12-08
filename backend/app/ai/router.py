@@ -11,7 +11,7 @@ from app.ai import service
 from app.config import settings
 from app.ai.schemas import AITaskOut, EmailIn, SmsIn
 from app.database import get_db
-from app.dependencies import get_current_user
+from app.dependencies import get_active_user
 from app.models import User
 
 router = APIRouter()
@@ -20,7 +20,7 @@ router = APIRouter()
 @router.post("/sms", status_code=status.HTTP_202_ACCEPTED, response_model=AITaskOut)
 async def enqueue_sms(
     data: SmsIn,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ) -> AITaskOut:
     return await service.enqueue_sms(session, current_user.id, data)
@@ -29,7 +29,7 @@ async def enqueue_sms(
 @router.post("/email", status_code=status.HTTP_202_ACCEPTED, response_model=AITaskOut)
 async def enqueue_email(
     data: EmailIn,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ) -> AITaskOut:
     try:
@@ -45,7 +45,7 @@ async def enqueue_email(
 @router.post("/receipt", status_code=status.HTTP_202_ACCEPTED, response_model=AITaskOut)
 async def upload_receipt(
     file: UploadFile = File(...),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ) -> AITaskOut:
     # Read at most cap+1 bytes: an oversized body is detected without buffering all of it.
@@ -65,7 +65,7 @@ async def upload_receipt(
 @router.get("/receipts/{task_id}/file")
 async def get_receipt_file(
     task_id: uuid.UUID,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ) -> FileResponse:
     try:
@@ -81,7 +81,7 @@ async def list_tasks(
     type: Literal["sms", "email", "receipt"] | None = None,
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ) -> list[AITaskOut]:
     return await service.list_tasks(session, current_user.id, task_status, type, limit, offset)
@@ -90,7 +90,7 @@ async def list_tasks(
 @router.get("/tasks/{task_id}", response_model=AITaskOut)
 async def get_task(
     task_id: uuid.UUID,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ) -> AITaskOut:
     try:

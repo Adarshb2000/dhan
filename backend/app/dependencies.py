@@ -23,7 +23,7 @@ async def get_current_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
     try:
-        user_id = decode_access_token(credentials.credentials)
+        user_id, token_ver = decode_access_token(credentials.credentials)
     except AuthError as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -39,4 +39,25 @@ async def get_current_user(
             detail="User no longer exists",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    # Tokens without "ver" (issued before Phase 11), or with a stale one (password
+    # changed or reset, user disabled), are revoked. Disabled users are always refused.
+    if token_ver is None or token_ver != user.token_version or user.disabled_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session expired",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return user
+
+
+async def get_active_user(user: User = Depends(get_current_user)) -> User:
+    """Like get_current_user, but refuses users who still have to change their password."""
+    if user.must_change_password:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="password_change_required")
+    return user
+
+
+async def get_admin_user(user: User = Depends(get_active_user)) -> User:
+    if not user.is_admin:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin only")
     return user

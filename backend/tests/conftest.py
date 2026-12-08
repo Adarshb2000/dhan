@@ -19,6 +19,8 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
+from app.auth import ratelimit as _ratelimit
+from app.config import settings as _settings
 from app.currency import service as _currency_service
 from app.investments import prices as _prices
 from app.database import Base, get_db
@@ -45,6 +47,27 @@ def _no_network_prices(monkeypatch):
         raise _prices.PriceFetchError("network disabled in tests")
 
     monkeypatch.setattr(_prices, "_get", unreachable)
+
+
+@pytest.fixture(autouse=True)
+def _signup_on_and_clean_limiter(monkeypatch):
+    """Existing fixtures create users through /auth/register, which is off by default
+    in production. Also start every test with an empty login rate limiter."""
+    monkeypatch.setattr(_settings, "allow_signup", True)
+    _ratelimit.reset()
+    yield
+    _ratelimit.reset()
+
+
+class _TestClient(AsyncClient):
+    """Adds a unique ``username`` to /auth/register bodies that omit one, so tests
+    written before usernames existed keep working unchanged."""
+
+    async def request(self, method, url, **kwargs):
+        body = kwargs.get("json")
+        if method == "POST" and str(url).endswith("/auth/register") and isinstance(body, dict) and "username" not in body:
+            kwargs["json"] = {**body, "username": f"u{uuid.uuid4().hex[:14]}"}
+        return await super().request(method, url, **kwargs)
 
 
 TEST_DATABASE_URL = os.getenv(
@@ -119,7 +142,7 @@ async def client(test_engine):
 
     app.dependency_overrides[get_db] = override_get_db
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as http:
+    async with _TestClient(transport=transport, base_url="http://test") as http:
         yield http
     app.dependency_overrides.clear()
 

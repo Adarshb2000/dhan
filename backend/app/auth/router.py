@@ -1,46 +1,67 @@
 """Auth endpoints. Thin layer — logic lives in service.py."""
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth import service
+from app.auth import ratelimit, service
 from app.auth.schemas import (
-    ChangePasswordRequest,
+    AuthConfig,
+    ChangeCredentialsRequest,
     LoginRequest,
     ProfileUpdate,
     RegisterRequest,
     TokenOut,
     UserOut,
 )
+from app.config import settings
 from app.database import get_db
-from app.dependencies import get_current_user
+from app.dependencies import get_active_user, get_current_user
 from app.models import User
 
 router = APIRouter()
 
 
+def _token_out(user: User) -> TokenOut:
+    return TokenOut(access_token=service.create_access_token(user), user=UserOut.model_validate(user))
+
+
+@router.get("/config", response_model=AuthConfig)
+async def auth_config() -> AuthConfig:
+    return AuthConfig(allow_signup=settings.allow_signup)
+
+
 @router.post("/register", status_code=status.HTTP_201_CREATED, response_model=TokenOut)
 async def register(data: RegisterRequest, session: AsyncSession = Depends(get_db)) -> TokenOut:
+    if not settings.allow_signup:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Sign-up is disabled")
     try:
         user = await service.register_user(session, data)
     except service.AuthError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    token = service.create_access_token(user.id)
-    return TokenOut(access_token=token, user=UserOut.model_validate(user))
+    return _token_out(user)
 
 
 @router.post("/login", response_model=TokenOut)
-async def login(data: LoginRequest, session: AsyncSession = Depends(get_db)) -> TokenOut:
+async def login(data: LoginRequest, request: Request, session: AsyncSession = Depends(get_db)) -> TokenOut:
+    ip = request.client.host if request.client else "unknown"
+    wait = ratelimit.retry_after(ip, data.username)
+    if wait:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many failed attempts. Try again later.",
+            headers={"Retry-After": str(wait)},
+        )
     try:
         user = await service.authenticate_user(session, data)
     except service.AuthError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)
-        ) from exc
-    token = service.create_access_token(user.id)
-    return TokenOut(access_token=token, user=UserOut.model_validate(user))
+        ratelimit.record_failure(ip, data.username)
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
+    ratelimit.reset(ip, data.username)
+    return _token_out(user)
 
 
+# GET /me stays reachable while a password change is pending: the client needs it
+# to learn that. Everything else here (and in every other router) needs get_active_user.
 @router.get("/me", response_model=UserOut)
 async def me(current_user: User = Depends(get_current_user)) -> UserOut:
     return UserOut.model_validate(current_user)
@@ -49,7 +70,7 @@ async def me(current_user: User = Depends(get_current_user)) -> UserOut:
 @router.patch("/me", response_model=UserOut)
 async def update_me(
     data: ProfileUpdate,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ) -> UserOut:
     try:
@@ -62,15 +83,22 @@ async def update_me(
     return UserOut.model_validate(user)
 
 
-@router.post("/change-password", status_code=status.HTTP_204_NO_CONTENT)
-async def change_password(
-    data: ChangePasswordRequest,
+# /auth/change-password is the pre-Phase-11 path, kept as an alias of the same handler.
+@router.post("/change-credentials", response_model=TokenOut)
+@router.post("/change-password", response_model=TokenOut, include_in_schema=False)
+async def change_credentials(
+    data: ChangeCredentialsRequest,
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_db),
-) -> None:
+) -> TokenOut:
     try:
-        await service.change_password(
-            session, current_user, data.current_password, data.new_password
+        user = await service.change_credentials(
+            session, current_user, data.current_password, data.new_password, data.new_username
         )
     except service.WrongPassword as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except service.DuplicateUser as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except service.CredentialsError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    return _token_out(user)

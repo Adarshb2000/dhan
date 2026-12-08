@@ -19,6 +19,11 @@ class Settings(BaseSettings):
     # CORS — comma-separated list; split into a list on access.
     cors_origins_raw: str = Field(default="http://localhost:3000", alias="CORS_ORIGINS")
 
+    # Public sign-up (POST /auth/register). Off by default: the admin creates users.
+    allow_signup: bool = Field(default=False, alias="ALLOW_SIGNUP")
+    # First-start admin password (app.auth.bootstrap). Empty: a random one is generated and logged.
+    admin_password: str = Field(default="", alias="ADMIN_PASSWORD")
+
     # AI/LLM
     llm_backend: str = Field(default="llamacpp", alias="LLM_BACKEND")
     model_path: str = Field(default="/data/models/qwen2.5-3b-instruct-q4_k_m.gguf", alias="MODEL_PATH")

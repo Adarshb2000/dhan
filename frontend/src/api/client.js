@@ -10,9 +10,16 @@ const api = axios.create({
 const TOKEN_KEY = 'paisa_token'
 
 let onUnauthorized = null
+let onPasswordChangeRequired = null
 
 export function setUnauthorizedHandler(handler) {
   onUnauthorized = handler
+}
+
+// The server answers 403 "password_change_required" to every endpoint but the
+// credentials one while the user still has a temporary password.
+export function setPasswordChangeHandler(handler) {
+  onPasswordChangeRequired = handler
 }
 
 // Connectivity signal for the offline banner: a request that never got an HTTP
@@ -43,6 +50,9 @@ api.interceptors.response.use(
     }
     if (error.response?.status === 401) {
       onUnauthorized?.()
+    }
+    if (error.response?.status === 403 && error.response.data?.detail === 'password_change_required') {
+      onPasswordChangeRequired?.()
     }
     return Promise.reject(error)
   },

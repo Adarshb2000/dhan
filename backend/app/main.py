@@ -12,6 +12,7 @@ from app.database import engine, async_session_maker
 from app.accounts.router import router as accounts_router
 from app.ai.limits import EmailBodyLimitMiddleware
 from app.ai.router import router as ai_router
+from app.admin.router import router as admin_router
 from app.auth.router import router as auth_router
 from app.budgets.router import router as budgets_router
 from app.categories.router import router as categories_router
@@ -51,6 +52,7 @@ app.add_middleware(
 )
 
 app.include_router(auth_router, prefix="/auth", tags=["auth"])
+app.include_router(admin_router, prefix="/admin/users", tags=["admin"])
 app.include_router(accounts_router, prefix="/accounts", tags=["accounts"])
 app.include_router(transactions_router, prefix="/transactions", tags=["transactions"])
 app.include_router(categories_router, prefix="/categories", tags=["categories"])

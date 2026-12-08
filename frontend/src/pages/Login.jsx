@@ -4,9 +4,9 @@ import { useAuth } from '../context/AuthContext.jsx'
 import './Auth.css'
 
 export default function Login() {
-  const { login } = useAuth()
+  const { login, allowSignup } = useAuth()
   const navigate = useNavigate()
-  const [email, setEmail] = useState('')
+  const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
   const [submitting, setSubmitting] = useState(false)
@@ -16,7 +16,7 @@ export default function Login() {
     setError('')
     setSubmitting(true)
     try {
-      await login(email, password)
+      await login(username, password)
       navigate('/')
     } catch (err) {
       setError(err.response?.data?.detail || 'Login failed. Check your credentials.')
@@ -36,15 +36,17 @@ export default function Login() {
 
         {error && <div className="auth-error">{error}</div>}
 
-        <label htmlFor="email">Email</label>
+        <label htmlFor="username">Username</label>
         <input
-          id="email"
-          type="email"
-          value={email}
-          onChange={(e) => setEmail(e.target.value)}
-          placeholder="you@example.com"
+          id="username"
+          value={username}
+          onChange={(e) => setUsername(e.target.value)}
+          placeholder="your username"
           required
-          autoComplete="email"
+          autoComplete="username"
+          autoCapitalize="none"
+          autoCorrect="off"
+          spellCheck={false}
         />
 
         <label htmlFor="password">Password</label>
@@ -62,9 +64,11 @@ export default function Login() {
           {submitting ? 'Signing in…' : 'Sign in'}
         </button>
 
-        <p className="auth-switch">
-          No account? <Link to="/register">Create one</Link>
-        </p>
+        {allowSignup && (
+          <p className="auth-switch">
+            No account? <Link to="/register">Create one</Link>
+          </p>
+        )}
       </form>
     </div>
   )

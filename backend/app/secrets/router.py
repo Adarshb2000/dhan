@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
-from app.dependencies import get_current_user
+from app.dependencies import get_active_user
 from app.models import User
 from app.secrets import crypto, service
 from app.secrets.schemas import SecretCreate, SecretList, SecretOut
@@ -27,7 +27,7 @@ def _http(exc: service.SecretError) -> HTTPException:
 
 @router.get("", response_model=SecretList)
 async def list_secrets(
-    current_user: User = Depends(get_current_user), session: AsyncSession = Depends(get_db)
+    current_user: User = Depends(get_active_user), session: AsyncSession = Depends(get_db)
 ) -> SecretList:
     rows = await service.list_secrets(session, current_user.id)
     return SecretList(secrets_enabled=crypto.secrets_enabled(), items=[SecretOut.model_validate(r, from_attributes=True) for r in rows])
@@ -35,7 +35,7 @@ async def list_secrets(
 
 @router.post("", status_code=status.HTTP_201_CREATED, response_model=SecretOut)
 async def add_secret(
-    data: SecretCreate, current_user: User = Depends(get_current_user), session: AsyncSession = Depends(get_db)
+    data: SecretCreate, current_user: User = Depends(get_active_user), session: AsyncSession = Depends(get_db)
 ) -> SecretOut:
     try:
         row = await service.add_secret(session, current_user.id, data.kind, data.label, data.value)
@@ -46,7 +46,7 @@ async def add_secret(
 
 @router.delete("/{secret_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_secret(
-    secret_id: uuid.UUID, current_user: User = Depends(get_current_user), session: AsyncSession = Depends(get_db)
+    secret_id: uuid.UUID, current_user: User = Depends(get_active_user), session: AsyncSession = Depends(get_db)
 ) -> Response:
     try:
         await service.delete_secret(session, current_user.id, secret_id)

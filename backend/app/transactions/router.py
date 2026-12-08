@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status as http_sta
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
-from app.dependencies import get_current_user
+from app.dependencies import get_active_user
 from app.models import User
 from app.splits.schemas import SplitOut
 from app.tags.schemas import TagOut
@@ -89,7 +89,7 @@ async def _detail_out(session: AsyncSession, tx) -> TransactionDetailOut:
 @router.post("", status_code=http_status.HTTP_201_CREATED, response_model=TransactionDetailOut)
 async def create_transaction(
     data: TransactionCreate,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ) -> TransactionDetailOut:
     try:
@@ -121,7 +121,7 @@ async def list_transactions(
     tag_ids: str | None = Query(default=None, description="Comma-separated tag ids"),
     sort_by: Literal["date", "amount"] = "date",
     sort_dir: Literal["asc", "desc"] = "desc",
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ) -> TransactionPage:
     parsed_tag_ids: list[uuid.UUID] = []
@@ -179,7 +179,7 @@ async def list_transactions(
 @router.get("/{transaction_id}", response_model=TransactionDetailOut)
 async def get_transaction(
     transaction_id: uuid.UUID,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ) -> TransactionDetailOut:
     try:
@@ -193,7 +193,7 @@ async def get_transaction(
 async def update_transaction(
     transaction_id: uuid.UUID,
     data: TransactionUpdate,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ) -> TransactionDetailOut:
     try:
@@ -216,7 +216,7 @@ async def update_transaction(
 @router.delete("/{transaction_id}", status_code=http_status.HTTP_204_NO_CONTENT)
 async def delete_transaction(
     transaction_id: uuid.UUID,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ) -> None:
     try:
@@ -231,7 +231,7 @@ async def delete_transaction(
 async def add_transaction_tags(
     transaction_id: uuid.UUID,
     data: TransactionTagIds,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ) -> TransactionDetailOut:
     try:
@@ -247,7 +247,7 @@ async def add_transaction_tags(
 async def remove_transaction_tag(
     transaction_id: uuid.UUID,
     tag_id: uuid.UUID,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ) -> None:
     try:
