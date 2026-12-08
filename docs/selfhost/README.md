@@ -25,7 +25,7 @@ Details: [Cloudflare](cloudflare.md), [receive mail on this server](mail-local.m
 Run this on the server as a normal user (replace the repository name and tag with the ones in your release notes):
 
 ```
-curl -fsSL https://raw.githubusercontent.com/Adarshb2000/dhan/v1.0.0/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/Adarshb2000/dhan/v1.1.0/install.sh | sh
 ```
 
 It downloads paisa into `~/paisa` (set `PAISA_DIR` to change that), then runs `setup.sh`, which checks Docker, asks the questions below, writes `.env`, generates all secrets and starts everything. The first start builds images and can take several minutes. You can also read the script first: download `install.sh`, read it, and run `sh install.sh`.
@@ -50,7 +50,7 @@ The questions, in order:
 For automation, set `PAISA_NONINTERACTIVE=1` and give the answers as environment variables: `PAISA_URL`, `PAISA_CLOUDFLARE`, `PAISA_PROXY_MODE`, `PAISA_LLM` (`local` or `remote`), `PAISA_LLM_GPU` (`nvidia` or `none`, local models only), `PAISA_MAIL` and so on (the names are listed at the top of `setup.sh`):
 
 ```
-curl -fsSL https://raw.githubusercontent.com/Adarshb2000/dhan/v1.0.0/install.sh | \
+curl -fsSL https://raw.githubusercontent.com/Adarshb2000/dhan/v1.1.0/install.sh | \
   PAISA_NONINTERACTIVE=1 PAISA_URL=https://paisa.example.com PAISA_PROXY_MODE=caddy PAISA_LLM=local PAISA_MAIL=none sh
 ```
 

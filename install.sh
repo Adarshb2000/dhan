@@ -1,7 +1,7 @@
 #!/bin/sh
 # One-command installer for Paisa:
 #
-#   curl -fsSL https://raw.githubusercontent.com/Adarshb2000/dhan/v1.0.0/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/Adarshb2000/dhan/v1.1.0/install.sh | sh
 #
 # Pin <tag> to a release instead of a branch, so you run the code you reviewed.
 # It fetches Paisa into $PAISA_DIR (default ~/paisa) and runs setup.sh, which checks
@@ -18,7 +18,7 @@
 PAISA_REPO="${PAISA_REPO:-https://github.com/Adarshb2000/dhan.git}"
 # EDIT AT EACH RELEASE: the tag the one-liner installs (for example v1.0.0). "main" follows
 # the latest commit instead.
-PAISA_DEFAULT_REF="v1.0.0"
+PAISA_DEFAULT_REF="v1.1.0"
 
 main() {
   set -eu
