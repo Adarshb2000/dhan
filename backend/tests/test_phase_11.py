@@ -1,7 +1,6 @@
 """Phase 11: usernames, bootstrap admin, forced password change, admin API."""
 
 import re
-import importlib.util
 import pathlib
 import uuid
 
@@ -11,7 +10,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.auth import bootstrap, ratelimit
 from app.auth import service as auth_service
-from app.auth.usernames import assign_usernames, normalize_username, slugify_username
+from app.auth.usernames import normalize_username
 from app.config import settings
 from app.models import Account, AITask, Category, Receipt, Transaction, User
 
@@ -48,7 +47,7 @@ async def admin(client, session):
     return {"id": str(user.id), "headers": bearer(data["access_token"]), "token": data["access_token"]}
 
 
-# --- username helpers and the migration backfill -------------------------------
+# --- username helpers -------------------------------
 
 
 def test_normalize_username():
@@ -56,51 +55,6 @@ def test_normalize_username():
     for bad in ["ab", "-abc", ".abc", "a" * 33, "has space", "a@b.com", ""]:
         with pytest.raises(ValueError):
             normalize_username(bad)
-
-
-def test_slugify_and_dedupe():
-    assert slugify_username("John.Doe+tag@example.com") == "john.doe-tag"
-    assert slugify_username("a@example.com") == "a-user"
-    assert slugify_username("--@example.com") == "user"
-    assert assign_usernames(["bob@a.com", "bob@b.com", "bob@c.com", "x@y.com"]) == ["bob", "bob-2", "bob-3", "x-user"]
-    long = "x" * 40 + "@a.com"
-    first, second = assign_usernames([long, long])
-    assert len(first) == 32 and len(second) == 32 and first != second and second.endswith("-2")
-
-
-def _load_migration():
-    path = next(pathlib.Path(__file__).parent.parent.joinpath("alembic", "versions").glob("f5a7b9c1d3e4_*.py"))
-    spec = importlib.util.spec_from_file_location("mig_f5a7", path)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
-def test_migration_helper_matches_app_helper():
-    mod = _load_migration()
-    emails = ["Bob@a.com", "bob@b.com", "x@y.com", "..@z.com", "a.b+c@d.com", "bob@c.com", "q" * 50 + "@e.com"]
-    assert mod.assign_usernames(emails) == assign_usernames(emails)
-
-
-async def test_migration_backfill(test_engine):
-    mod = _load_migration()
-    async with test_engine.begin() as conn:
-        await conn.execute(text("ALTER TABLE users ALTER COLUMN username DROP NOT NULL"))
-        for i, email in enumerate(["bob@a.com", "bob@b.com", "al@c.com"]):
-            await conn.execute(
-                text(
-                    "INSERT INTO users (id, email, password_hash, name, default_currency, created_at) "
-                    "VALUES (gen_random_uuid(), :e, 'x', 'N', 'INR', now() + make_interval(secs => :i))"
-                ),
-                {"e": email, "i": i},
-            )
-        await conn.run_sync(lambda sync_conn: mod.backfill(sync_conn))
-        rows = (await conn.execute(text("SELECT email, username, is_admin FROM users ORDER BY created_at"))).all()
-    assert [(r.email, r.username, r.is_admin) for r in rows] == [
-        ("bob@a.com", "bob", True),
-        ("bob@b.com", "bob-2", False),
-        ("al@c.com", "al-user", False),
-    ]
 
 
 # --- bootstrap --------------------------------------------------------------------
@@ -114,6 +68,7 @@ async def test_bootstrap_creates_admin_once(test_engine, capsys):
     async with maker() as s:
         admin = (await s.execute(select(User))).scalar_one()
         assert (admin.username, admin.name, admin.is_admin, admin.must_change_password) == ("admin", "Admin", True, True)
+        assert admin.mail_key_id is not None and admin.mail_public_key is not None  # keyed at creation
         assert (await s.execute(select(func.count()).select_from(Category).where(Category.user_id == admin.id))).scalar_one() > 0
         assert (await s.execute(select(func.count()).select_from(Account).where(Account.user_id == admin.id))).scalar_one() == 1
     # The generated 20-character password appears in the banner, and works.
@@ -167,11 +122,12 @@ async def test_bootstrap_rejects_short_env_password(test_engine, monkeypatch, ca
 # --- login, config, register ------------------------------------------------------
 
 
-async def test_login_by_username_and_email(client, session):
+async def test_login_is_by_username_only(client, session):
     await make_user(session, "alice", email="Alice@Example.com")
-    assert (await client.post("/auth/login", json={"username": "ALICE", "password": USER_PW})).status_code == 200
-    resp = await client.post("/auth/login", json={"username": "alice@example.com", "password": USER_PW})
+    resp = await client.post("/auth/login", json={"username": "ALICE", "password": USER_PW})
     assert resp.status_code == 200
+    # The email is a profile field, not a login name.
+    assert (await client.post("/auth/login", json={"username": "alice@example.com", "password": USER_PW})).status_code == 401
     body = resp.json()
     assert body["user"]["username"] == "alice" and body["user"]["is_admin"] is False
     assert (await client.post("/auth/login", json={"username": "alice", "password": "wrongwrong"})).status_code == 401
@@ -319,15 +275,6 @@ async def test_bootstrap_admin_must_change_username(client, test_engine, capsys)
     assert (await client.get("/admin/users", headers=new)).status_code == 200
     assert (await client.get("/auth/me", headers=h)).status_code == 401
     assert (await client.post("/auth/login", json={"username": "admin", "password": "freshpass1"})).status_code == 401
-
-
-async def test_change_password_alias_still_works(client, user_auth):
-    resp = await client.post(
-        "/auth/change-password",
-        json={"current_password": "password123", "new_password": "newpassword1"},
-        headers=user_auth["headers"],
-    )
-    assert resp.status_code == 200 and resp.json()["access_token"]
 
 
 # --- admin API ---------------------------------------------------------------------

@@ -85,7 +85,7 @@ TEST_DATABASE_URL = os.getenv(
 )
 
 # The component_net_amounts view is created by raw SQL in the Alembic migration
-# (972529c8b3a5), which Base.metadata.create_all knows nothing about. Re-create
+# (0001_initial), which Base.metadata.create_all knows nothing about. Re-create
 # it here, verbatim, or every aggregation query fails with
 # 'relation "component_net_amounts" does not exist'.
 VIEW_DDL = """

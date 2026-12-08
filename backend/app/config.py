@@ -25,7 +25,6 @@ class Settings(BaseSettings):
     admin_password: str = Field(default="", alias="ADMIN_PASSWORD")
 
     # How the client IP reaches the app: none | caddy | host | docker | custom (see docs/selfhost).
-    # "legacy" means the key is missing from .env (compose default): treated like "host".
     # With "none" or "caddy" the paisa-network gateway address is not a real client
     # (docker-proxy and Docker Desktop hide it), so the login rate limit is skipped for it (see app.auth.ratelimit.should_limit).
     proxy_mode: str = Field(default="none", alias="PROXY_MODE")

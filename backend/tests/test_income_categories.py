@@ -62,19 +62,6 @@ def test_category_kind_and_required_kind():
     assert required_kind("transfer") is None
 
 
-# ------------------------------------------------------------------ K2 data migration
-
-import importlib.util
-from pathlib import Path
-
-_spec = importlib.util.spec_from_file_location(
-    "income_revision", Path(__file__).parent.parent / "alembic" / "versions" / "a8b2c4d6e8f0_income_categories.py"
-)
-_revision = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(_revision)  # the revision's own (frozen) functions
-ensure_income_tree, remove_income_tree = _revision.ensure_income_tree, _revision.remove_income_tree
-
-
 async def run_sync(engine, fn):
     async with engine.begin() as conn:
         await conn.run_sync(fn)
@@ -120,92 +107,6 @@ async def comp_paths(maker, user_id):
             .where(Transaction.user_id == user_id)
         )
         return sorted(rows.all())
-
-
-async def test_migration_creates_tree_idempotently_and_repoints_only_income(test_engine, maker, session, user_auth, acct):
-    user = uid(user_auth)
-    account = uuid.UUID(acct["id"])
-    await strip_income(test_engine, user)
-    await insert_tx(maker, user, account, FALLBACK, "income")
-    await insert_tx(maker, user, account, FALLBACK, "expense")
-    await insert_tx(maker, user, account, GROC, "expense")
-    window = (date(2026, 1, 1), date(2026, 12, 31))
-    before = await aggregate_net_by_category(session, user, *window)
-
-    await run_sync(test_engine, ensure_income_tree)
-    first = await paths_of(maker, user)
-    assert all(p in first for p in INCOME_PATHS_8_2)
-    assert await comp_paths(maker, user) == sorted(
-        [("income", "income/other-income"), ("expense", FALLBACK), ("expense", GROC)]
-    )
-    await run_sync(test_engine, ensure_income_tree)  # second run: no duplicates, nothing moves
-    assert await paths_of(maker, user) == first
-    assert await comp_paths(maker, user) == sorted(
-        [("income", "income/other-income"), ("expense", FALLBACK), ("expense", GROC)]
-    )
-    async with maker() as s:
-        assert await aggregate_net_by_category(s, user, *window) == before  # income never counted as spend
-        root = (await s.execute(select(Category).where(Category.user_id == user, Category.path == "income"))).scalar_one()
-        assert root.is_default and not root.is_leaf and root.parent_id is None and root.level == 0
-
-
-async def test_migration_respects_existing_income_root_and_leaf(test_engine, maker, user_auth):
-    user = uid(user_auth)
-    await strip_income(test_engine, user)
-    async with maker() as s:
-        root = Category(user_id=user, name="My Money In", path="income", level=0, is_leaf=False)
-        s.add(root)
-        await s.flush()
-        s.add(Category(user_id=user, name="Pay", path="income/salary", parent_id=root.id, level=1, is_leaf=True))
-        await s.commit()
-    await run_sync(test_engine, ensure_income_tree)
-    paths = await paths_of(maker, user)
-    assert [p for p in paths if p.startswith("income")] == sorted(INCOME_PATHS_8_2)  # no duplicates
-    async with maker() as s:
-        rows = {c.path: c for c in (await s.execute(select(Category).where(Category.user_id == user, Category.path.like("income%")))).scalars()}
-        assert rows["income"].name == "My Money In" and not rows["income"].is_default
-        assert rows["income/salary"].name == "Pay" and not rows["income/salary"].is_default
-        assert rows["income/interest"].parent_id == rows["income"].id and rows["income/interest"].is_default
-
-
-async def test_migration_leaves_a_used_leaf_root_alone(test_engine, maker, user_auth, acct):
-    user = uid(user_auth)
-    await strip_income(test_engine, user)
-    async with maker() as s:
-        s.add(Category(user_id=user, name="Income", path="income", level=0, is_leaf=True))
-        await s.commit()
-    await insert_tx(maker, user, uuid.UUID(acct["id"]), "income", "income")
-    await run_sync(test_engine, ensure_income_tree)
-    assert [p for p in await paths_of(maker, user) if p.startswith("income")] == ["income"]
-
-
-async def test_migration_downgrade_reverses_and_keeps_referenced(test_engine, maker, user_auth, acct):
-    user = uid(user_auth)
-    account = uuid.UUID(acct["id"])
-    await strip_income(test_engine, user)
-    await insert_tx(maker, user, account, FALLBACK, "income")
-    await run_sync(test_engine, ensure_income_tree)
-    await run_sync(test_engine, remove_income_tree)
-    assert await comp_paths(maker, user) == [("income", FALLBACK)]
-    assert not [p for p in await paths_of(maker, user) if p.startswith("income")]
-
-    # a leaf that a transaction still uses (and so its root) survives the downgrade
-    await run_sync(test_engine, ensure_income_tree)
-    await insert_tx(maker, user, account, "income/salary", "income")
-    await run_sync(test_engine, remove_income_tree)
-    assert [p for p in await paths_of(maker, user) if p.startswith("income")] == ["income", "income/salary"]
-
-
-async def test_migration_scopes_each_user(test_engine, maker, client, user_auth, acct):
-    other = await client.post(
-        "/auth/register", json={"email": f"o-{uuid.uuid4().hex[:8]}@example.com", "password": "password123", "name": "O"}
-    )
-    other_id = uuid.UUID(other.json()["user"]["id"])
-    for u in (uid(user_auth), other_id):
-        await strip_income(test_engine, u)
-    await run_sync(test_engine, ensure_income_tree)
-    for u in (uid(user_auth), other_id):
-        assert [p for p in await paths_of(maker, u) if p.startswith("income")] == sorted(INCOME_PATHS_8_2)
 
 
 # ------------------------------------------------------------------ K3 kind guard
@@ -466,19 +367,6 @@ async def test_receipt_items_never_use_income_categories(client, maker, user_aut
 
 
 # ------------------------------------------------------------------ review round
-
-
-async def test_downgrade_restores_leaf_on_users_own_income_root(test_engine, maker, user_auth):
-    user = uid(user_auth)
-    await strip_income(test_engine, user)
-    async with maker() as s:
-        s.add(Category(user_id=user, name="Income", path="income", level=0, is_leaf=True))
-        await s.commit()
-    await run_sync(test_engine, ensure_income_tree)  # becomes a parent, gains seeded leaves
-    await run_sync(test_engine, remove_income_tree)
-    async with maker() as s:
-        root = (await s.execute(select(Category).where(Category.user_id == user, Category.path == "income"))).scalar_one()
-    assert root.is_leaf and not root.is_default
 
 
 async def test_refund_email_footer_does_not_become_interest(maker, user_auth, acct):

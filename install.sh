@@ -8,13 +8,16 @@
 # Docker, asks a few questions and starts everything.
 #
 # Environment: PAISA_REPO (git URL), PAISA_REF (tag or branch), PAISA_DIR (target),
-# PAISA_ALLOW_ROOT=1 (allow running as root).
+# PAISA_ALLOW_ROOT=1 (allow running as root). With PAISA_NONINTERACTIVE=1 and the PAISA_*
+# answer variables (see setup.sh) it runs without a terminal.
 #
 # All the work is in main(), called on the last line, so a truncated download runs nothing.
 
-# Owner: set this to the public repository URL.
+# EDIT BEFORE PUBLISHING (see docs/selfhost/publishing.md): replace OWNER with your GitHub
+# user or organisation. install.sh refuses to run while OWNER is still in this line.
 PAISA_REPO="${PAISA_REPO:-https://github.com/OWNER/paisa.git}"
-# Owner: pin this to a release tag (for example v1.0.0) when you cut one.
+# EDIT AT EACH RELEASE: the tag the one-liner installs (for example v1.0.0). "main" follows
+# the latest commit instead.
 PAISA_DEFAULT_REF="main"
 
 main() {
@@ -30,7 +33,7 @@ main() {
   fi
 
   case $PAISA_REPO in
-    *OWNER*) echo "install.sh: PAISA_REPO is still the placeholder ($PAISA_REPO). Set PAISA_REPO to the real repository URL." >&2; exit 1 ;;
+    *OWNER*) echo "Set PAISA_REPO in install.sh to your GitHub repository (see docs/selfhost/publishing.md)" >&2; exit 1 ;;
   esac
 
   if command -v git >/dev/null 2>&1; then
@@ -65,7 +68,8 @@ main() {
   cd "$DIR"
   export PAISA_REPO PAISA_REF="$REF"
   # The pipe feeds this script, not setup.sh: give setup.sh the terminal for its prompts.
-  if [ -r /dev/tty ] && (: </dev/tty) 2>/dev/null; then
+  # Non-interactive runs take their answers from the environment and need no terminal.
+  if [ "${PAISA_NONINTERACTIVE:-0}" != "1" ] && [ -r /dev/tty ] && (: </dev/tty) 2>/dev/null; then
     exec sh ./setup.sh </dev/tty
   fi
   exec sh ./setup.sh

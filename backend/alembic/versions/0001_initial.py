@@ -1,9 +1,10 @@
 """initial schema
 
-Revision ID: 972529c8b3a5
-Revises:
-Create Date: 2026-08-08 08:45:25.175767
+Frozen DDL for the complete paisa schema. Deliberately independent of app.models:
+later model edits must never change what this revision does.
 
+Revision ID: 0001
+Revises:
 """
 from typing import Sequence, Union
 
@@ -12,7 +13,7 @@ import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
 # revision identifiers, used by Alembic.
-revision: str = '972529c8b3a5'
+revision: str = '0001'
 down_revision: Union[str, None] = None
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
@@ -22,22 +23,33 @@ def upgrade() -> None:
     # --- users (no FKs) ---
     op.create_table('users',
     sa.Column('id', sa.UUID(), nullable=False),
-    sa.Column('email', sa.String(length=255), nullable=False),
+    sa.Column('email', sa.String(length=255), nullable=True),
     sa.Column('password_hash', sa.String(length=255), nullable=False),
     sa.Column('name', sa.String(length=100), nullable=False),
     sa.Column('date_of_birth', sa.Date(), nullable=True),
     sa.Column('default_currency', sa.String(length=3), nullable=False),
     sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
+    sa.Column('username', sa.String(length=32), nullable=False),
+    sa.Column('is_admin', sa.Boolean(), server_default=sa.text('false'), nullable=False),
+    sa.Column('must_change_password', sa.Boolean(), server_default=sa.text('false'), nullable=False),
+    sa.Column('token_version', sa.Integer(), server_default=sa.text('0'), nullable=False),
+    sa.Column('disabled_at', sa.DateTime(timezone=True), nullable=True),
+    sa.Column('mail_key_id', sa.UUID(), nullable=True),
+    sa.Column('mail_public_key', sa.LargeBinary(), nullable=True),
+    sa.Column('mail_key_wrapped', sa.LargeBinary(), nullable=True),
+    sa.Column('mail_key_salt', sa.LargeBinary(), nullable=True),
+    sa.Column('mail_key_iterations', sa.Integer(), nullable=True),
     sa.PrimaryKeyConstraint('id')
     )
     op.create_index(op.f('ix_users_email'), 'users', ['email'], unique=True)
+    op.create_index('ix_users_username', 'users', ['username'], unique=True)
 
     # --- accounts -> users ---
     op.create_table('accounts',
     sa.Column('id', sa.UUID(), nullable=False),
     sa.Column('user_id', sa.UUID(), nullable=False),
     sa.Column('name', sa.String(length=100), nullable=False),
-    sa.Column('type', sa.Enum('bank', 'credit_card', 'wallet', 'cash', 'splits', name='account_type'), nullable=False),
+    sa.Column('type', sa.Enum('bank', 'credit_card', 'wallet', 'cash', 'splits', 'brokerage', name='account_type'), nullable=False),
     sa.Column('currency', sa.String(length=3), nullable=False),
     sa.Column('last_four_digits', sa.String(length=4), nullable=True),
     sa.Column('bank_name', sa.String(length=100), nullable=True),
@@ -273,6 +285,121 @@ def upgrade() -> None:
     op.create_index('ix_casino_bets_session_id', 'casino_bets', ['session_id'], unique=False)
     op.create_index('ix_casino_bets_settled_transaction_id', 'casino_bets', ['settled_transaction_id'], unique=False)
 
+    # --- mail_aliases -> users ---
+    op.create_table('mail_aliases',
+    sa.Column('id', sa.UUID(), nullable=False),
+    sa.Column('user_id', sa.UUID(), nullable=False),
+    sa.Column('local_part', sa.String(length=32), nullable=False),
+    sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
+    sa.Column('revoked_at', sa.DateTime(timezone=True), nullable=True),
+    sa.ForeignKeyConstraint(['user_id'], ['users.id'], ondelete='CASCADE'),
+    sa.PrimaryKeyConstraint('id'),
+    sa.UniqueConstraint('local_part')
+    )
+    op.create_index(
+        'uq_mail_aliases_active_user', 'mail_aliases', ['user_id'], unique=True,
+        postgresql_where=sa.text('revoked_at IS NULL'),
+    )
+
+    # --- inbox_messages -> users, mail_aliases, ai_tasks ---
+    op.create_table('inbox_messages',
+    sa.Column('id', sa.UUID(), nullable=False),
+    sa.Column('user_id', sa.UUID(), nullable=False),
+    sa.Column('alias_id', sa.UUID(), nullable=False),
+    sa.Column('received_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
+    sa.Column('size_bytes', sa.Integer(), nullable=False),
+    sa.Column('key_id', sa.UUID(), nullable=False),
+    sa.Column('kind', sa.Enum('forwarding_confirmation', 'mail', name='inbox_message_kind'), nullable=False),
+    sa.Column('meta_sealed', sa.LargeBinary(), nullable=False),
+    sa.Column('raw_sealed', sa.LargeBinary(), nullable=False),
+    sa.Column('message_id_hash', sa.String(length=64), nullable=True),
+    sa.Column('ai_task_id', sa.UUID(), nullable=True),
+    sa.Column('status', sa.Enum('stored', 'queued', 'processed', 'ignored', 'failed', name='inbox_message_status'), nullable=False),
+    sa.ForeignKeyConstraint(['user_id'], ['users.id'], ondelete='CASCADE'),
+    sa.ForeignKeyConstraint(['alias_id'], ['mail_aliases.id'], ondelete='CASCADE'),
+    sa.ForeignKeyConstraint(['ai_task_id'], ['ai_tasks.id'], ondelete='SET NULL'),
+    sa.PrimaryKeyConstraint('id'),
+    sa.UniqueConstraint('user_id', 'message_id_hash', name='uq_inbox_messages_user_message_id')
+    )
+    op.create_index('ix_inbox_messages_user_received', 'inbox_messages', ['user_id', sa.text('received_at DESC')])
+
+    # --- holding_imports -> users, accounts ---
+    op.create_table('holding_imports',
+    sa.Column('id', sa.UUID(), nullable=False),
+    sa.Column('user_id', sa.UUID(), nullable=False),
+    sa.Column('account_id', sa.UUID(), nullable=True),
+    sa.Column('source', sa.String(length=30), nullable=False),
+    sa.Column('filename', sa.String(length=255), nullable=False),
+    sa.Column('as_of', sa.Date(), nullable=False),
+    sa.Column('status', sa.Enum('pending_review', 'applied', 'discarded', 'needs_password', name='holding_import_status'), nullable=False),
+    sa.Column('rows', postgresql.JSONB(astext_type=sa.Text()), nullable=False),
+    sa.Column('warnings', postgresql.JSONB(astext_type=sa.Text()), nullable=False),
+    sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
+    sa.Column('applied_at', sa.DateTime(timezone=True), nullable=True),
+    sa.Column('file_path', sa.String(length=500), nullable=True),
+    sa.Column('email_subject', sa.String(length=255), nullable=True),
+    sa.Column('section_label', sa.String(length=60), nullable=True),
+    sa.Column('sender_domain', sa.String(length=100), nullable=True),
+    sa.ForeignKeyConstraint(['account_id'], ['accounts.id'], ondelete='CASCADE'),
+    sa.ForeignKeyConstraint(['user_id'], ['users.id'], ondelete='CASCADE'),
+    sa.PrimaryKeyConstraint('id')
+    )
+    op.create_index('ix_holding_imports_user_id', 'holding_imports', ['user_id'])
+
+    # --- holdings -> users, accounts, holding_imports ---
+    op.create_table('holdings',
+    sa.Column('id', sa.UUID(), nullable=False),
+    sa.Column('user_id', sa.UUID(), nullable=False),
+    sa.Column('account_id', sa.UUID(), nullable=False),
+    sa.Column('isin', sa.String(length=12), nullable=False),
+    sa.Column('symbol', sa.String(length=100), nullable=True),
+    sa.Column('name', sa.String(length=255), nullable=False),
+    sa.Column('asset_class', sa.Enum('equity', 'mutual_fund', 'etf', 'bond', 'other', name='asset_class'), nullable=False),
+    sa.Column('quantity', sa.Numeric(20, 6), nullable=False),
+    sa.Column('avg_cost', sa.Numeric(18, 4), nullable=True),
+    sa.Column('as_of', sa.Date(), nullable=False),
+    sa.Column('import_id', sa.UUID(), nullable=True),
+    sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
+    sa.Column('updated_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
+    sa.ForeignKeyConstraint(['account_id'], ['accounts.id'], ondelete='CASCADE'),
+    sa.ForeignKeyConstraint(['import_id'], ['holding_imports.id'], ondelete='SET NULL'),
+    sa.ForeignKeyConstraint(['user_id'], ['users.id'], ondelete='CASCADE'),
+    sa.PrimaryKeyConstraint('id'),
+    sa.UniqueConstraint('account_id', 'isin', name='uq_holdings_account_isin')
+    )
+    op.create_index('ix_holdings_user_id', 'holdings', ['user_id'])
+    op.create_index('ix_holdings_isin', 'holdings', ['isin'])
+
+    # --- security_prices, job_runs (no FKs) ---
+    op.create_table('security_prices',
+    sa.Column('isin', sa.String(length=12), nullable=False),
+    sa.Column('price_date', sa.Date(), nullable=False),
+    sa.Column('close', sa.Numeric(18, 4), nullable=False),
+    sa.Column('source', sa.String(length=10), nullable=False),
+    sa.Column('fetched_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
+    sa.PrimaryKeyConstraint('isin', 'price_date')
+    )
+    op.create_table('job_runs',
+    sa.Column('name', sa.String(length=100), nullable=False),
+    sa.Column('last_run_at', sa.DateTime(timezone=True), nullable=False),
+    sa.PrimaryKeyConstraint('name')
+    )
+
+    # --- user_secrets -> users ---
+    op.create_table('user_secrets',
+    sa.Column('id', sa.UUID(), nullable=False),
+    sa.Column('user_id', sa.UUID(), nullable=False),
+    sa.Column('kind', sa.Enum('pan', 'pdf_password', name='user_secret_kind'), nullable=False),
+    sa.Column('label', sa.String(length=60), nullable=False),
+    sa.Column('ciphertext', sa.LargeBinary(), nullable=False),
+    sa.Column('hint', sa.String(length=12), nullable=False),
+    sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
+    sa.Column('last_used_at', sa.DateTime(timezone=True), nullable=True),
+    sa.ForeignKeyConstraint(['user_id'], ['users.id'], ondelete='CASCADE'),
+    sa.PrimaryKeyConstraint('id'),
+    sa.UniqueConstraint('user_id', 'kind', 'label', name='uq_user_secrets_user_kind_label')
+    )
+
     # --- component_net_amounts view (Invariant 2: spend aggregation reads this) ---
     op.execute(
         """
@@ -296,6 +423,19 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.execute("DROP VIEW IF EXISTS component_net_amounts")
+
+    op.drop_table('user_secrets')
+    op.drop_table('job_runs')
+    op.drop_table('security_prices')
+    op.drop_index('ix_holdings_isin', table_name='holdings')
+    op.drop_index('ix_holdings_user_id', table_name='holdings')
+    op.drop_table('holdings')
+    op.drop_index('ix_holding_imports_user_id', table_name='holding_imports')
+    op.drop_table('holding_imports')
+    op.drop_index('ix_inbox_messages_user_received', table_name='inbox_messages')
+    op.drop_table('inbox_messages')
+    op.drop_index('uq_mail_aliases_active_user', table_name='mail_aliases')
+    op.drop_table('mail_aliases')
 
     op.drop_index('ix_casino_bets_settled_transaction_id', table_name='casino_bets')
     op.drop_index('ix_casino_bets_session_id', table_name='casino_bets')
@@ -343,6 +483,7 @@ def downgrade() -> None:
     op.drop_index('ix_accounts_user_type', table_name='accounts')
     op.drop_index('ix_accounts_user_id', table_name='accounts')
     op.drop_table('accounts')
+    op.drop_index('ix_users_username', table_name='users')
     op.drop_index(op.f('ix_users_email'), table_name='users')
     op.drop_table('users')
 
@@ -360,5 +501,10 @@ def downgrade() -> None:
         'split_type',
         'casino_game',
         'casino_outcome',
+        'inbox_message_kind',
+        'inbox_message_status',
+        'holding_import_status',
+        'asset_class',
+        'user_secret_kind',
     ):
         op.execute(f'DROP TYPE IF EXISTS {enum_name}')

@@ -5,7 +5,7 @@ import { mailCryptoSupported } from './mailCrypto.js'
 import { loadMailKey, mailKeySettled, unwrapAndStore } from './keyStore.js'
 
 // Finds the stored mail key for the signed-in user.
-// state: 'loading' | 'disabled' | 'relogin' | 'unsupported' | 'locked' | 'ready' | 'error'
+// state: 'loading' | 'disabled' | 'unsupported' | 'locked' | 'ready' | 'error'
 // 'locked' means no stored key matches the server's key_id (for example IndexedDB was cleared): call unlock(password).
 export function useMailKey() {
   const { user } = useAuth()
@@ -20,12 +20,11 @@ export function useMailKey() {
         const address = await getMailAddress()
         if (cancelled) return
         if (!address.enabled) return setState('disabled')
-        if (address.key_missing) return setState('relogin')
         if (!(await mailCryptoSupported())) return setState('unsupported')
         await mailKeySettled()
         const current = await getMailKey()
         if (cancelled) return
-        if (!current) return setState('relogin')
+        if (!current) return setState('error')
         const stored = await loadMailKey(user.id, current.key_id)
         if (cancelled) return
         if (stored) {

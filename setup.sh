@@ -386,13 +386,6 @@ q_cloudflare() {
 q_proxy() {
   _def=$(get_val PROXY_MODE)
   [ -n "$_def" ] || _def=none
-  # An .env without proxy settings ran with a trusted host proxy: never default to "none".
-  if [ "${LEGACY:-0}" -eq 1 ]; then
-    _def=host
-    if [ "$NONINT" -eq 1 ] && [ -z "$(env_answer PAISA_PROXY_MODE)" ]; then
-      echo "   Note: no proxy answer given; keeping the previous behaviour (proxy on this host, trusting 172.28.0.1). Re-run ./setup.sh interactively to confirm."
-    fi
-  fi
   if [ "$NONINT" -eq 0 ]; then
     cat <<'MENU'
 3. Which reverse proxy is in front of Paisa?
@@ -416,8 +409,6 @@ MENU
     caddy) TRUSTED="172.28.255.250"; BIND=127.0.0.1; _g=proxy-caddy-bundled.md ;;
     host)
       TRUSTED="172.28.0.1"; BIND=127.0.0.1; _g=proxy-host.md
-      # A legacy .env keeps the port binding it had.
-      if [ "${LEGACY:-0}" -eq 1 ]; then BIND=$(get_val PAISA_BIND); BIND=${BIND:-0.0.0.0}; fi
       ;;
     docker)
       _g=proxy-docker.md
@@ -655,11 +646,7 @@ questions() {
     echo "   Warning: Cloudflare does not proxy port 3000, so visitors cannot reach Paisa this way."
     echo "   The bundled Caddy (answer \"caddy\") serves ports 80/443, which Cloudflare does proxy."
   fi
-  if [ "${LEGACY:-0}" -eq 1 ]; then
-    if has_profile llm; then LLM_LOCAL=1; fi
-  else
-    q_llm
-  fi
+  q_llm
   q_mail
 
   set_val BEHIND_CLOUDFLARE "$CF"
@@ -779,32 +766,25 @@ if [ "$NEW_ENV" -eq 1 ]; then
 else
   echo "Found an existing .env (the database password is never changed)."
   echo
-  if ! grep -qE '^PROXY_MODE=' .env; then
-    # Written before the proxy settings existed: the proxy answers must be given once.
-    echo "This .env has no proxy settings yet (it predates Phase 11.1). Please answer the questions once."
-    LEGACY=1
-    questions
-  else
-    show_answers
-    echo
-    echo "  1) keep these answers and restart"
-    echo "  2) change answers"
-    echo "  3) update Paisa (git pull) and restart"
-    while :; do
-      if [ "${PAISA_UPDATED:-0}" = "1" ]; then ANS=keep; else ask "Choose" "1" PAISA_ACTION; fi
-      case $ANS in
-        1|keep) action=keep ;;
-        2|change) action=change ;;
-        3|update) action=update ;;
-        *) bad "Choose 1, 2 or 3."; continue ;;
-      esac
-      break
-    done
-    case $action in
-      change) questions ;;
-      update) do_update ;;
+  show_answers
+  echo
+  echo "  1) keep these answers and restart"
+  echo "  2) change answers"
+  echo "  3) update Paisa (git pull) and restart"
+  while :; do
+    if [ "${PAISA_UPDATED:-0}" = "1" ]; then ANS=keep; else ask "Choose" "1" PAISA_ACTION; fi
+    case $ANS in
+      1|keep) action=keep ;;
+      2|change) action=change ;;
+      3|update) action=update ;;
+      *) bad "Choose 1, 2 or 3."; continue ;;
     esac
-  fi
+    break
+  done
+  case $action in
+    change) questions ;;
+    update) do_update ;;
+  esac
 fi
 
 # Remember the installed ref (set by install.sh) so a later update knows where to go.

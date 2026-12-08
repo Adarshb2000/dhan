@@ -2,38 +2,23 @@
 
 Self-hosted AI expense tracker. FastAPI + Postgres backend, React/Vite frontend, Docker Compose.
 
-```
-./setup.sh                    # asks a few questions, writes .env, starts everything
-```
-
-See [Self-hosting](#self-hosting) below.
+To run it on a server, follow the [production guide](docs/selfhost/README.md). Details are in [Self-hosting](#self-hosting) below.
 
 The `backend` container runs `alembic upgrade head` before starting and exits if it fails; `ai-worker` never migrates.
 
 ## Self-hosting
 
-Needs Docker with Compose v2.17 or later, and `openssl`. One command installs and starts everything:
+Everything you need to run paisa on a server is in the [production guide](docs/selfhost/README.md): requirements, DNS, the one-line install, first login, email, upgrades, backups and troubleshooting. To publish your own copy of the repository, see [publishing](docs/selfhost/publishing.md).
 
 ```
 curl -fsSL https://raw.githubusercontent.com/OWNER/paisa/<tag>/install.sh | sh
 ```
 
-Replace `<tag>` with a release tag so you run the code you reviewed (not a moving branch). Prefer to read it first? Download, read, then run:
-
-```
-curl -fsSLO https://raw.githubusercontent.com/OWNER/paisa/<tag>/install.sh
-less install.sh
-sh install.sh
-```
-
-Or clone the repository and run `./setup.sh` yourself. The script asks, in order: the public URL, whether the site is behind Cloudflare, which reverse proxy is in front (bundled Caddy, your own on this host or in Docker, or none), whether to run the local LLM or use a remote one, and an optional admin password. It writes the answers to `.env`, generates the secrets, starts the stack with `docker compose up -d --build --wait`, and prints the admin login. It links a guide in [docs/selfhost/](docs/selfhost/README.md) for anything you must do outside Paisa (DNS, Cloudflare, proxy configuration, backups). It never prints secrets.
-
-Re-run `./setup.sh` to see your answers, change them, or update Paisa (`git pull`). It never changes the database password. Sign in as `admin`; you must choose a new username and password at first login. The admin creates the other users under More, Manage users. Public sign-up is off; set `ALLOW_SIGNUP=true` in `.env` to open it.
-
 Notes:
 
+- Sign in as `admin`; you must choose a new username and password at first login. Login is by username (email is an optional profile field).
 - `.env` holds `SECRETS_KEY`, which decrypts remembered document passwords. Keep `.env` out of database backups, and keep a separate copy of it ([backups](docs/selfhost/backups.md)).
-- Login is rate limited (10 failed attempts per client IP and username in 15 minutes). The counter is in memory, per backend process, and resets on restart. The client IP comes from `X-Forwarded-For`, trusted only from the proxies you named (`TRUSTED_PROXIES`, plus Cloudflare's ranges when `BEHIND_CLOUDFLARE=true`); with no proxy the per-IP limit is skipped for the Docker gateway address, see [no proxy](docs/selfhost/proxy-none.md). An `.env` from before these settings keeps the previous behaviour (it trusts a proxy on the host) until you re-run `./setup.sh`, which then asks the proxy questions once.
+- Login is rate limited (10 failed attempts per client IP and username in 15 minutes). The counter is in memory, per backend process, and resets on restart. The client IP comes from `X-Forwarded-For`, trusted only from the proxies you named (`TRUSTED_PROXIES`, plus Cloudflare's ranges when `BEHIND_CLOUDFLARE=true`); with no proxy the per-IP limit is skipped for the Docker gateway address, see [no proxy](docs/selfhost/proxy-none.md).
 - Postgres and the backend port are not published in the default compose file.
 - Development with hot reload (bind-mounts `backend/` and `frontend/`): `docker compose -f docker-compose.yml -f docker-compose.dev.yml up`. The default `docker-compose.yml` is the production file and uses the code baked into the image; the dev file also publishes Postgres (5432) and the backend API (8000) on the host.
 

@@ -39,8 +39,7 @@ async def get_current_user(
             detail="User no longer exists",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    # Tokens without "ver" (issued before Phase 11), or with a stale one (password
-    # changed or reset, user disabled), are revoked. Disabled users are always refused.
+    # Tokens without "ver", or with a stale one (password changed or reset), are revoked. Disabled users are always refused.
     if token_ver is None or token_ver != user.token_version or user.disabled_at is not None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

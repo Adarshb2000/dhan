@@ -1,15 +1,12 @@
 import { useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link } from 'react-router-dom'
 import { UnsupportedBrowser, WrongKeyPassword } from '../../crypto/mailCrypto.js'
 import { useMailKey } from '../../crypto/useMailKey.js'
-import { useAuth } from '../../context/AuthContext.jsx'
 import './Inbox.css'
 
 // Renders children(mailKey) once the mail key is available; otherwise the matching prompt.
 export default function MailKeyGate({ children }) {
   const { state, mailKey, unlock } = useMailKey()
-  const { logout } = useAuth()
-  const navigate = useNavigate()
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -32,25 +29,6 @@ export default function MailKeyGate({ children }) {
         <Link to="/inbox/connect" className="btn btn-ghost">
           Connect email
         </Link>
-      </div>
-    )
-  }
-
-  if (state === 'relogin') {
-    return (
-      <div className="glass inbox-card">
-        <h2 className="inbox-card__title">One more step</h2>
-        <p>Log out and log in again to finish setting up your inbox.</p>
-        <button
-          type="button"
-          className="btn btn-primary"
-          onClick={() => {
-            logout()
-            navigate('/login')
-          }}
-        >
-          Log out
-        </button>
       </div>
     )
   }

@@ -79,20 +79,20 @@ async def test_currency_change_blocked_with_transactions(client, user_auth, sess
 
 async def test_change_password(client, user_auth):
     h = user_auth["headers"]
-    email = user_auth["user"]["email"]
-    resp = await client.post("/auth/change-password", json={"current_password": "wrongwrong", "new_password": "newpassword1"}, headers=h)
+    username = user_auth["user"]["username"]
+    resp = await client.post("/auth/change-credentials", json={"current_password": "wrongwrong", "new_password": "newpassword1"}, headers=h)
     assert resp.status_code == 400
-    resp = await client.post("/auth/change-password", json={"current_password": "password123", "new_password": "short"}, headers=h)
+    resp = await client.post("/auth/change-credentials", json={"current_password": "password123", "new_password": "short"}, headers=h)
     assert resp.status_code == 422
-    resp = await client.post("/auth/change-password", json={"current_password": "password123", "new_password": "newpassword1"}, headers=h)
-    assert resp.status_code == 200  # the alias returns a fresh token, like /auth/change-credentials
-    assert (await client.post("/auth/login", json={"username": email, "password": "password123"})).status_code == 401
-    assert (await client.post("/auth/login", json={"username": email, "password": "newpassword1"})).status_code == 200
+    resp = await client.post("/auth/change-credentials", json={"current_password": "password123", "new_password": "newpassword1"}, headers=h)
+    assert resp.status_code == 200  # returns a fresh token
+    assert (await client.post("/auth/login", json={"username": username, "password": "password123"})).status_code == 401
+    assert (await client.post("/auth/login", json={"username": username, "password": "newpassword1"})).status_code == 200
 
 
 async def test_settings_endpoints_isolated_and_authenticated(client, user_auth):
     assert (await client.patch("/auth/me", json={"name": "x"})).status_code == 401
-    assert (await client.post("/auth/change-password", json={"current_password": "a", "new_password": "b" * 8})).status_code == 401
+    assert (await client.post("/auth/change-credentials", json={"current_password": "a", "new_password": "b" * 8})).status_code == 401
     other = await client.post(
         "/auth/register", json={"email": "other-s@example.com", "password": "password123", "name": "Other"}
     )

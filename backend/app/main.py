@@ -29,17 +29,11 @@ from app.transactions.router import router as transactions_router
 logger = logging.getLogger(__name__)
 
 
-def warn_if_proxy_settings_missing() -> None:
-    if settings.proxy_mode == "legacy":
-        logger.warning("Proxy settings are missing from .env; run ./setup.sh to set them.")
-
-
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Engine is created at import time (module-level in app.database).
     # No create_all() here — schema changes only via Alembic migrations.
     logger.info("Application starting up")
-    warn_if_proxy_settings_missing()
     yield
     await engine.dispose()
     logger.info("Application shutting down")

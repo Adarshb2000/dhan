@@ -29,7 +29,7 @@ UNKNOWN_RECIPIENT_DETAIL = "Unknown recipient"
 async def address(user: User = Depends(get_active_user), session: AsyncSession = Depends(get_db)) -> AddressOut:
     if not service.mail_enabled():
         return AddressOut(enabled=False)
-    return _address_out(await service.get_or_create_alias(session, user.id), user)
+    return _address_out(await service.get_or_create_alias(session, user.id))
 
 
 @router.post("/address/rotate", response_model=AddressOut)
@@ -38,14 +38,12 @@ async def rotate_address(
 ) -> AddressOut:
     if not service.mail_enabled():
         return AddressOut(enabled=False)
-    return _address_out(await service.rotate_alias(session, user.id), user)
+    return _address_out(await service.rotate_alias(session, user.id))
 
 
-def _address_out(alias, user: User) -> AddressOut:
+def _address_out(alias) -> AddressOut:
     domain = settings.mail_domain.strip().lower().rstrip(".")
-    return AddressOut(enabled=True, address=f"{alias.local_part}@{domain}", local_part=alias.local_part, domain=domain,
-        key_missing=user.mail_key_id is None,
-    )
+    return AddressOut(enabled=True, address=f"{alias.local_part}@{domain}", local_part=alias.local_part, domain=domain)
 
 
 @router.get("/key", response_model=MailKeyOut | None)

@@ -143,12 +143,11 @@ async def register_user(session: AsyncSession, data: RegisterRequest) -> User:
 
 
 async def authenticate_user(session: AsyncSession, data: LoginRequest) -> User:
-    """Look the user up by username (or by email when the identifier has an "@") and check the password.
+    """Look the user up by username and check the password.
 
     Unknown user, wrong password and disabled account all give the same error.
     """
-    ident = data.username.strip().lower()
-    user = await (get_user_by_email(session, ident) if "@" in ident else get_user_by_username(session, ident))
+    user = await get_user_by_username(session, data.username)
     if user is None:
         # Spend comparable time so a missing user is not distinguishable by latency.
         verify_password(data.password, _DUMMY_HASH)
@@ -199,17 +198,6 @@ async def set_password(
     user.password_hash = hash_password(new_password)
     user.must_change_password = must_change
     user.token_version = (user.token_version or 0) + 1
-
-
-async def ensure_mail_key(session: AsyncSession, user: User, password: str) -> None:
-    """Login hook: a user with no mail key yet (created before Phase 12, or the bootstrap admin)
-    gets one, wrapped by the password just verified. Commits only when it creates a key."""
-    if user.mail_key_id is not None:
-        return
-    await session.refresh(user, with_for_update=True)  # two concurrent first logins must not both generate
-    if user.mail_key_id is None:
-        await mail_keys.install_new_key(user, password)
-    await session.commit()  # also releases the row lock
 
 
 async def change_credentials(

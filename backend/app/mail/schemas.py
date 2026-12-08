@@ -12,9 +12,6 @@ class AddressOut(BaseModel):
     address: str | None = None
     local_part: str | None = None
     domain: str | None = None
-    # True when the user has no mail key yet (never logged in since the upgrade): the address works
-    # but mail is refused until they log in again.
-    key_missing: bool = False
 
 
 class OutcomeOut(BaseModel):

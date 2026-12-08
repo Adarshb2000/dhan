@@ -28,7 +28,6 @@ class RegisterRequest(BaseModel):
 
 
 class LoginRequest(BaseModel):
-    # A value containing "@" is matched against the email instead of the username.
     username: str = Field(min_length=1, max_length=255)
     password: str
 

@@ -61,9 +61,6 @@ valid_entry() {
 
 # Entries are split on whitespace only; never let the shell expand them as globs.
 set -f
-if [ "${PROXY_MODE:-}" = "legacy" ]; then
-  echo "paisa: proxy settings are missing from .env, trusting the Docker gateway as before; run ./setup.sh to set them." >&2
-fi
 
 TMP="$OUT.tmp"
 {

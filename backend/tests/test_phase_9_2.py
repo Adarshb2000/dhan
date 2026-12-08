@@ -1,6 +1,5 @@
 """Phase 9.2: document passwords, investment emails, statement import, broker transfers, dividends."""
 
-import importlib.util
 import io
 import json
 import logging
@@ -538,36 +537,6 @@ async def test_dividend_sms_gets_dividends_category(client, maker, user_auth, ac
     assert tx.type == "income" and path == "income/dividends"
 
 
-_spec = importlib.util.spec_from_file_location(
-    "dividends_revision", Path(__file__).parent.parent / "alembic" / "versions" / "d3e5f7a9b1c2_dividends_category.py"
-)
-_rev = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(_rev)
-
-
-async def test_dividends_migration_idempotent_and_scoped(test_engine, maker, user_auth):
-    user = uid(user_auth)
-
-    async def count():
-        async with maker() as s:
-            return (
-                await s.execute(select(Category).where(Category.user_id == user, Category.path == "income/dividends"))
-            ).scalars().all()
-
-    async def run(fn):
-        async with test_engine.begin() as conn:
-            await conn.run_sync(fn)
-
-    (seeded,) = await count()
-    assert seeded.is_default and seeded.is_leaf and seeded.name == "Dividends" and seeded.level == 1
-    await run(_rev.remove_dividends)
-    assert await count() == []
-    await run(_rev.ensure_dividends)
-    await run(_rev.ensure_dividends)
-    (again,) = await count()
-    assert again.is_default and again.is_leaf
-
-
 # ------------------------------------------------------------------ fix round: real-run bugs
 
 UPI_SMS = (
@@ -699,34 +668,6 @@ async def test_hints_do_not_leak(client, user_auth, key):
     pan = (await client.post("/secrets", json={"kind": "pan", "label": "a", "value": PAN}, headers=h)).json()
     pw = (await client.post("/secrets", json={"kind": "pdf_password", "label": "b", "value": "hunter2xyz"}, headers=h)).json()
     assert pan["hint"] == "\u2022\u2022\u2022\u2022F" and pw["hint"] == "\u2022\u2022\u2022\u2022"
-
-
-_hint_spec = importlib.util.spec_from_file_location(
-    "hint_revision", Path(__file__).parent.parent / "alembic" / "versions" / "e4f6a8b0c2d3_secret_hints_dividend_order.py"
-)
-_hint_rev = importlib.util.module_from_spec(_hint_spec)
-_hint_spec.loader.exec_module(_hint_rev)
-
-
-async def test_hint_and_dividend_order_migration(test_engine, maker, user_auth, key):
-    user = uid(user_auth)
-    async with maker() as s:
-        s.add_all(
-            [
-                UserSecret(user_id=user, kind="pan", label="a", ciphertext=b"x", hint="\u2022\u2022\u2022\u2022234F"),
-                UserSecret(user_id=user, kind="pdf_password", label="b", ciphertext=b"x", hint="\u2022\u2022\u2022\u2022wxyz"),
-            ]
-        )
-        await s.execute(text("UPDATE categories SET sort_order = 0 WHERE user_id = :u AND path = 'income/dividends'"), {"u": user})
-        await s.commit()
-    for _ in range(2):  # idempotent
-        async with test_engine.begin() as conn:
-            await conn.run_sync(_hint_rev.fix_data)
-    async with maker() as s:
-        hints = {r.kind: r.hint for r in (await s.execute(select(UserSecret))).scalars()}
-        cats = {c.path: c.sort_order for c in (await s.execute(select(Category).where(Category.user_id == user, Category.path.like("income/%")))).scalars()}
-    assert hints == {"pan": "\u2022\u2022\u2022\u2022F", "pdf_password": "\u2022\u2022\u2022\u2022"}
-    assert cats["income/dividends"] == max(v for p, v in cats.items() if p != "income/dividends") + 1
 
 
 async def test_seeded_dividends_sort_after_siblings(client, user_auth):

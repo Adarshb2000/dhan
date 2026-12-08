@@ -13,7 +13,7 @@ paisa.example.com.  A   203.0.113.10
 mail.example.com.   MX  10  paisa.example.com.
 ```
 
-The MX target must be a host name with an A or AAAA record. It cannot be an IP address, and it must not be behind the Cloudflare proxy (grey cloud only, because Cloudflare does not proxy port 25).
+The MX target must be a host name with an A or AAAA record. It cannot be an IP address, and it must not be behind the Cloudflare proxy (grey cloud only, because Cloudflare does not proxy port 25). If your app host is proxied, keep it that way and add a separate DNS-only record such as `smtp.example.com` for the MX target, or use the Cloudflare Email Worker instead ([guide](mail-cloudflare.md)).
 
 ## Port 25
 

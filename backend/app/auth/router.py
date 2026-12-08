@@ -67,7 +67,6 @@ async def login(data: LoginRequest, request: Request, session: AsyncSession = De
             ratelimit.record_failure(ip, data.username)
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
     ratelimit.reset(ip, data.username)
-    await service.ensure_mail_key(session, user, data.password)
     return _token_out(user)
 
 
@@ -94,9 +93,7 @@ async def update_me(
     return UserOut.model_validate(user)
 
 
-# /auth/change-password is the pre-Phase-11 path, kept as an alias of the same handler.
 @router.post("/change-credentials", response_model=TokenOut)
-@router.post("/change-password", response_model=TokenOut, include_in_schema=False)
 async def change_credentials(
     data: ChangeCredentialsRequest,
     current_user: User = Depends(get_current_user),

@@ -108,7 +108,7 @@ async def resolve_recipient(session: AsyncSession, rcpt: str) -> Recipient:
     if row is None or row[4] is not None:
         raise UnknownRecipient()
     if row[2] is None or row[3] is None:
-        # The user has not logged in since the upgrade, so there is no key to seal to yet.
+        # Nothing to seal to. Every user gets a key at creation, so this is not expected.
         logger.info("mail for a user without a mail key was refused")
         raise UnknownRecipient()
     return Recipient(alias_id=row[0], user_id=row[1], public_key=bytes(row[2]), key_id=row[3])

@@ -43,7 +43,7 @@ def test_should_limit_skips_only_gateway_without_proxy(monkeypatch, caplog):
     assert ratelimit.should_limit(GATEWAY) is False
     assert ratelimit.should_limit("203.0.113.9") is True
     # With a host or Docker proxy the gateway is a real address and stays limited.
-    for mode in ("host", "docker", "custom", "legacy"):
+    for mode in ("host", "docker", "custom"):
         monkeypatch.setattr(settings, "proxy_mode", mode)
         assert ratelimit.should_limit(GATEWAY) is True
 
@@ -363,7 +363,7 @@ def test_compose_has_caddy_profile_and_healthchecks():
     assert 'profiles: ["caddy"]' in compose
     assert "caddy:2.8-alpine" in compose
     assert compose.count("healthcheck:") >= 4  # postgres, backend, frontend (+ llm/ocr)
-    assert "TRUSTED_PROXIES: ${TRUSTED_PROXIES-172.28.0.1}" in compose
+    assert "TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}" in compose
     assert "{$CADDY_TRUSTED_PROXIES" in (ROOT / "Caddyfile").read_text()
 
 
@@ -445,29 +445,13 @@ async def test_uvicorn_trusts_only_the_last_untrusted_hop():
     assert await _client_seen_by("172.28.0.5", "9.9.9.9, 172.28.0.1") == "9.9.9.9"
 
 
-def test_compose_defaults_keep_phase_11_behaviour_for_old_env_files():
+def test_compose_proxy_defaults_are_plain():
     compose = (ROOT / "docker-compose.yml").read_text()
-    assert "TRUSTED_PROXIES: ${TRUSTED_PROXIES-172.28.0.1}" in compose
-    assert "PROXY_MODE: ${PROXY_MODE-legacy}" in compose
+    assert "TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}" in compose
+    assert "PROXY_MODE: ${PROXY_MODE:-none}" in compose
+    assert "legacy" not in compose and "version:" not in compose
     example = (ROOT / ".env.example").read_text().splitlines()
     assert "PROXY_MODE=none" in example and "TRUSTED_PROXIES=" in example
-
-
-def test_setup_legacy_env_forces_the_proxy_questions(tmp_path):
-    d = _setup_dir(tmp_path)
-    legacy = [
-        ln
-        for ln in (ROOT / ".env.example").read_text().splitlines()
-        if not ln.startswith(("PROXY_MODE=", "TRUSTED_PROXIES", "BEHIND_CLOUDFLARE=", "CADDY_TRUSTED", "COMPOSE_PROFILES=", "PAISA_DOMAIN="))
-    ]
-    (d / ".env").write_text("\n".join(legacy) + "\nPOSTGRES_PASSWORD=keepme\nJWT_SECRET=abc\nSECRETS_KEY=zzz\n")
-    proc = _run_setup(d, PAISA_URL="https://p.example.com", PAISA_PROXY_MODE="host")
-    assert proc.returncode == 0, proc.stderr
-    assert "no proxy settings yet" in proc.stdout
-    env = _env(d)
-    assert env["PROXY_MODE"] == "host" and env["TRUSTED_PROXIES"] == "172.28.0.1"
-    assert env["POSTGRES_PASSWORD"] == "keepme"
-    assert env["LLM_BACKEND"] == "llamacpp"  # the LLM answers were not touched
 
 
 def test_setup_docker_mode_attached_and_published(tmp_path):
@@ -526,50 +510,6 @@ def test_setup_records_the_installed_ref(tmp_path):
 
 
 # --- second review round ------------------------------------------------------------------
-
-
-def _legacy_env(d):
-    legacy = [
-        ln
-        for ln in (ROOT / ".env.example").read_text().splitlines()
-        if not ln.startswith(("PROXY_MODE=", "TRUSTED_PROXIES", "BEHIND_CLOUDFLARE=", "CADDY_TRUSTED", "COMPOSE_PROFILES=", "PAISA_DOMAIN="))
-    ]
-    (d / ".env").write_text("\n".join(legacy) + "\nPOSTGRES_PASSWORD=keepme\nJWT_SECRET=abc\nSECRETS_KEY=zzz\n")
-
-
-def test_setup_legacy_env_defaults_to_host_never_none(tmp_path):
-    d = _setup_dir(tmp_path)
-    _legacy_env(d)
-    # Non-interactive and no proxy answer: the previous behaviour is kept, with a note.
-    proc = _run_setup(d, PAISA_URL="https://p.example.com")
-    assert proc.returncode == 0, proc.stderr
-    env = _env(d)
-    assert env["PROXY_MODE"] == "host" and env["TRUSTED_PROXIES"] == "172.28.0.1"
-    assert env["PAISA_BIND"] == "0.0.0.0"  # the legacy binding is kept
-    assert "Re-run ./setup.sh interactively" in proc.stdout
-    # An explicit answer still wins.
-    d2 = tmp_path / "two"
-    d2.mkdir()
-    _setup_dir(d2)
-    _legacy_env(d2)
-    assert _run_setup(d2, PAISA_URL="https://p.example.com", PAISA_PROXY_MODE="none").returncode == 0
-    assert _env(d2)["PROXY_MODE"] == "none"
-
-
-def test_legacy_proxy_mode_warns_at_startup_and_in_nginx(tmp_path, monkeypatch, caplog):
-    from app.main import warn_if_proxy_settings_missing
-
-    monkeypatch.setattr(settings, "proxy_mode", "legacy")
-    with caplog.at_level("WARNING"):
-        warn_if_proxy_settings_missing()
-    assert "Proxy settings are missing from .env; run ./setup.sh" in caplog.text
-    caplog.clear()
-    monkeypatch.setattr(settings, "proxy_mode", "none")
-    warn_if_proxy_settings_missing()
-    assert caplog.text == ""
-    lines, err = _run_real_ip(tmp_path, TRUSTED_PROXIES="172.28.0.1", PROXY_MODE="legacy")
-    assert lines == ["set_real_ip_from 172.28.0.1;"]
-    assert "proxy settings are missing" in err
 
 
 def _classify(rows):

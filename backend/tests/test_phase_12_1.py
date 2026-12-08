@@ -251,21 +251,6 @@ async def test_admin_reset_creates_a_new_key_and_old_mail_is_locked(client, sess
     assert [i["locked"] for i in items] == [False, True]
 
 
-async def test_login_generates_a_missing_key(client, session):
-    await auth_service.create_user(session, username="legacy", password=PW, name="L")
-    await session.execute(
-        update(User).where(User.username == "legacy").values(
-            mail_key_id=None, mail_public_key=None, mail_key_wrapped=None, mail_key_salt=None, mail_key_iterations=None
-        )
-    )
-    await session.commit()
-    data = (await client.post("/auth/login", json={"username": "legacy", "password": PW})).json()
-    assert data["mail_key"] is not None
-    private_key_of(data["mail_key"], PW)
-    again = (await client.post("/auth/login", json={"username": "legacy", "password": PW})).json()
-    assert again["mail_key"]["key_id"] == data["mail_key"]["key_id"]
-
-
 async def test_auth_config_reports_mail_enabled(client, monkeypatch):
     assert (await client.get("/auth/config")).json()["mail_enabled"] is True
     monkeypatch.setattr(settings, "mail_domain", "")
@@ -588,7 +573,7 @@ async def test_address_is_created_once_rotated_and_disabled_cleanly(client, sess
     assert (active, total) == (1, 2)
     monkeypatch.setattr(settings, "mail_domain", "")
     assert (await client.get("/mail/address", headers=u["headers"])).json() == {
-        "enabled": False, "address": None, "local_part": None, "domain": None, "key_missing": False,
+        "enabled": False, "address": None, "local_part": None, "domain": None
     }
 
 
@@ -749,15 +734,6 @@ async def test_spoofed_confirmation_links_are_not_offered(client, session, maker
         crypto.open_sealed(private_key_of(u["mail_key"], PW), row.id, crypto.PART_META, bytes(row.meta_sealed))
     )
     assert meta["special"]["gmail_confirmation"]["link"] is None
-
-
-async def test_address_reports_a_missing_key(client, session):
-    u = await new_user(client, session)
-    assert (await client.get("/mail/address", headers=u["headers"])).json()["key_missing"] is False
-    await session.execute(update(User).where(User.id == u["id"]).values(mail_public_key=None, mail_key_id=None))
-    await session.commit()
-    data = (await client.get("/mail/address", headers=u["headers"])).json()
-    assert data["key_missing"] is True and data["address"] == u["address"]
 
 
 def test_partial_tls_configuration_is_rejected(monkeypatch):

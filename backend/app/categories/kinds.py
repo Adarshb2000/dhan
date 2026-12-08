@@ -12,7 +12,7 @@ INCOME_LEAVES = [
     ("Interest", "interest"),
     ("Refunds & Cashback", "refunds-and-cashback"),
     ("Other Income", "other-income"),
-    ("Dividends", "dividends"),  # appended: after the existing leaves, as the migration does
+    ("Dividends", "dividends"),  # kept last so Dividends sorts after the other income leaves
 ]
 
 

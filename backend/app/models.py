@@ -38,7 +38,7 @@ from app.database import Base
 # It lives on its OWN MetaData() — never Base.metadata — so that
 # Base.metadata.create_all (used by the test harness) does not try to create
 # the view as a table. The view itself is created by raw SQL in migration
-# 972529c8b3a5, and tests re-create it via the DDL in tests/conftest.py.
+# 0001_initial, and tests re-create it via the DDL in tests/conftest.py.
 view_metadata = MetaData()
 
 component_net_amounts = Table(
@@ -62,7 +62,7 @@ class User(Base):
     id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=_uuid)
     # Login name, stored lowercase (^[a-z0-9][a-z0-9._-]{2,31}$).
     username: Mapped[str] = mapped_column(String(32), unique=True, nullable=False, index=True)
-    # Optional since Phase 11; still unique when present.
+    # Optional profile field; unique when present. Not used to log in.
     email: Mapped[str | None] = mapped_column(String(255), unique=True, nullable=True, index=True)
     # bcrypt hash of the user's login password
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
