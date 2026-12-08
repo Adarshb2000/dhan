@@ -1,0 +1,10 @@
+# Copy to wrangler.toml, then deploy with `npx wrangler deploy`.
+# Do not put PAISA_INBOUND_TOKEN here: set it as a secret with
+#   npx wrangler secret put PAISA_INBOUND_TOKEN
+name = "paisa-mail"
+main = "worker.js"
+compatibility_date = "2025-01-01"
+
+[vars]
+PAISA_INBOUND_URL = "https://paisa.example.com/api/mail/inbound"
+# MAX_BYTES = "26214400"

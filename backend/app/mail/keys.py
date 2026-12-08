@@ -48,6 +48,7 @@ def wrapped_form(user: User) -> dict | None:
         return None
     return {
         "key_id": str(bundle.key_id),
+        "public_key": base64.b64encode(bundle.public_key).decode(),
         "wrapped": base64.b64encode(bundle.wrapped).decode(),
         "salt": base64.b64encode(bundle.salt).decode(),
         "iterations": bundle.iterations,

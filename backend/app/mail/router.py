@@ -21,6 +21,9 @@ from app.models import User
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
+# The Cloudflare Worker matches this text exactly to tell "no such user" (reject for good) from any other 404.
+UNKNOWN_RECIPIENT_DETAIL = "Unknown recipient"
+
 
 @router.get("/address", response_model=AddressOut)
 async def address(user: User = Depends(get_active_user), session: AsyncSession = Depends(get_db)) -> AddressOut:
@@ -139,7 +142,7 @@ async def inbound(
     """Raw RFC 822 bytes from a Cloudflare Email Worker. Authenticated by a shared token, not a user."""
     expected = settings.mail_inbound_token
     if not expected:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Inbound mail is not configured")
     if not token or not hmac.compare_digest(token.encode(), expected.encode()):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
     rcpt = rcpt_query or rcpt_header
@@ -162,7 +165,7 @@ async def inbound(
     except service.MailDisabled:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Mail is not enabled") from None
     except service.UnknownRecipient:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Unknown recipient") from None
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=UNKNOWN_RECIPIENT_DETAIL) from None
     except service.TooLarge:
         raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="Message too large") from None
     if result.duplicate:

@@ -82,7 +82,7 @@ export default function Settings() {
     setSavingPw(true)
     try {
       // The server revokes every other session and returns a fresh token for this one.
-      applySession(await changeCredentials({ currentPassword: current, newPassword: next }))
+      applySession(await changeCredentials({ currentPassword: current, newPassword: next }), next)
       setCurrent('')
       setNext('')
       setConfirm('')

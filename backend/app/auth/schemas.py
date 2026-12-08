@@ -51,6 +51,8 @@ class MailKeyOut(BaseModel):
     """The wrapped private key, base64. Safe to send: opening it needs the login password."""
 
     key_id: str
+    # Raw X25519 public key, base64. The browser needs it to open sealed mail; it is public by nature.
+    public_key: str
     wrapped: str
     salt: str
     iterations: int

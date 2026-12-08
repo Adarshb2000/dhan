@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, useState } from 'react'
 import { getAuthConfig, getMe } from '../api/auth.js'
 import api, { setPasswordChangeHandler, setUnauthorizedHandler } from '../api/client.js'
+import { deleteMailKeys, storeMailKeyInBackground } from '../crypto/keyStore.js'
 import { clearAppCaches } from '../utils/pwa.js'
 
 const TOKEN_KEY = 'paisa_token'
@@ -57,6 +58,7 @@ export function AuthProvider({ children }) {
     localStorage.removeItem(TOKEN_KEY)
     localStorage.removeItem(USER_KEY)
     clearAppCaches()
+    deleteMailKeys()
     setToken(null)
     setUser(null)
   }
@@ -65,7 +67,7 @@ export function AuthProvider({ children }) {
     setLoading(true)
     try {
       const { data } = await api.post('/auth/login', { username, password })
-      persistSession(data)
+      persistSession(data, password)
       return data
     } finally {
       setLoading(false)
@@ -76,7 +78,7 @@ export function AuthProvider({ children }) {
     setLoading(true)
     try {
       const { data } = await api.post('/auth/register', payload)
-      persistSession(data)
+      persistSession(data, payload.password)
       return data
     } finally {
       setLoading(false)
@@ -93,7 +95,10 @@ export function AuthProvider({ children }) {
     setUser(next)
   }
 
-  function persistSession(data) {
+  // `password` is the one the user just typed. It is used once, in memory, to unwrap the mail key in the
+  // background (a failure never blocks sign-in), and is never stored.
+  function persistSession(data, password, onlyIfNeeded = false) {
+    storeMailKeyInBackground(data.user?.id, data.mail_key, password, { onlyIfNeeded })
     localStorage.setItem(TOKEN_KEY, data.access_token)
     localStorage.setItem(USER_KEY, JSON.stringify(data.user))
     setToken(data.access_token)
@@ -110,8 +115,9 @@ export function AuthProvider({ children }) {
       register,
       logout,
       updateUser,
-      // Store a session returned by the server (e.g. after changing credentials).
-      applySession: persistSession,
+      // Store a session returned by the server after changing credentials. The key keeps its key_id
+      // on a password change, so a key already stored is kept; `password` is the new one.
+      applySession: (data, password) => persistSession(data, password, true),
       isAuthenticated: Boolean(token),
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps

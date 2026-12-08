@@ -34,7 +34,7 @@ export default function ChangeCredentials() {
         newPassword: next,
         newUsername: needsUsername ? newUsername : undefined,
       })
-      applySession(data)
+      applySession(data, next)
       navigate('/', { replace: true })
     } catch (err) {
       const detail = err.response?.data?.detail

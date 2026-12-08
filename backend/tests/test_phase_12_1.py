@@ -180,7 +180,10 @@ async def test_register_login_and_key_endpoint_carry_the_wrapped_key(client):
     resp = await client.post("/auth/register", json={"username": "newbie", "password": PW, "name": "N"})
     assert resp.status_code == 201
     key = resp.json()["mail_key"]
-    assert set(key) == {"key_id", "wrapped", "salt", "iterations"}
+    assert set(key) == {"key_id", "public_key", "wrapped", "salt", "iterations"}
+    assert len(b64d(key["public_key"])) == 32  # the browser needs it for the HKDF salt
+    priv = private_key_of(key, PW)
+    assert crypto._raw_public(priv.public_key()) == b64d(key["public_key"])
     private_key_of(key, PW)  # opens with the registration password
     login = (await client.post("/auth/login", json={"username": "newbie", "password": PW})).json()
     assert login["mail_key"] == key
@@ -542,7 +545,7 @@ async def post_inbound(client, raw, rcpt, token="s3cret", **kwargs):
 
 async def test_inbound_requires_configuration_and_token(client, session, monkeypatch):
     u = await new_user(client, session)
-    assert (await post_inbound(client, make_mail(), u["address"])).status_code == 404  # not configured
+    assert (await post_inbound(client, make_mail(), u["address"])).status_code == 503  # not configured
     monkeypatch.setattr(settings, "mail_inbound_token", "s3cret")
     assert (await post_inbound(client, make_mail(), u["address"], token=None)).status_code == 401
     assert (await post_inbound(client, make_mail(), u["address"], token="wrong")).status_code == 401
@@ -555,6 +558,8 @@ async def test_inbound_response_codes(client, session, maker, monkeypatch):
     assert (await post_inbound(client, raw, u["address"])).status_code == 202
     assert (await post_inbound(client, raw, u["address"])).status_code == 200  # duplicate
     assert (await post_inbound(client, make_mail(), f"nobody@{DOMAIN}")).status_code == 404
+    unknown = await post_inbound(client, make_mail(), f"nobody@{DOMAIN}")
+    assert unknown.json()["detail"] == "Unknown recipient"  # the Worker matches this text exactly
     monkeypatch.setattr(settings, "mail_max_bytes", 500)
     assert (await post_inbound(client, make_mail(body="x" * 2000), u["address"])).status_code == 413
     monkeypatch.setattr(settings, "mail_max_bytes", 26214400)

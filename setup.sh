@@ -13,7 +13,8 @@
 # variables, then from the existing .env, then from defaults:
 #   PAISA_URL, PAISA_CLOUDFLARE (yes|no), PAISA_PROXY_MODE (none|caddy|host|docker|custom),
 #   PAISA_TRUSTED_PROXIES (docker, custom), PAISA_LLM (local|remote), PAISA_LLM_URL,
-#   PAISA_LLM_KEY, PAISA_LLM_MODEL, PAISA_ADMIN_PASSWORD, PAISA_ACTION (keep|change|update)
+#   PAISA_LLM_KEY, PAISA_LLM_MODEL, PAISA_MAIL (local|cloudflare|none), PAISA_MAIL_DOMAIN,
+#   PAISA_MAIL_SMTP_PORT, PAISA_ADMIN_PASSWORD, PAISA_ACTION (keep|change|update)
 # Other switches: PAISA_CF_IPS_FILE (read Cloudflare ranges from a file instead of
 # downloading them), PAISA_SKIP_UP=1 (write .env only: no Docker checks, no start).
 set -eu
@@ -459,8 +460,100 @@ MENU
   echo "   Guide: $(guide_url "$_g")"
 }
 
-# TODO(phase-12.2): add a q_mail question here (MAIL_DOMAIN, the `mail` compose profile, MAIL_SMTP_PORT).
-# The backend side (.env.example keys, the `mail` service) already exists.
+# valid_mail_domain VALUE: a plain DNS name (letters, digits, dots, dashes; no IP-only or bracketed values).
+valid_mail_domain() {
+  printf '%s\n' "$1" | grep -Eq '^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$' || return 1
+  case $1 in
+    *..*) return 1 ;;
+  esac
+  return 0
+}
+
+q_mail() {
+  if has_profile mail; then _def=local
+  elif [ -n "$(get_val MAIL_INBOUND_TOKEN)" ]; then _def=cloudflare
+  else _def=none; fi
+  if [ "$NONINT" -eq 0 ]; then
+    cat <<'MENU'
+5. Should Paisa receive your forwarded bank and receipt mail?
+     local       - receive mail on this server (needs port 25 open and an MX record)
+     cloudflare  - use a Cloudflare Email Worker (no open port needed)
+     none        - no mail for now
+MENU
+  fi
+  while :; do
+    ask "   Mail" "$_def" PAISA_MAIL
+    case $ANS in
+      local|cloudflare|none) MAIL=$ANS; break ;;
+      *) bad "Choose one of: local, cloudflare, none." ;;
+    esac
+  done
+  MAIL_LOCAL=0
+  if [ "$MAIL" = none ]; then
+    set_val MAIL_DOMAIN ""
+    set_val MAIL_INBOUND_TOKEN ""
+    return 0
+  fi
+  # Mail is sealed and its attachments are processed with keys derived from SECRETS_KEY, which setup always generates.
+  [ -n "$(get_val SECRETS_KEY)" ] || die "Mail needs SECRETS_KEY, but it is empty in .env."
+  _mdef=$(get_val MAIL_DOMAIN)
+  if [ -z "$_mdef" ]; then
+    # The host of the public URL, unless that is an IP address (no MX record can point mail at those).
+    _mdef=$DOMAIN
+    printf '%s\n' "$_mdef" | grep -Eq '^[0-9.]+$|^\[' && _mdef=""
+  fi
+  while :; do
+    if [ "$MAIL" = local ]; then
+      ask "   Domain that receives mail (its MX record will point to this server)" "$_mdef" PAISA_MAIL_DOMAIN
+    else
+      ask "   Domain whose Cloudflare Email Routing sends to the Worker" "$_mdef" PAISA_MAIL_DOMAIN
+    fi
+    _m=$(printf '%s' "$ANS" | tr 'A-Z' 'a-z')
+    _m=${_m%.}
+    if valid_mail_domain "$_m"; then break; fi
+    bad "Enter a domain name such as mail.example.com (letters, digits, dots and dashes)."
+  done
+  set_val MAIL_DOMAIN "$_m"
+  if [ "$MAIL" = local ]; then
+    MAIL_LOCAL=1
+    set_val MAIL_INBOUND_TOKEN ""
+    _pdef=$(get_val MAIL_SMTP_PORT)
+    [ -n "$_pdef" ] || _pdef=25
+    while :; do
+      ask "   SMTP port to publish on this host" "$_pdef" PAISA_MAIL_SMTP_PORT
+      case $ANS in
+        ""|*[!0-9]*) bad "The port must be a number."; continue ;;
+      esac
+      if [ "$ANS" -ge 1 ] && [ "$ANS" -le 65535 ]; then break; fi
+      bad "The port must be between 1 and 65535."
+    done
+    set_val MAIL_SMTP_PORT "$ANS"
+    echo "   Create this DNS record (and an A or AAAA record for the host):"
+    echo "     $_m.  MX  10  $DOMAIN."
+    case $DOMAIN in
+      *[!0-9.]*) ;;
+      *) echo "   Warning: an MX record needs a host name, not the IP address $DOMAIN." ;;
+    esac
+    if [ "$CF" = true ]; then
+      echo "   Warning: Cloudflare does not proxy port 25. The MX target ($DOMAIN) must be a DNS-only (grey cloud) record pointing at this server."
+    fi
+    echo "   Guide: $(guide_url mail-local.md)"
+    return 0
+  fi
+  _tok=$(get_val MAIL_INBOUND_TOKEN)
+  if [ -z "$_tok" ]; then
+    _tok=$(rand_hex 32)
+    set_val MAIL_INBOUND_TOKEN "$_tok"
+  fi
+  _tok=""
+  echo "   Set these in the Cloudflare Worker:"
+  echo "     PAISA_INBOUND_URL = $url/api/mail/inbound"
+  echo "     PAISA_INBOUND_TOKEN (secret) = the MAIL_INBOUND_TOKEN line in .env. It is not printed here."
+  echo "   To set the secret without showing it, run this in deploy/cloudflare-email-worker/:"
+  echo "     grep '^MAIL_INBOUND_TOKEN=' ../../.env | cut -d= -f2- | npx wrangler secret put PAISA_INBOUND_TOKEN"
+  echo "   Guide: $(guide_url mail-cloudflare.md)"
+}
+
 q_llm() {
   if has_profile llm; then _def=local
   elif [ "$(get_val LLM_BACKEND)" = "openai_compat" ]; then _def=remote
@@ -540,7 +633,7 @@ q_llm() {
 
 q_admin() {
   while :; do
-    ask_secret "5. Admin password (blank = random, shown once at the end)" PAISA_ADMIN_PASSWORD
+    ask_secret "6. Admin password (blank = random, shown once at the end)" PAISA_ADMIN_PASSWORD
     [ -n "$ANS" ] || return 0
     is_quotable "$ANS" || { bad "The password must not contain a single quote."; continue; }
     if [ "${#ANS}" -lt 8 ]; then bad "The password must be at least 8 characters."; continue; fi
@@ -553,7 +646,7 @@ q_admin() {
 
 # questions: asks everything and writes the answers to .env.
 questions() {
-  CF=false; PROXY=none; TRUSTED=""; LLM_LOCAL=0; BIND=0.0.0.0
+  CF=false; PROXY=none; TRUSTED=""; LLM_LOCAL=0; BIND=0.0.0.0; MAIL=none; MAIL_LOCAL=0
   q_url
   detect_setup
   q_cloudflare
@@ -567,7 +660,7 @@ questions() {
   else
     q_llm
   fi
-  # Phase 12 will ask its mail-receiver questions here.
+  q_mail
 
   set_val BEHIND_CLOUDFLARE "$CF"
   set_val PROXY_MODE "$PROXY"
@@ -588,6 +681,7 @@ questions() {
   profiles=""
   [ "$PROXY" != caddy ] || profiles="caddy"
   if [ "$LLM_LOCAL" -eq 1 ]; then profiles="${profiles:+$profiles,}llm"; fi
+  if [ "$MAIL_LOCAL" -eq 1 ]; then profiles="${profiles:+$profiles,}mail"; fi
   set_val COMPOSE_PROFILES "$profiles"
   echo "Saved your answers to .env."
 }
@@ -600,6 +694,9 @@ show_answers() {
   if has_profile llm; then echo "  LLM:              local models (profile llm)"
   elif [ "$(get_val LLM_BACKEND)" = "openai_compat" ]; then echo "  LLM:              remote, $(get_val OPENAI_COMPAT_BASE_URL)"
   else echo "  LLM:              default ($(get_val LLM_BACKEND))"; fi
+  if has_profile mail; then echo "  Mail:             received on this server for $(get_val MAIL_DOMAIN) (profile mail)"
+  elif [ -n "$(get_val MAIL_INBOUND_TOKEN)" ]; then echo "  Mail:             Cloudflare Email Worker for $(get_val MAIL_DOMAIN)"
+  else echo "  Mail:             off"; fi
 }
 
 # --- update ----------------------------------------------------------------------------
@@ -769,4 +866,7 @@ case $(get_val PROXY_MODE) in
   *) echo "  $(guide_url proxy-none.md)" ;;
 esac
 if has_profile llm; then echo "  $(guide_url llm-local.md)"; else echo "  $(guide_url llm-remote.md)"; fi
+if has_profile mail; then echo "  $(guide_url mail-local.md)"; fi
+if [ -n "$(get_val MAIL_INBOUND_TOKEN)" ] && [ -n "$(get_val MAIL_DOMAIN)" ]; then echo "  $(guide_url mail-cloudflare.md)"; fi
+if [ -n "$(get_val MAIL_DOMAIN)" ]; then echo "  $(guide_url mail-forwarding.md)"; fi
 echo "  $(guide_url backups.md)"

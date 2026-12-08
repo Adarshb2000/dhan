@@ -11,6 +11,10 @@
 - AI models:
   - [Local LLM](llm-local.md)
   - [Remote LLM](llm-remote.md)
+- Email forwarding into the Inbox:
+  - [Receive mail on this server](mail-local.md)
+  - [Cloudflare Email Worker](mail-cloudflare.md)
+  - [Forward from Gmail or Outlook](mail-forwarding.md) (for users)
 - [Backups](backups.md)
 
 Answers live in `.env`. Run `./setup.sh` again to see them, change them or update Paisa.

@@ -1,182 +1,130 @@
-# NEXT_TASK.md — Phase 12.1: Mail receiver, per-user keys, encrypted mail store (backend)
+# NEXT_TASK.md — Phase 12.2: Inbox UI, connect email, setup.sh mail question, Cloudflare Worker, guides
 
-> Ephemeral. Overwritten on every handoff. Read `PROJECT_STATE.md` first (Phases 11 and 11.1 rows). Then read `backend/app/auth/service.py` (`set_password`, `change_credentials`, login), `backend/app/admin/service.py`, `backend/app/ai/service.py` (`enqueue_email`, the worker's email path near `json.loads(task.raw_input …)`, `_chain_receipts`), `backend/app/secrets/crypto.py` (MultiFernet from `SECRETS_KEY`), `backend/app/ai/worker_main.py`, `docker-compose.yml`, `nginx.conf`, `setup.sh`.
+> Ephemeral. Overwritten on every handoff. Read `PROJECT_STATE.md` first (row 12). Phase 12.1 (`5326e80`) built the backend:
+> - `backend/app/mail/` (`crypto.py` is the reference implementation of the format);
+> - `backend/tests/fixtures/mail_crypto_vector.json`;
+> - the `/mail` API (`router.py`, `schemas.py`) and `mail_key` in the login response;
+> - `/auth/config.mail_enabled`;
+> - the compose `mail` service;
+> - the `setup.sh` TODO marker.
+>
+> Read those, plus `frontend/src/context/AuthContext.jsx`, `frontend/src/api/client.js`, `frontend/src/App.jsx`, `frontend/src/pages/More.jsx`, `setup.sh`, `docs/selfhost/README.md`, and `backend/tests/test_phase_11_1.py` (setup.sh test style).
 
 ## Setup
 
-Work in `.worktrees/phase-12-1` on branch `phase-12-1`, created from `main` with `git worktree add .worktrees/phase-12-1 -b phase-12-1 main`.
+Work in `.worktrees/phase-12-2` on branch `phase-12-2`, created from `main` with `git worktree add .worktrees/phase-12-2 -b phase-12-2 main`.
 
 - **Backend:** create the venv first: `cd backend && python3.12 -m venv .venv && .venv/bin/pip install -q -r requirements.txt -r requirements-dev.txt`. Then `.venv/bin/pytest -q` against `localhost:5432` (`paisa_test`). Before EVERY pytest invocation wait until `pgrep -f 'bin/[p]ytest'` is empty.
-- **Docker:** only `docker compose config` with throwaway env files. Never `up`, `build`, `pull` or `run`. Never touch the running `paisa-*` containers or the real `.env`.
-- **Dependencies:** one new runtime dependency is approved: `aiosmtpd==1.4.6` in `requirements.txt`. All crypto uses `cryptography`, which is already installed.
-- **Scope:** backend only. The frontend, the `setup.sh` mail question, the Cloudflare Worker and the guides are Phase 12.2. Do not build them, but build every API they need.
+- **Frontend:** `npm ci && npm run build`. Node 22 is installed.
+- **Docker:** only `docker compose config` with throwaway env files. No `up`/`build`/`pull`/`run`. Never touch the running `paisa-*` containers or the real `.env`.
+- **Dependencies:** no new npm or Python runtime dependencies. Use WebCrypto (`crypto.subtle`) and `DecompressionStream('gzip')`, both built into browsers and Node 22.
 
-## Owner decisions (2026-12-08)
+## Owner decisions (from 12.1, unchanged)
 
-- Mail ingestion must be self-contained: an SMTP receiver container in the stack (compose profile `mail`). Cloudflare Email Workers are an optional alternative that POSTs raw mail to the app.
-- Each user forwards mail (a Gmail or Outlook forwarding rule, ideally filtered to financial senders) to a random alias at the server's mail domain. The alias is not the username.
-- Every received mail is kept, encrypted to the user: the server encrypts with the user's public key on arrival; the private key is wrapped by a key derived from the login password and unwrapped in the browser (12.2).
-- The app still parses each mail at arrival, in memory, and keeps what it produces (transactions etc.) as today.
-- **A password reset by the admin creates a new key pair; mail sealed to the old key becomes unreadable. This is intended. No recovery key.** A password change by the user (who knows the current password) keeps the key and re-wraps it.
-- Anything pending (locked PDFs, review items) must never depend on the sealed mail.
-- The Gmail forwarding confirmation email is shown to the user as a special Inbox card (12.2), with the code and link extracted at arrival.
+- Mail is sealed to the user. The browser unwraps the private key with the login password and decrypts. The server never sees the unwrapped key on this path.
+- An admin password reset makes old mail permanently unreadable: show it as locked, with a plain explanation. There is no recovery key.
+- The Gmail forwarding confirmation is a highlighted card with its code and link.
+- `setup.sh` asks whether to run the mail receiver here, use a Cloudflare Email Worker, or skip mail. Each answer points to a guide in `docs/selfhost/`.
 
 ## Rulings
 
-- **M1. Crypto format v1** (module `app/mail/crypto.py`, pure functions, no DB). The browser must be able to do all of this with WebCrypto alone (PBKDF2, AES-GCM, X25519, HKDF), so use exactly these primitives:
-  - **User key pair:** X25519.
-    - The public key is stored raw (32 bytes).
-    - The private key is serialised as PKCS#8 DER (WebCrypto imports X25519 private keys as `pkcs8`).
-  - **Wrapping:**
-    - `KEK = PBKDF2-HMAC-SHA256(password UTF-8, salt=16 random bytes, iterations=600_000, length=32)`.
-    - `wrapped = nonce(12) || AES-256-GCM(KEK, nonce, pkcs8, aad=b"paisa-key-v1|" + key_id.bytes)`.
-    - Store `salt`, `iterations`, `key_id` (UUID) and `wrapped`.
-  - **Sealing a message part:**
-    - Generate an ephemeral X25519 key pair; `shared = X25519(eph_priv, user_pub)`.
-    - `k = HKDF-SHA256(shared, salt=eph_pub || user_pub, info=b"paisa-mail-v1", length=32)`.
-    - `sealed = b"\x01" || eph_pub(32) || nonce(12) || AES-256-GCM(k, nonce, plaintext, aad=b"paisa-mail-v1|" + message_id.bytes + b"|" + part_name)`.
-    - `part_name` is `b"meta"` or `b"raw"`.
-  - **Functions:**
-    - `generate_user_key(password) -> KeyBundle`;
-    - `unwrap_private_key(bundle, password) -> X25519PrivateKey`, raising `WrongKeyPassword`;
-    - `rewrap(bundle, old_password, new_password) -> KeyBundle` (same `key_id`);
-    - `seal(user_pub, message_id, part_name, plaintext) -> bytes`;
-    - `open_sealed(priv, message_id, part_name, sealed) -> bytes`, used by tests and as the reference.
-  - **Test vector:** commit `backend/tests/fixtures/mail_crypto_vector.json`, generated by a small script `backend/scripts/make_mail_vector.py` (commit the script too). It holds:
-    - a fixed password, salt, iterations (use 600000), `key_id` and wrapped key;
-    - a public key;
-    - one sealed `meta` and one sealed `raw` part, with their `message_id` and expected plaintexts (base64).
-    - A test re-opens the vector with the Python code. Phase 12.2's JS must open the same vector.
-- **M2. Schema** (one migration, frozen SQL style).
-  - **New `users` columns:**
-    - `mail_key_id` UUID NULL;
-    - `mail_public_key` BYTEA NULL;
-    - `mail_key_wrapped` BYTEA NULL;
-    - `mail_key_salt` BYTEA NULL;
-    - `mail_key_iterations` INT NULL.
-  - **`mail_aliases` table:**
-    - columns: `id`, `user_id` (FK cascade), `local_part` String(32) unique, `created_at`, `revoked_at` NULL;
-    - one active alias per user, enforced by a partial unique index on `user_id WHERE revoked_at IS NULL`.
-  - **`inbox_messages` table:**
-    - `id` UUID (also used in the AAD);
-    - `user_id` (FK cascade); `alias_id` (FK `mail_aliases`, cascade);
-    - `received_at`; `size_bytes`;
-    - `key_id` UUID: the user's key at sealing time;
-    - `kind` enum: `forwarding_confirmation`, `mail`;
-    - `meta_sealed` BYTEA; `raw_sealed` BYTEA;
-    - `message_id_hash` String(64) NULL, unique per user: HMAC-SHA256 of the Message-ID header, keyed by a key derived from `SECRETS_KEY`, used to drop duplicates;
-    - `ai_task_id` (FK `ai_tasks`, SET NULL); `status` enum: `stored`, `queued`, `processed`, `ignored`, `failed`;
-    - index (`user_id`, `received_at` desc).
-  - **Plaintext columns stop at the ones listed above.** Sender, subject, body and attachment names exist only inside the sealed parts.
-- **M3. Key lifecycle** (hook into `set_password` and login).
-  - **Admin create and register:** generate the key with the initial password. A user created with a temporary password gets a key wrapped by it; the forced change re-wraps it.
-  - **`change_credentials` with the correct current password:** `rewrap` (same `key_id`). If the user has no key yet, generate one.
-  - **Admin `reset-password`:** generate a NEW key (new `key_id`) wrapped by the temporary password. Old messages keep the old `key_id` and become "locked".
-  - Change the `set_password` signature as needed (e.g. pass `old_password: str | None`); keep it the single place.
-  - **Login with no key yet** (existing users and the bootstrap admin): generate one from the password just verified, then commit.
-  - **Login response:** `TokenOut` gains `mail_key: {key_id, wrapped, salt, iterations} | null`, base64. Only the wrapped form is ever sent; that is safe, since unwrapping needs the password. Also `GET /mail/key` returns the same, for an "unlock" prompt after a browser reload (12.2).
-  - The private key and KEK exist only in local variables during these calls. They are never logged, stored or returned.
-- **M4. Ingest service** (`app/mail/service.py`): `ingest_raw(session, rcpt: str, raw: bytes, *, source: "smtp"|"cloudflare") -> IngestResult`.
-  - **Checks:**
-    - `MAIL_DOMAIN` is set and `secrets_enabled()` is true (mail needs `SECRETS_KEY`); otherwise `MailDisabled`.
-    - The recipient domain equals `MAIL_DOMAIN`, case-insensitive. The local part matches an active alias (ignore any `+tag`), else `UnknownRecipient`. A revoked alias is unknown.
-    - Size at most `MAIL_MAX_BYTES` (default 26214400), else `TooLarge`.
-    - A user with no key yet (never logged in since the upgrade) is `UnknownRecipient` too. Log it, never the address.
-  - **Parse** with `email.parser.BytesParser(policy=policy.default)`:
-    - from, to, subject, date, Message-ID;
-    - the text body: prefer `text/plain`, else an HTML-to-text pass using the stdlib `html.parser` (strip scripts and styles);
-    - attachments: `application/pdf`, `image/*`, `.xlsx`, `.csv` (names, bytes, content types), capped like `MAX_ATTACHMENT_BYTES`.
-  - **Dedupe:** if `message_id_hash` exists for the user, return `Duplicate` and store nothing.
-  - **Forwarding confirmation:** From `forwarding-noreply@google.com` and a subject containing "Forwarding Confirmation". Extract the confirmation code (digits after "Confirmation code:") and the first `https://mail.google.com/...` or `https://mail-settings.google.com/...` link. `kind = forwarding_confirmation`, status `ignored`, no AI task.
-  - **Sealing:** `meta` is JSON `{from, to, subject, date, snippet (first 200 chars of the text body), attachments: [{name, content_type, size}], special: {gmail_confirmation: {code, link}} | null}`. `raw` is the gzip of the original bytes.
-  - **Otherwise:**
-    - create the email AI task through a refactor of `enqueue_email` that accepts already-decoded parts (keep the HTTP path working unchanged);
-    - set `inbox_messages.ai_task_id`, status `queued`.
-  - **Encrypted `raw_input` for mail-origin tasks:** the task's `raw_input` is the existing JSON, Fernet-encrypted with the secrets MultiFernet and prefixed `enc:v1:`.
-    - The worker decrypts transparently when the prefix is present.
-    - When the task reaches a terminal state, set `raw_input = NULL` for tasks whose `raw_input` started with `enc:v1:`. Keep the encrypted form on `failed` so a retry stays possible. Also set the inbox message status to `processed` or `failed`.
-    - Attachments written to disk follow today's rules: chained receipts keep their files, investment statements are deleted after parsing, locked PDFs stay until unlocked. Additionally, delete the task's attachment directory after completion when nothing references it (no `Receipt` or `HoldingImport` row points into it).
-  - **One transaction per mail:** seal, insert the message, insert the task.
-- **M5. SMTP receiver** (`app/mail/smtp_server.py`, `python -m app.mail.smtp_server`).
-  - aiosmtpd `Controller` (or `SMTP` on a running loop) listening on `0.0.0.0:2525`.
-  - **Handler:**
-    - `handle_RCPT`: accept only addresses that `ingest`'s recipient check accepts (one DB lookup), else `550 5.1.1 No such user`. At most 5 recipients.
-    - `handle_DATA`: call `ingest_raw` once per accepted recipient, then answer `250`. Map `TooLarge` to `552`, `MailDisabled` to `421`, and an unexpected error to `451` (temporary, so the sender retries). Log by exception class only.
-    - Announce `SIZE` = `MAIL_MAX_BYTES`. Set `data_size_limit`.
-  - **STARTTLS:** use `MAIL_TLS_CERT` and `MAIL_TLS_KEY` (paths) when set. Otherwise generate a self-signed cert for `MAIL_DOMAIN` once into `DATA_DIR/mail/` with `cryptography`, so senders can use opportunistic TLS. TLS is offered, not required.
-  - **Rate limit** per peer IP: 200 messages an hour, in memory, bounded like the login limiter. Answer `421` when exceeded.
-  - **Compose service `mail`:**
-    - profile `mail`, same image as backend, command above;
-    - ports `"${MAIL_SMTP_PORT:-25}:2525"`;
-    - env: DB vars, `MAIL_DOMAIN`, `SECRETS_KEY`, `MAIL_MAX_BYTES`, `MAIL_TLS_CERT`, `MAIL_TLS_KEY`, `DATA_DIR`, `MAX_ATTACHMENT_BYTES`;
-    - `data_volume` mounted;
-    - `restart: unless-stopped`; depends on postgres healthy;
-    - a healthcheck that connects to 2525 (python one-liner).
-    - Add the new env keys to `.env.example` with comments. Do not add the `setup.sh` question (12.2), but leave the marker.
-- **M6. Cloudflare inbound endpoint:** `POST /mail/inbound`.
-  - Not behind user auth. It requires header `X-Paisa-Inbound-Token` equal to `MAIL_INBOUND_TOKEN` (constant-time compare). Missing or empty config gives 404, as if the endpoint did not exist.
-  - Query or header `rcpt`; body = the raw RFC 822 bytes (`Content-Type: message/rfc822` or `application/octet-stream`). Stream-read with the size cap.
-  - **Responses:** 202 accepted, 200 duplicate, 404 unknown recipient (Cloudflare can then reject), 413 too large, 503 mail disabled.
-  - nginx: a `location = /api/mail/inbound` with `client_max_body_size 26m` (the general 25m stays), proxied like `/api/`.
-- **M7. User API** (`app/mail/router.py`, prefix `/mail`, `get_active_user`).
-  - **`GET /mail/address`:** returns `{address, local_part, domain, enabled}`.
-    - Creates the alias on first call: 10 chars from `[a-z0-9]` via `secrets`, retry on collision.
-    - `enabled` reflects M4's mail-enabled check.
-    - When mail is disabled, return `enabled: false` and no address.
-  - **`POST /mail/address/rotate`:** revoke the active alias and create a new one; mail to the old one is rejected from then on.
-  - **`GET /mail/key`:** the wrapped bundle, or `null`.
-  - **`GET /mail/messages?before=<received_at iso>&limit=50`:** newest first, at most 100. Each item has:
-    - `id`, `received_at`, `size_bytes`, `kind`, `status`;
-    - `locked` (`key_id != user.mail_key_id`);
-    - `meta_sealed` (base64; omitted when locked);
-    - an `outcome` derived from the linked AI task: `{task_status, unlinked_reason, linked_transaction_id, matched_transaction_id, holding_import_ids}`, plus a short human `summary` string such as "Transaction created", "Matched to an existing transaction", "Statement ready to review in Portfolio", "Needs a password", "No matching account", "Not a transaction", "Duplicate", "Gmail forwarding confirmation". Reuse existing unlinked-reason wording where it exists.
-  - **`GET /mail/messages/{id}/raw`:** `{raw_sealed}` (base64), 404 for other users, 410 when locked.
-  - **`DELETE /mail/messages/{id}`:** 204.
-  - **`DELETE /mail/messages`:** body `{confirm: "delete all"}`, deletes all of the user's messages; 204.
-  - **`GET /auth/config`** adds `mail_enabled`.
-- **M8. Admin and user deletion:** existing cascades cover the new tables (verify). Rotating or deleting never touches AI tasks or transactions.
-- **M9. Tests** (`tests/test_phase_12_1.py`, plus fixtures):
-  - **Crypto:**
-    - wrap/unwrap round trip;
-    - wrong password gives `WrongKeyPassword`;
-    - rewrap keeps `key_id`;
-    - a tampered AAD (wrong `message_id` or part) fails;
-    - the committed vector opens.
-  - **Key lifecycle:**
-    - register and admin create get keys;
-    - change-credentials rewraps (same `key_id`, still opens the old message);
-    - admin reset gives a new `key_id`, and old messages list as `locked`, with 410 on raw;
-    - login generates a missing key;
-    - the login response carries `mail_key`.
-  - **Ingest:**
-    - unknown and revoked alias;
-    - `+tag` stripped;
-    - wrong domain;
-    - too large;
-    - disabled without `SECRETS_KEY` or `MAIL_DOMAIN`;
-    - duplicate Message-ID;
-    - Gmail confirmation (use a realistic sample; code and link extracted into sealed meta, no task);
-    - a bank alert email creates a task whose `raw_input` starts with `enc:v1:`, and after the worker processes it (mock providers) `raw_input` is NULL and the message is `processed` with an outcome summary;
-    - a PDF attachment flows into the existing pipeline;
-    - plaintext sender and subject appear nowhere in `inbox_messages` columns (scan the row's non-sealed values).
-  - **SMTP:**
-    - start the aiosmtpd server in-process on a random port;
-    - send with `smtplib` (unknown rcpt gives 550, a valid one gives 250 and stores a row, oversize gives 552);
-    - the rate limit;
-    - STARTTLS offered (self-signed generated in a tmp `DATA_DIR`).
-  - **Inbound endpoint:** token required, 404 when unconfigured, the response codes above.
-  - **API:** address create, idempotent and rotate; pagination; delete one; delete all with confirm; isolation between users.
+- **W1. Crypto module** `frontend/src/crypto/mailCrypto.js`: plain ES module with no React. It runs in browsers and in Node 22 (`globalThis.crypto.subtle`). It implements exactly the M1 format from `backend/app/mail/crypto.py`.
+  - **`unwrapPrivateKey({key_id, wrapped, salt, iterations}, password) -> CryptoKey`:**
+    - Derive the KEK: PBKDF2-SHA256 over the password's UTF-8 bytes, with the given salt and iterations, producing a 256-bit key.
+    - Decrypt the PKCS#8 bytes with AES-GCM: the nonce is the first 12 bytes of `wrapped`, and the AAD is the bytes of `paisa-key-v1|` followed by the 16 raw bytes of `key_id`.
+    - Import the result as X25519 `pkcs8`, **non-extractable**, usage `deriveBits`.
+    - A wrong password throws `WrongKeyPassword`.
+  - **`openSealed(privateKey, publicKeyRaw, messageId, partName, sealed) -> Uint8Array`:**
+    - Check the version byte is `0x01`.
+    - Read `eph_pub` (32 bytes) and the nonce (12 bytes); the rest is ciphertext.
+    - `deriveBits` X25519 with `eph_pub` gives the 32-byte shared secret.
+    - HKDF-SHA256 over the shared secret: salt = `eph_pub || user_pub`, info = `paisa-mail-v1`, 256 bits.
+    - AES-GCM decrypt with AAD = `paisa-mail-v1|` + message id bytes + `|` + `meta` or `raw`.
+    - The user's public key is needed for the HKDF salt. If the API does not return it, add `public_key` (base64) to the `mail_key` bundle in the backend (login response and `GET /mail/key`), with a test. It is safe to expose.
+  - **`gunzip(bytes)`** uses `DecompressionStream`.
+  - **Vector test:** `frontend/scripts/test-mail-crypto.mjs`, run with `node frontend/scripts/test-mail-crypto.mjs`, plus an npm script `"test:crypto"`.
+    - It opens `backend/tests/fixtures/mail_crypto_vector.json` with the module and asserts both plaintexts match.
+    - It asserts a wrong password and a wrong message id both fail.
+    - Also run it from the backend suite: a pytest that shells out to `node` when `node` is on PATH, and skips otherwise.
+- **W2. Key handling in the app.**
+  - On login, after the server answers, unwrap `mail_key` with the password the user just typed. That password is in memory at that moment only; never store it.
+  - Store the resulting non-extractable `CryptoKey` in IndexedDB, in database `paisa-keys`, store `keys`, keyed by `user.id` + `key_id`.
+  - On logout, delete the key store, alongside the existing `paisa-*` cache cleanup.
+  - Unwrapping must never block login. On failure, log nothing sensitive and let the Inbox show the unlock prompt.
+  - **After a password change** (`/auth/change-credentials`): the server re-wraps the key with the same `key_id`, so the stored `CryptoKey` stays valid. Re-unwrap the new bundle only if `key_id` changed or no key is stored.
+  - **Unlock prompt** (Inbox) when no stored key matches the current `key_id`, e.g. a new browser where IndexedDB was cleared: ask for the password, fetch `GET /mail/key`, unwrap and store.
+  - **`key_missing: true` from `/mail/address`** (an old session from before 12.1): show "Log out and log in again to finish setting up your inbox", with a button that does it.
+- **W3. Inbox page** `pages/Inbox.jsx` at `/inbox`.
+  - **Navigation:** linked from More (and from the dashboard empty state if one exists). Do not add a 6th bottom-nav tab, which breaks at 360px. Show an unread-style count only if trivial; it is not required.
+  - **List:** pages through `GET /mail/messages` with `next_cursor` ("Load more"). Each row shows decrypted `meta` (from, subject, received time) and the server `summary` as a small status chip.
+    - Link the chip to the transaction (`/transactions/:id`), the Portfolio import, or Review, depending on `outcome`.
+    - **Locked rows** show "Locked: your password was reset, so this message can no longer be opened" and keep the delete action.
+  - **Gmail confirmation card**, pinned at the top while one is present and less than 7 days old, showing:
+    - the code in large text, with a Copy button;
+    - "Open confirmation link" as a normal link (`target="_blank" rel="noopener noreferrer"`), shown only when `special.gmail_confirmation.link` is present (the backend already restricts it to Gmail URLs);
+    - one line of explanation.
+  - **Message view** (`/inbox/:id`): fetch the raw part, decrypt, gunzip, then parse the MIME in the browser.
+    - Write a small parser in `frontend/src/mail/mime.js` covering multipart, base64 and quoted-printable transfer encodings, charset via `TextDecoder`, and RFC 2047 encoded-word headers. Unit-test it in the Node test script with 3 samples: plain text, multipart/alternative with HTML, and one with a PDF attachment.
+    - Show headers (From, To, Subject, Date) and the text body, preferring text/plain.
+    - **HTML**, when it is the only body or when the user picks "Show formatted": render it in `<iframe sandbox="" srcdoc=…>` (no `allow-scripts`, no `allow-same-origin`), with a CSP meta tag injected into the srcdoc of `default-src 'none'; img-src data:; style-src 'unsafe-inline'`. That blocks remote images and tracking pixels. Add a note: "Remote images are blocked."
+    - **Attachments** are listed with name and size. Downloading creates a Blob URL with `download=`, never inline display.
+    - Also offer delete.
+  - **Delete all:** a type-to-confirm box ("delete all"); no `window.confirm`.
+  - Vanilla CSS with existing tokens. Must work at 360px. Empty state: point to Connect email.
+- **W4. Connect email page** `pages/ConnectEmail.jsx` at `/inbox/connect`, linked from the Inbox header and More.
+  - Shows the address with a Copy button and "Get a new address", which calls `POST /mail/address/rotate` after an inline confirm explaining that the old address stops working.
+  - When `mail_enabled` is false: explain that the server admin has not set up mail, and link the self-hosting mail guide.
+  - **Gmail steps:**
+    1. Settings → Forwarding and POP/IMAP → Add a forwarding address → paste the address.
+    2. Gmail sends a confirmation: it appears in your paisa Inbox; open the card and click the link or copy the code.
+    3. Create a filter that forwards only financial mail. Show a ready-made "From" query for the filter, built from bank, card, broker, wallet and receipt sender domains. Keep that domain list in one JS module, seeded from the backend `INVESTMENT_SENDER_DOMAINS` plus common Indian bank, card and UPI domains, so it is easy to edit. Offer a Copy button for the query.
+    - Explain that forwarding everything is possible but not recommended (password resets and OTPs).
+  - **Outlook steps:** Settings → Mail → Rules → add a rule with "Forward to", with the same sender-list advice. No confirmation mail.
+- **W5. `setup.sh` mail question** (at the TODO marker, after the LLM question). Asked once; re-runs keep the answer like the others.
+  - **"Receive mail on this server (needs port 25 open and an MX record)":**
+    - add the `mail` profile to `COMPOSE_PROFILES`;
+    - ask for `MAIL_DOMAIN`, defaulting to the host of the public URL, validated like the domain check;
+    - ask for the SMTP port, default 25, as `MAIL_SMTP_PORT`;
+    - print the MX record to create (`MAIL_DOMAIN. MX 10 <public host>.`);
+    - guide: `docs/selfhost/mail-local.md`.
+  - **"Use a Cloudflare Email Worker":**
+    - ask for `MAIL_DOMAIN`, the domain whose Email Routing sends to the worker;
+    - generate `MAIL_INBOUND_TOKEN` (random 32 bytes, hex);
+    - print the worker variables to set: `PAISA_INBOUND_URL=<public URL>/api/mail/inbound`, plus the token as a secret, which is never echoed. Print the command that reads it from `.env` instead;
+    - guide: `docs/selfhost/mail-cloudflare.md`.
+  - **"No mail for now":** leave the mail keys empty.
+  - **Remind** that mail needs `SECRETS_KEY`, which setup always generates. Verify it is set.
+  - **Tests**, in non-interactive mode with `PAISA_MAIL=local|cloudflare|none` plus answers: the expected `.env` keys and profiles; a re-run keeps the token; the token never appears in output.
+- **W6. Cloudflare Worker** `deploy/cloudflare-email-worker/` (`worker.js`, `wrangler.toml.example`, `README.md` pointing to the guide).
+  - The `email(message, env, ctx)` handler reads `message.raw` with a size check against `env.MAX_BYTES`, default 26214400. It POSTs to `env.PAISA_INBOUND_URL` with headers `X-Paisa-Inbound-Token: env.PAISA_INBOUND_TOKEN`, `Content-Type: message/rfc822`, and `rcpt` = `message.to` as a query parameter.
+  - On 404 it calls `message.setReject("No such user")`. On 413 it rejects as too large. On other non-2xx responses it throws, so Cloudflare retries or bounces. On 2xx it accepts.
+  - No third-party imports.
+- **W7. Guides** in `docs/selfhost/`; add each to `README.md`.
+  - **`mail-local.md`:**
+    - MX record, A record, port 25 (many home ISPs and some clouds block it; how to check with `nc -vz <host> 25` from outside);
+    - optional real TLS cert via `MAIL_TLS_CERT`/`MAIL_TLS_KEY` under `/data`;
+    - how to test with `swaks` or Python `smtplib`;
+    - privacy notes: mail is sealed on arrival, the server reads it in memory to process it, and a reset locks old mail.
+  - **`mail-cloudflare.md`:** Email Routing setup, catch-all to the Worker, deploy with `wrangler` or by pasting into the dashboard, setting the vars and secret, and testing. Note that Cloudflare sees mail in transit.
+  - **`mail-forwarding.md`:** the Gmail and Outlook steps from W4 for users. The Connect page links here too.
+- **W8. Tests and checks.**
+  - Backend: tests for any API addition (e.g. `public_key` in the bundle).
+  - The node crypto and MIME test script passes, and the pytest wrapper runs it.
+  - `setup.sh` tests per W5.
+  - `sh -n` and `dash -n` on `setup.sh`.
+  - `docker compose config` with the mail profile.
+  - `npm run build` is clean.
   - The full suite stays green.
 
-## Out of scope (12.2 or later)
+## Out of scope
 
-- Inbox and connect-email UI, WebCrypto code, the `setup.sh` mail question, the Cloudflare Worker script, `docs/selfhost/mail-*.md`.
-- DKIM or SPF verification of forwarded mail.
-- Automatic retention or expiry.
-- Outlook-specific handling.
+- Push notifications for new mail, search, threading, and replying or sending.
+- Retention or expiry jobs.
+- DKIM checks.
+- Retrying failed mail tasks.
 
 ## Done when
 
-- All M-rulings are implemented and tested.
-- `pytest -q` is green; `docker compose config` is valid with and without the `mail` profile.
-- Report the files changed, the test summary line, and deviations with reasons.
+- All W-rulings are implemented and tested, and the vector decrypts in Node with the JS module.
+- `pytest -q` is green and the build is clean.
+- Report the files changed, the test summary lines, and deviations with reasons.
