@@ -51,6 +51,9 @@ services:
       OPENAI_COMPAT_MODEL: ${OPENAI_COMPAT_MODEL:-}
       MAX_ATTACHMENT_BYTES: ${MAX_ATTACHMENT_BYTES:-10485760}
       SECRETS_KEY: ${SECRETS_KEY:-}
+      MAIL_DOMAIN: ${MAIL_DOMAIN:-}
+      MAIL_MAX_BYTES: ${MAIL_MAX_BYTES:-26214400}
+      MAIL_INBOUND_TOKEN: ${MAIL_INBOUND_TOKEN:-}
       INVESTMENT_SENDER_DOMAINS: ${INVESTMENT_SENDER_DOMAINS:-zerodha.com,zerodha.net,groww.in,cdslindia.com,cdslstatement.com,nsdl.co.in,nsdl.com,camsonline.com,kfintech.com,upstox.com,angelone.in}
       OCR_BACKEND: ${OCR_BACKEND:-paddle}
       OCR_VLM_BASE_URL: ${OCR_VLM_BASE_URL:-http://ocr:8080/v1}
@@ -128,6 +131,47 @@ services:
       ocr:
         condition: service_healthy
         required: false
+    networks:
+      - paisa-network
+
+  # Optional SMTP receiver (profile "mail"): accepts forwarded mail for the random aliases at
+  # MAIL_DOMAIN and stores it sealed to each user's key. Same image as the backend. Publishes
+  # port 25 (override with MAIL_SMTP_PORT); the host or router must forward it, and MAIL_DOMAIN's
+  # MX record must point at this host. Needs SECRETS_KEY too.
+  mail:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: paisa-mail
+    profiles: ["mail"]
+    restart: unless-stopped
+    command: python -m app.mail.smtp_server
+    ports:
+      - "${MAIL_SMTP_PORT:-25}:2525"
+    environment:
+      DATABASE_URL: ${DATABASE_URL}
+      POSTGRES_DB: ${POSTGRES_DB:-paisa}
+      POSTGRES_USER: ${POSTGRES_USER:-paisa}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-paisa}
+      JWT_SECRET: ${JWT_SECRET}
+      MAIL_DOMAIN: ${MAIL_DOMAIN:-}
+      SECRETS_KEY: ${SECRETS_KEY:-}
+      MAIL_MAX_BYTES: ${MAIL_MAX_BYTES:-26214400}
+      MAIL_TLS_CERT: ${MAIL_TLS_CERT:-}
+      MAIL_TLS_KEY: ${MAIL_TLS_KEY:-}
+      MAX_ATTACHMENT_BYTES: ${MAX_ATTACHMENT_BYTES:-10485760}
+      DATA_DIR: ${DATA_DIR:-/data}
+    volumes:
+      - data_volume:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 2525), timeout=4).close()"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+    depends_on:
+      postgres:
+        condition: service_healthy
     networks:
       - paisa-network
 

@@ -19,6 +19,7 @@ from app.categories.router import router as categories_router
 from app.currency.router import router as currency_router
 from app.dashboard.router import router as dashboard_router
 from app.investments.router import router as investments_router
+from app.mail.router import router as mail_router
 from app.review.router import router as review_router
 from app.secrets.router import router as secrets_router
 from app.splits.router import router as splits_router
@@ -71,6 +72,7 @@ app.include_router(review_router, prefix="/review", tags=["review"])
 app.include_router(investments_router, prefix="/investments", tags=["investments"])
 app.include_router(dashboard_router, prefix="/dashboard", tags=["dashboard"])
 app.include_router(secrets_router, prefix="/secrets", tags=["secrets"])
+app.include_router(mail_router, prefix="/mail", tags=["mail"])
 
 
 @app.get("/health")

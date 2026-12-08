@@ -74,6 +74,16 @@ class Settings(BaseSettings):
         alias="INVESTMENT_SENDER_DOMAINS",
     )
 
+    # Mail receiver (Phase 12). Empty MAIL_DOMAIN disables mail ingestion. Mail also needs SECRETS_KEY.
+    mail_domain: str = Field(default="", alias="MAIL_DOMAIN")
+    # Largest accepted raw message (default 25 MiB).
+    mail_max_bytes: int = Field(default=26214400, alias="MAIL_MAX_BYTES")
+    # Optional STARTTLS certificate and key paths for the SMTP receiver; empty: a self-signed one is generated.
+    mail_tls_cert: str = Field(default="", alias="MAIL_TLS_CERT")
+    mail_tls_key: str = Field(default="", alias="MAIL_TLS_KEY")
+    # Shared secret for POST /mail/inbound (Cloudflare Email Worker). Empty: the endpoint does not exist.
+    mail_inbound_token: str = Field(default="", alias="MAIL_INBOUND_TOKEN")
+
     # Data
     data_dir: str = Field(default="/data", alias="DATA_DIR")
 

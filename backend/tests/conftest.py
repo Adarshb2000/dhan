@@ -50,6 +50,15 @@ def _no_network_prices(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _fast_mail_kdf(monkeypatch):
+    """The real PBKDF2 cost (600k iterations) would add about a quarter of a second to every user
+    created in a test. Tests that care about the production value say so explicitly."""
+    from app.mail import crypto as _mail_crypto
+
+    monkeypatch.setattr(_mail_crypto, "KDF_ITERATIONS", 1000)
+
+
+@pytest.fixture(autouse=True)
 def _signup_on_and_clean_limiter(monkeypatch):
     """Existing fixtures create users through /auth/register, which is off by default
     in production. Also start every test with an empty login rate limiter."""

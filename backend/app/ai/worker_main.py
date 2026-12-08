@@ -17,7 +17,7 @@ from app.ai.llm import get_llm_provider
 from app.ai.llm.base import LLMProvider, SerializedLLM
 from app.ai.ocr import get_ocr_provider
 from app.ai.ocr.base import OCRProvider
-from app.ai.service import process_task
+from app.ai.service import cleanup_mail_attachments, is_mail_origin, process_task
 from app.config import settings
 from app.investments import scheduler as price_scheduler
 from app.investments.service import remove_file
@@ -39,6 +39,7 @@ async def run_once(
         if task is None:
             return False
         task_id, task_type = task.id, task.type
+        mail_origin = is_mail_origin(task)
         try:
             parsed_result, confidence, linked_id = await process_task(session, task, llm, ocr)
             await queue.complete(
@@ -47,17 +48,28 @@ async def run_once(
             logger.info("task %s (%s) completed, linked transaction %s", task_id, task_type, linked_id)
             for stored in getattr(task, "post_commit_delete", []):  # files whose rows are now committed
                 await remove_file(stored)
+            if mail_origin:  # the mail's own copy is sealed in the Inbox; the working files are not kept
+                try:
+                    await cleanup_mail_attachments(session, task_id)
+                except Exception:  # noqa: BLE001 — the task is already committed; leftovers are harmless
+                    logger.warning("task %s: could not clean up mail attachments", task_id)
         except Exception as exc:  # noqa: BLE001 — any processing error fails the task, not the worker
             # Discard everything the processing session wrote (no half-written
             # transaction can commit), then record the failure in a fresh one.
-            logger.exception("task %s (%s) failed", task_id, task_type)
+            if mail_origin:  # the message may quote mail content: class name only, no traceback values
+                logger.error("task %s (%s) failed: %s", task_id, task_type, exc.__class__.__name__)
+            else:
+                logger.exception("task %s (%s) failed", task_id, task_type)
             try:
                 await session.rollback()
             except Exception:  # noqa: BLE001 — a dead connection must not block recording the failure
                 logger.exception("rollback failed for task %s; recording failure in a fresh session", task_id)
             try:
                 async with session_maker() as fresh:
-                    await queue.fail(fresh, task_id, worker_id, f"{exc.__class__.__name__}: {exc}")
+                    message = exc.__class__.__name__ if mail_origin else f"{exc.__class__.__name__}: {exc}"
+                    # A failed mail task keeps its encrypted raw_input and attachment directory
+                    # until a later cleanup phase; there is no retry or expiry yet.
+                    await queue.fail(fresh, task_id, worker_id, message)
             except queue.TaskLost:
                 logger.warning("task %s was taken over by another worker; not marking it failed", task_id)
     return True

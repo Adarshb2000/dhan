@@ -10,11 +10,14 @@ from app.auth.schemas import (
     LoginRequest,
     ProfileUpdate,
     RegisterRequest,
+    MailKeyOut,
     TokenOut,
     UserOut,
 )
 from app.config import settings
 from app.database import get_db
+from app.mail import keys as mail_keys
+from app.mail.service import mail_enabled
 from app.dependencies import get_active_user, get_current_user
 from app.models import User
 
@@ -22,12 +25,17 @@ router = APIRouter()
 
 
 def _token_out(user: User) -> TokenOut:
-    return TokenOut(access_token=service.create_access_token(user), user=UserOut.model_validate(user))
+    wrapped = mail_keys.wrapped_form(user)
+    return TokenOut(
+        access_token=service.create_access_token(user),
+        user=UserOut.model_validate(user),
+        mail_key=MailKeyOut(**wrapped) if wrapped else None,
+    )
 
 
 @router.get("/config", response_model=AuthConfig)
 async def auth_config() -> AuthConfig:
-    return AuthConfig(allow_signup=settings.allow_signup)
+    return AuthConfig(allow_signup=settings.allow_signup, mail_enabled=mail_enabled())
 
 
 @router.post("/register", status_code=status.HTTP_201_CREATED, response_model=TokenOut)
@@ -59,6 +67,7 @@ async def login(data: LoginRequest, request: Request, session: AsyncSession = De
             ratelimit.record_failure(ip, data.username)
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
     ratelimit.reset(ip, data.username)
+    await service.ensure_mail_key(session, user, data.password)
     return _token_out(user)
 
 

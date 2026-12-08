@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "password": "correct horse battery staple",
+  "key_id": "63b2dbbb-329f-4b5d-96f2-b718be38f70e",
+  "salt": "Y57pUd13dOJCPfHuv73P1Q==",
+  "iterations": 600000,
+  "wrapped": "bzQNtT5atxbCA+Sl+FZuTHEgzvOZXlzHhya49bNqPjq0sqlCBYxy3pe/HnokGfG3xmXQ6K2Y/vP14emqVN2UfHcyNwfcFac3upAxmQ==",
+  "public_key": "S88XZ+hkOHUeWXZtxTuxWUADx8Zsl9MIazSt1W7CPy0=",
+  "message_id": "19bd05f6-d162-4137-902d-e69f49d39932",
+  "meta_plaintext": "eyJmcm9tIjogImFsZXJ0c0BiYW5rLmV4YW1wbGUiLCAic3ViamVjdCI6ICJUZXN0IHZlY3RvciIsICJzbmlwcGV0IjogImhlbGxvIn0=",
+  "meta_sealed": "ATLQi9JwkPj9wTrS57JW7d5bWcJ9A0bXabi/5cyVF80FKWF25Xr5AKZ4jv/a5/CtA/4qd+wYR+1xt5oVmffhQ2LAnD7tzDEPUyeO1nUicQHr8IAWw6MBvEJwQYuQSCpioHp43LfagGNc3ZVissq5u4lsCwCsDYY2mr5kCv7Q1s/kl1E3hT/JCvo7",
+  "raw_plaintext": "RnJvbTogYWxlcnRzQGJhbmsuZXhhbXBsZQ0KU3ViamVjdDogVGVzdCB2ZWN0b3INCg0KaGVsbG8NCg==",
+  "raw_sealed": "AUH2dZJL0KkvAA1DwmymdnrLCTcVFJ2ZzDpqlM+IYVw2/5LxFlrefR7rlSGLhmAAtEbqh6FmD/YAAbwDm/iWdBar5cWyIposEpb+MVphPA5y9bmOI2QvG24jRprMfFyNGaQD1wICittCPD/IuynEDarRcfbNlfE="
+}

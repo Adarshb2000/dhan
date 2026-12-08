@@ -39,7 +39,8 @@ from app.ai.sms_parser import parse_sms, regex_parse
 from app.config import settings
 from app.investments import service as inv_service
 from app.investments import statement_parser
-from app.models import Account, AITask, Category, Receipt, User
+from app.models import Account, AITask, Category, HoldingImport, Receipt, User
+from app.secrets import crypto as secrets_crypto
 from app.secrets import service as secrets_service
 from app.transactions import service as tx_service
 from app.transactions.schemas import ComponentCreate, TransactionCreate
@@ -178,33 +179,103 @@ async def enqueue_sms(session: AsyncSession, user_id: uuid.UUID, data: SmsIn) ->
     )
 
 
-async def enqueue_email(session: AsyncSession, user_id: uuid.UUID, data: EmailIn) -> AITask:
-    decoded = _decode_attachments(data.attachments)
+# A mail-origin task keeps its raw_input Fernet-encrypted until it completes (then it is erased).
+ENCRYPTED_PREFIX = "enc:v1:"
+
+
+def load_raw_input(raw: str | None) -> dict:
+    """The task's input JSON, transparently decrypting mail-origin tasks."""
+    text = raw or "{}"
+    if text.startswith(ENCRYPTED_PREFIX):
+        text = secrets_crypto.decrypt(text[len(ENCRYPTED_PREFIX):].encode("ascii"))
+    return json.loads(text)
+
+
+def email_task_directory(task_id: uuid.UUID) -> Path:
+    return Path(settings.data_dir) / "receipts" / str(task_id)
+
+
+async def build_email_task(
+    user_id: uuid.UUID,
+    from_: str,
+    subject: str,
+    body: str,
+    decoded: list[tuple[str, bytes]],
+    *,
+    encrypt: bool = False,
+) -> AITask:
+    """Write the decoded attachments to disk and return a queued email AITask (not yet added to a session).
+
+    On failure it removes whatever it wrote and raises StorageFull / InvalidAttachment for disk errors.
+    The caller owns the directory once this returns: it must remove it if it then fails to commit.
+    """
     task_id = uuid.uuid4()
-    attachments: list[dict] = []
-    directory = Path(settings.data_dir) / "receipts" / str(task_id)
+    directory = email_task_directory(task_id)
     try:
+        attachments: list[dict] = []
         if decoded:
             attachments = await asyncio.to_thread(_write_files, directory, decoded)
-        raw = {
-            "from": data.from_,
-            "subject": data.subject,
-            "body": data.body,
-            "attachments": attachments,
-        }
-        return await _insert_task(
-            session,
-            AITask(id=task_id, user_id=user_id, type="email", status="queued", raw_input=json.dumps(raw)),
-        )
+        raw = json.dumps({"from": from_, "subject": subject, "body": body, "attachments": attachments})
+        if encrypt:
+            raw = ENCRYPTED_PREFIX + secrets_crypto.encrypt(raw).decode("ascii")
+        return AITask(id=task_id, user_id=user_id, type="email", status="queued", raw_input=raw)
+    except Exception as exc:
+        await discard_email_files(task_id)
+        _raise_storage_error(exc)
+
+
+def _raise_storage_error(exc: Exception) -> None:
+    """Re-raise ``exc``, mapping disk errors to StorageFull / InvalidAttachment."""
+    if isinstance(exc, OSError):
+        if exc.errno == errno.ENOSPC:
+            raise StorageFull("Out of storage space") from exc
+        raise InvalidAttachment(f"Attachment could not be stored: {exc.strerror or exc}") from exc
+    raise exc
+
+
+async def discard_email_files(task_id: uuid.UUID) -> None:
+    """Remove an email task's attachment directory (never leave an orphan behind)."""
+    await asyncio.to_thread(shutil.rmtree, email_task_directory(task_id), True)
+
+
+def is_mail_origin(task: AITask) -> bool:
+    return (task.raw_input or "").startswith(ENCRYPTED_PREFIX)
+
+
+def _remove_unreferenced(directory: Path, referenced: set[str]) -> None:
+    """Blocking. Delete the files in ``directory`` that no row points at, then the directory if empty."""
+    if not directory.is_dir():
+        return
+    for item in directory.iterdir():
+        if item.is_file() and str(item.resolve()) not in referenced:
+            item.unlink(missing_ok=True)
+    try:
+        directory.rmdir()  # only succeeds when nothing is left
+    except OSError:
+        pass
+
+
+async def cleanup_mail_attachments(session: AsyncSession, task_id: uuid.UUID) -> None:
+    """After a mail-origin task completed: delete its attachment files unless a Receipt or a
+    HoldingImport row (a locked statement waiting for its password) still points at them."""
+    directory = email_task_directory(task_id).resolve()
+    prefix = str(directory) + "/"
+    referenced: set[str] = set()
+    for column in (Receipt.file_path, HoldingImport.file_path):
+        rows = await session.execute(select(column).where(column.startswith(prefix, autoescape=True)))
+        referenced.update(str(Path(p).resolve()) for p in rows.scalars() if p)
+    await asyncio.to_thread(_remove_unreferenced, directory, referenced)
+
+
+async def enqueue_email(session: AsyncSession, user_id: uuid.UUID, data: EmailIn) -> AITask:
+    decoded = _decode_attachments(data.attachments)
+    task = await build_email_task(user_id, data.from_, data.subject, data.body, decoded)
+    try:
+        return await _insert_task(session, task)
     except Exception as exc:
         await session.rollback()
-        if decoded:  # never leave an orphan directory behind
-            await asyncio.to_thread(shutil.rmtree, directory, True)
-        if isinstance(exc, OSError):
-            if exc.errno == errno.ENOSPC:
-                raise StorageFull("Out of storage space") from exc
-            raise InvalidAttachment(f"Attachment could not be stored: {exc.strerror or exc}") from exc
-        raise
+        await discard_email_files(task.id)
+        _raise_storage_error(exc)
 
 
 # --------------------------------------------------------------------------- receipts
@@ -322,7 +393,10 @@ async def _chain_receipts(session: AsyncSession, task: AITask, attachments: list
         try:
             copied = await asyncio.to_thread(_copy_receipt_file, src, dst)
         except OSError:
-            logger.exception("email task %s: could not copy attachment %s", task.id, src.name)
+            # Names are private for mail-origin tasks: log the position and the error class only.
+            logger.error(
+                "email task %s: could not copy attachment #%d (%s)", task.id, attachments.index(att), "OSError"
+            )
             continue
         if copied is None:
             continue
@@ -498,6 +572,11 @@ async def process_task(
         chained = await _chain_receipts(session, task, result["attachments"])
         if chained:
             result["receipt_task_ids"] = chained
+    if is_mail_origin(task) and result.get("attachments"):
+        # Names and disk paths of forwarded attachments are private; the sealed Inbox meta keeps them.
+        result["attachments"] = [
+            {k: v for k, v in att.items() if k not in ("filename", "path")} for att in result["attachments"]
+        ]
     return result, confidence, linked
 
 
@@ -581,7 +660,9 @@ async def _import_statements(session, task, payload, pdfs, base, received_at) ->
         try:
             parsed = await asyncio.to_thread(statement_parser.parse_statement_pdf, str(path), candidates)
         except Exception as exc:  # noqa: BLE001 — a corrupt/unsupported PDF must not stop the other attachments
-            logger.warning("email task %s: statement %s unreadable (%s)", task.id, att.get("filename"), exc.__class__.__name__)
+            logger.warning(
+                "email task %s: statement #%d unreadable (%s)", task.id, pdfs.index(att), exc.__class__.__name__
+            )
             parsed = statement_parser.StatementResult(
                 sections=[statement_parser.Section(kind="statement", warnings=["unreadable_pdf"])], as_of=None
             )
@@ -658,7 +739,7 @@ def _dismiss(result: dict) -> None:
 async def _process_message(
     session: AsyncSession, task: AITask, llm: LLMProvider
 ) -> tuple[dict, float, uuid.UUID | None]:
-    payload = json.loads(task.raw_input or "{}")
+    payload = load_raw_input(task.raw_input)
 
     if task.type == "sms":
         received_at = _aware(datetime.fromisoformat(payload["received_at"]))

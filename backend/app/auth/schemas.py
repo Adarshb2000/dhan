@@ -10,6 +10,7 @@ from app.auth.usernames import normalize_username
 
 class AuthConfig(BaseModel):
     allow_signup: bool
+    mail_enabled: bool = False
 
 
 class RegisterRequest(BaseModel):
@@ -46,10 +47,20 @@ class UserOut(BaseModel):
     created_at: datetime
 
 
+class MailKeyOut(BaseModel):
+    """The wrapped private key, base64. Safe to send: opening it needs the login password."""
+
+    key_id: str
+    wrapped: str
+    salt: str
+    iterations: int
+
+
 class TokenOut(BaseModel):
     access_token: str
     token_type: str = "bearer"
     user: UserOut
+    mail_key: MailKeyOut | None = None
 
 
 class ProfileUpdate(BaseModel):

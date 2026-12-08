@@ -459,6 +459,8 @@ MENU
   echo "   Guide: $(guide_url "$_g")"
 }
 
+# TODO(phase-12.2): add a q_mail question here (MAIL_DOMAIN, the `mail` compose profile, MAIL_SMTP_PORT).
+# The backend side (.env.example keys, the `mail` service) already exists.
 q_llm() {
   if has_profile llm; then _def=local
   elif [ "$(get_val LLM_BACKEND)" = "openai_compat" ]; then _def=remote

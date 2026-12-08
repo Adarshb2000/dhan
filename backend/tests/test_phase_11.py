@@ -211,13 +211,13 @@ async def test_login_success_clears_failures(client, session):
 
 async def test_register_disabled_returns_403(client, monkeypatch):
     monkeypatch.setattr(settings, "allow_signup", False)
-    assert (await client.get("/auth/config")).json() == {"allow_signup": False}
+    assert (await client.get("/auth/config")).json() == {"allow_signup": False, "mail_enabled": False}
     resp = await client.post(
         "/auth/register", json={"username": "newbie", "password": "password123", "name": "N"}
     )
     assert resp.status_code == 403 and resp.json()["detail"] == "Sign-up is disabled"
     monkeypatch.setattr(settings, "allow_signup", True)
-    assert (await client.get("/auth/config")).json() == {"allow_signup": True}
+    assert (await client.get("/auth/config")).json() == {"allow_signup": True, "mail_enabled": False}
 
 
 async def test_register_with_username_and_optional_email(client):

@@ -10,10 +10,13 @@ import socket
 import uuid
 from decimal import Decimal
 
-from sqlalchemy import func, select, update
+from sqlalchemy import case, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import AITask
+from app.models import AITask, InboxMessage
+
+# raw_input of a mail-origin task (see app.ai.service.ENCRYPTED_PREFIX; duplicated to avoid an import cycle).
+_ENCRYPTED_LIKE = "enc:v1:%"
 
 ERROR_MESSAGE_LIMIT = 2000
 
@@ -54,6 +57,12 @@ def _owned(task_id: uuid.UUID, worker_id: str):
 
 async def _finish(session: AsyncSession, task_id: uuid.UUID, worker_id: str, values: dict) -> None:
     result = await session.execute(update(AITask).where(*_owned(task_id, worker_id)).values(**values))
+    if result.rowcount == 1:
+        # The Inbox card follows the task, in the same transaction.
+        inbox_status = "processed" if values["status"] == "completed" else "failed"
+        await session.execute(
+            update(InboxMessage).where(InboxMessage.ai_task_id == task_id).values(status=inbox_status)
+        )
     if result.rowcount != 1:
         # Someone requeued/re-claimed it: committing would double-book. Discard
         # everything this session flushed (e.g. the auto-created transaction).
@@ -89,6 +98,8 @@ async def complete(
             matched_transaction_id=matched_transaction_id,
             error_message=None,
             processed_at=func.now(),
+            # Mail-origin input is erased once it has been processed; everything else is kept.
+            raw_input=case((AITask.raw_input.like(_ENCRYPTED_LIKE), None), else_=AITask.raw_input),
         ),
     )
 

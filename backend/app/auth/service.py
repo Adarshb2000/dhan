@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth.schemas import LoginRequest, ProfileUpdate, RegisterRequest
 from app.auth.seed import seed_defaults
 from app.config import settings
+from app.mail import keys as mail_keys
 from app.models import Account, Transaction, User
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
@@ -115,6 +116,7 @@ async def create_user(
         is_admin=is_admin,
         must_change_password=must_change_password,
     )
+    await mail_keys.install_new_key(user, password)  # the key is wrapped by the initial password
     session.add(user)
     try:
         await session.flush()  # assign user.id before seeding FKs
@@ -156,15 +158,58 @@ async def authenticate_user(session: AsyncSession, data: LoginRequest) -> User:
     return user
 
 
-async def set_password(session: AsyncSession, user: User, new_password: str, *, must_change: bool) -> None:
-    """The one place a password is set or reset: hash, force-change flag, session revocation.
+async def _lock_credentials(session: AsyncSession, user: User) -> None:
+    """Lock the user's row and re-read the columns a password change depends on, so two concurrent
+    changes (or an admin reset) cannot interleave on stale values. Pending changes to other
+    attributes of ``user`` are left alone."""
+    await session.refresh(
+        user,
+        attribute_names=[
+            "password_hash", "token_version",
+            "mail_key_id", "mail_public_key", "mail_key_wrapped", "mail_key_salt", "mail_key_iterations",
+        ],
+        with_for_update=True,
+    )
 
-    Does not commit. Change-credentials and the admin reset both call it. Phase 12
-    (per-user key pairs) will hook in here, since a reset must also replace the user's keys.
+
+async def set_password(
+    session: AsyncSession,
+    user: User,
+    new_password: str,
+    *,
+    must_change: bool,
+    old_password: str | None = None,
+) -> None:
+    """The one place a password is set or reset: hash, force-change flag, session revocation,
+    and the user's mail key.
+
+    ``old_password`` is passed only when the caller has just verified it (a user changing their
+    own password): the mail key is re-wrapped, keeping its key_id, so stored mail stays readable.
+    Without it (an admin reset) the old key cannot be opened, so a NEW key pair replaces it and
+    mail sealed to the old key becomes unreadable. That is intended. Does not commit.
     """
+    await _lock_credentials(session, user)
+    if old_password is not None and not verify_password(old_password, user.password_hash):
+        # Someone else changed or reset the password since this user object was loaded.
+        raise WrongPassword("Current password is incorrect")
+    if old_password is not None:
+        await mail_keys.rewrap_key(user, old_password, new_password)
+    else:
+        await mail_keys.install_new_key(user, new_password)
     user.password_hash = hash_password(new_password)
     user.must_change_password = must_change
     user.token_version = (user.token_version or 0) + 1
+
+
+async def ensure_mail_key(session: AsyncSession, user: User, password: str) -> None:
+    """Login hook: a user with no mail key yet (created before Phase 12, or the bootstrap admin)
+    gets one, wrapped by the password just verified. Commits only when it creates a key."""
+    if user.mail_key_id is not None:
+        return
+    await session.refresh(user, with_for_update=True)  # two concurrent first logins must not both generate
+    if user.mail_key_id is None:
+        await mail_keys.install_new_key(user, password)
+    await session.commit()  # also releases the row lock
 
 
 async def change_credentials(
@@ -175,6 +220,9 @@ async def change_credentials(
     new_username: str | None = None,
 ) -> User:
     """Change the password (and optionally the username) after verifying the current password. Commits."""
+    # Lock first and verify against the locked hash; assigning the username before this could
+    # autoflush it outside the IntegrityError handling below.
+    await _lock_credentials(session, user)
     if not verify_password(current_password, user.password_hash):
         raise WrongPassword("Current password is incorrect")
     if verify_password(new_password, user.password_hash):
@@ -189,8 +237,8 @@ async def change_credentials(
             raise DuplicateUser("Username already taken")
         user.username = new_username
 
-    await set_password(session, user, new_password, must_change=False)
     try:
+        await set_password(session, user, new_password, must_change=False, old_password=current_password)
         await session.commit()
     except IntegrityError as exc:
         await session.rollback()

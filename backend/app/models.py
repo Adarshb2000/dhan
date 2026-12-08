@@ -77,6 +77,13 @@ class User(Base):
     # Embedded in the JWT as "ver"; bumping it ends every session of the user.
     token_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
     disabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Mail key pair (Phase 12). The public key seals incoming mail; the private key is wrapped by a key
+    # derived from the login password and only ever unwrapped in the browser. See app/mail/crypto.py.
+    mail_key_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    mail_public_key: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    mail_key_wrapped: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    mail_key_salt: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    mail_key_iterations: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     accounts: Mapped[list[Account]] = relationship(back_populates="user", cascade="all, delete-orphan")
     categories: Mapped[list[Category]] = relationship(back_populates="user", cascade="all, delete-orphan")
@@ -510,3 +517,57 @@ class UserSecret(Base):
     hint: Mapped[str] = mapped_column(String(12), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class MailAlias(Base):
+    """A random forwarding address local part. A user has at most one active (not revoked) alias."""
+
+    __tablename__ = "mail_aliases"
+    __table_args__ = (
+        Index(
+            "uq_mail_aliases_active_user", "user_id", unique=True, postgresql_where=text("revoked_at IS NULL")
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=_uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    local_part: Mapped[str] = mapped_column(String(32), unique=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class InboxMessage(Base):
+    """One received mail, sealed to the user's public key. Sender, subject, body and attachment
+    names exist only inside the sealed parts; the plaintext columns here are deliberately minimal."""
+
+    __tablename__ = "inbox_messages"
+    __table_args__ = (
+        UniqueConstraint("user_id", "message_id_hash", name="uq_inbox_messages_user_message_id"),
+        Index("ix_inbox_messages_user_received", "user_id", text("received_at DESC")),
+    )
+
+    # Also bound into the AAD of both sealed parts.
+    id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=_uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    alias_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("mail_aliases.id", ondelete="CASCADE"), nullable=False
+    )
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    # The user's mail key at sealing time. A different users.mail_key_id means the message is locked.
+    key_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    kind: Mapped[str] = mapped_column(
+        Enum("forwarding_confirmation", "mail", name="inbox_message_kind"), nullable=False, default="mail"
+    )
+    meta_sealed: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    raw_sealed: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    # HMAC-SHA256 of the Message-ID header (keyed from SECRETS_KEY), only used to drop duplicates.
+    message_id_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    ai_task_id: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("ai_tasks.id", ondelete="SET NULL"), nullable=True
+    )
+    status: Mapped[str] = mapped_column(
+        Enum("stored", "queued", "processed", "ignored", "failed", name="inbox_message_status"),
+        nullable=False,
+        default="stored",
+    )

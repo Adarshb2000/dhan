@@ -1,0 +1,373 @@
+"""Mail ingestion and the Inbox. No FastAPI types here.
+
+A received message is parsed in memory, sealed to the user's public key (see app.mail.crypto)
+and stored together with an AI task, in one transaction. Plaintext sender, subject, body and
+attachment names exist only inside the sealed parts and the (encrypted) task input.
+Logs name exception classes only; the content is private.
+"""
+
+import asyncio
+import gzip
+import hashlib
+import hmac
+import json
+import logging
+import secrets
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from email.utils import parseaddr
+from typing import Literal
+
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from sqlalchemy import delete, select, tuple_, update
+from sqlalchemy.orm import defer
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.ai import service as ai_service
+from app.config import settings
+from app.mail import crypto, parsing
+from app.models import AITask, InboxMessage, MailAlias, User
+from app.review.service import REASON_TEXT
+from app.secrets.crypto import secrets_enabled
+
+logger = logging.getLogger(__name__)
+
+ALIAS_LENGTH = 10
+ALIAS_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789"
+MAX_AI_FROM = 500
+MAX_AI_SUBJECT = 1000
+MAX_AI_BODY = 500_000
+
+
+class MailError(Exception):
+    """Base for ingest refusals; the SMTP server and the inbound endpoint map them to replies."""
+
+
+class MailDisabled(MailError):
+    """MAIL_DOMAIN or SECRETS_KEY is not configured."""
+
+
+class UnknownRecipient(MailError):
+    """No active alias (of a user who has a mail key) matches the recipient."""
+
+
+class TooLarge(MailError):
+    """The raw message is larger than MAIL_MAX_BYTES."""
+
+
+@dataclass(frozen=True)
+class Recipient:
+    alias_id: uuid.UUID
+    user_id: uuid.UUID
+    public_key: bytes
+    key_id: uuid.UUID
+
+
+@dataclass(frozen=True)
+class IngestResult:
+    duplicate: bool
+    message_id: uuid.UUID | None = None
+    kind: str | None = None
+
+
+def mail_enabled() -> bool:
+    return bool(settings.mail_domain.strip()) and secrets_enabled()
+
+
+def _domain() -> str:
+    return settings.mail_domain.strip().lower().rstrip(".")
+
+
+# --------------------------------------------------------------------------- recipients
+
+
+def split_recipient(rcpt: str) -> tuple[str, str]:
+    """(local part without any +tag, domain), both lowercase. Empty strings when unparseable."""
+    address = (parseaddr(rcpt)[1] or rcpt).strip().strip("<>").lower()
+    local, _, domain = address.rpartition("@")
+    return local.split("+", 1)[0], domain.rstrip(".")
+
+
+async def resolve_recipient(session: AsyncSession, rcpt: str) -> Recipient:
+    """The recipient's alias and key, or raise MailDisabled / UnknownRecipient. Never logs the address."""
+    if not mail_enabled():
+        raise MailDisabled()
+    local, domain = split_recipient(rcpt)
+    if not local or domain != _domain():
+        raise UnknownRecipient()
+    row = (
+        await session.execute(
+            select(MailAlias.id, User.id, User.mail_public_key, User.mail_key_id, User.disabled_at)
+            .join(User, User.id == MailAlias.user_id)
+            .where(MailAlias.local_part == local, MailAlias.revoked_at.is_(None))
+        )
+    ).first()
+    if row is None or row[4] is not None:
+        raise UnknownRecipient()
+    if row[2] is None or row[3] is None:
+        # The user has not logged in since the upgrade, so there is no key to seal to yet.
+        logger.info("mail for a user without a mail key was refused")
+        raise UnknownRecipient()
+    return Recipient(alias_id=row[0], user_id=row[1], public_key=bytes(row[2]), key_id=row[3])
+
+
+# --------------------------------------------------------------------------- ingest
+
+
+def _dedupe_hash(message_id: str) -> str:
+    # Keyed from the FIRST SECRETS_KEY entry. Rotating it (putting a new key first) changes every
+    # hash, so a sender's retry of mail stored before the rotation is no longer recognised as a duplicate.
+    first = settings.secrets_key.split(",")[0].strip()
+    key = HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=b"paisa-mail-msgid-v1").derive(first.encode())
+    return hmac.new(key, message_id.strip().encode("utf-8", "replace"), hashlib.sha256).hexdigest()
+
+
+def _seal_parts(public_key: bytes, message_id: uuid.UUID, meta: dict, raw: bytes) -> tuple[bytes, bytes]:
+    meta_bytes = json.dumps(meta, ensure_ascii=False).encode("utf-8")
+    return (
+        crypto.seal(public_key, message_id, crypto.PART_META, meta_bytes),
+        crypto.seal(public_key, message_id, crypto.PART_RAW, gzip.compress(raw)),
+    )
+
+
+async def ingest_raw(
+    session: AsyncSession, rcpt: str, raw: bytes, *, source: Literal["smtp", "cloudflare"]
+) -> IngestResult:
+    """Store one received message for the recipient's user. Commits.
+
+    Raises MailDisabled, UnknownRecipient or TooLarge. A message whose Message-ID the user
+    already has returns ``IngestResult(duplicate=True)`` and stores nothing.
+    """
+    if not mail_enabled():
+        raise MailDisabled()
+    recipient = await resolve_recipient(session, rcpt)
+    if len(raw) > settings.mail_max_bytes:
+        raise TooLarge()
+
+    parsed = await asyncio.to_thread(parsing.parse_mail, raw, settings.max_attachment_bytes)
+    id_hash = _dedupe_hash(parsed.message_id) if parsed.message_id else None
+    if id_hash is not None:
+        seen = await session.execute(
+            select(InboxMessage.id).where(InboxMessage.user_id == recipient.user_id, InboxMessage.message_id_hash == id_hash)
+        )
+        if seen.first() is not None:
+            return IngestResult(duplicate=True)
+
+    message_id = uuid.uuid4()
+    confirmation = parsing.is_gmail_confirmation(parsed)
+    meta = {
+        "from": parsed.from_,
+        "to": parsed.to,
+        "subject": parsed.subject,
+        "date": parsed.date,
+        "snippet": parsing.snippet(parsed.body),
+        "attachments": [{"name": n, "content_type": c, "size": len(b)} for n, c, b in parsed.attachments],
+        "special": {"gmail_confirmation": parsing.gmail_confirmation(parsed)} if confirmation else None,
+    }
+    meta_sealed, raw_sealed = await asyncio.to_thread(_seal_parts, recipient.public_key, message_id, meta, raw)
+
+    task: AITask | None = None
+    if not confirmation:
+        task = await ai_service.build_email_task(
+            recipient.user_id,
+            parsed.from_[:MAX_AI_FROM] or "unknown",
+            parsed.subject[:MAX_AI_SUBJECT],
+            parsed.body[:MAX_AI_BODY],
+            [(name, data) for name, _ctype, data in parsed.attachments],
+            encrypt=True,
+        )
+    inbox = InboxMessage(
+        id=message_id,
+        user_id=recipient.user_id,
+        alias_id=recipient.alias_id,
+        size_bytes=len(raw),
+        key_id=recipient.key_id,
+        kind="forwarding_confirmation" if confirmation else "mail",
+        meta_sealed=meta_sealed,
+        raw_sealed=raw_sealed,
+        message_id_hash=id_hash,
+        ai_task_id=task.id if task is not None else None,
+        status="queued" if task is not None else "ignored",
+    )
+    try:
+        if task is not None:
+            session.add(task)
+            await session.flush()  # the task row first: inbox_messages.ai_task_id references it
+        session.add(inbox)
+        await session.commit()
+    except IntegrityError:
+        await session.rollback()
+        if task is not None:
+            await ai_service.discard_email_files(task.id)
+        if id_hash is not None:  # lost a race against the same Message-ID arriving twice
+            return IngestResult(duplicate=True)
+        raise
+    except BaseException:
+        await session.rollback()
+        if task is not None:
+            await ai_service.discard_email_files(task.id)
+        raise
+    logger.info("mail stored via %s (%s)", source, inbox.kind)
+    return IngestResult(duplicate=False, message_id=message_id, kind=inbox.kind)
+
+
+# --------------------------------------------------------------------------- aliases
+
+
+async def _lock_user(session: AsyncSession, user_id: uuid.UUID) -> None:
+    await session.execute(select(User.id).where(User.id == user_id).with_for_update())
+
+
+async def _active_alias(session: AsyncSession, user_id: uuid.UUID) -> MailAlias | None:
+    return (
+        await session.execute(select(MailAlias).where(MailAlias.user_id == user_id, MailAlias.revoked_at.is_(None)))
+    ).scalar_one_or_none()
+
+
+async def _insert_alias(session: AsyncSession, user_id: uuid.UUID) -> MailAlias:
+    for _ in range(10):
+        alias = MailAlias(
+            user_id=user_id, local_part="".join(secrets.choice(ALIAS_ALPHABET) for _ in range(ALIAS_LENGTH))
+        )
+        try:
+            async with session.begin_nested():
+                session.add(alias)
+                await session.flush()
+        except IntegrityError:  # the random local part collided; draw another
+            continue
+        return alias
+    raise RuntimeError("could not allocate a mail alias")
+
+
+async def get_or_create_alias(session: AsyncSession, user_id: uuid.UUID) -> MailAlias:
+    alias = await _active_alias(session, user_id)
+    if alias is not None:
+        return alias
+    await _lock_user(session, user_id)  # two first requests must not both create one
+    alias = await _active_alias(session, user_id)
+    if alias is None:
+        alias = await _insert_alias(session, user_id)
+    await session.commit()
+    return alias
+
+
+async def rotate_alias(session: AsyncSession, user_id: uuid.UUID) -> MailAlias:
+    """Revoke the active alias (mail to it is refused from now on) and issue a new one."""
+    await _lock_user(session, user_id)
+    await session.execute(
+        update(MailAlias)
+        .where(MailAlias.user_id == user_id, MailAlias.revoked_at.is_(None))
+        .values(revoked_at=datetime.now(timezone.utc))
+    )
+    alias = await _insert_alias(session, user_id)
+    await session.commit()
+    return alias
+
+
+# --------------------------------------------------------------------------- Inbox listing
+
+
+class MessageNotFound(Exception):
+    """Missing, or owned by another user (404)."""
+
+
+class MessageLocked(Exception):
+    """Sealed to a key the user no longer has (410)."""
+
+
+_UNLINKED_SUMMARY = {
+    "pdf_locked": "Needs a password",
+    "no_account_match": "No matching account",
+    "ambiguous_account_match": "No matching account",
+    "no_account": "No matching account",
+    "not_transaction": "Not a transaction",
+    "holdings_statement": "Statement ready to review in Portfolio",
+}
+
+
+def outcome_of(task: AITask | None) -> dict | None:
+    if task is None:
+        return None
+    result = task.parsed_result or {}
+    return {
+        "task_status": task.status,
+        "unlinked_reason": result.get("unlinked_reason"),
+        "linked_transaction_id": task.linked_transaction_id,
+        "matched_transaction_id": task.matched_transaction_id,
+        "holding_import_ids": [str(i) for i in result.get("holding_import_ids", [])],
+    }
+
+
+def summary_of(kind: str, status: str, task: AITask | None) -> str:
+    if kind == "forwarding_confirmation":
+        return "Gmail forwarding confirmation"
+    if task is None:
+        return "Stored"
+    if task.status in ("queued", "processing"):
+        return "Waiting to be processed" if task.status == "queued" else "Processing"
+    if task.status == "failed":
+        return "Processing failed"
+    if task.linked_transaction_id is not None:
+        return "Transaction created"
+    if task.matched_transaction_id is not None:
+        return "Matched to an existing transaction"
+    reason = (task.parsed_result or {}).get("unlinked_reason")
+    if reason:
+        return _UNLINKED_SUMMARY.get(reason) or REASON_TEXT.get(reason, reason)
+    return "Processed"
+
+
+async def list_messages(
+    session: AsyncSession, user: User, before: tuple[datetime, uuid.UUID] | None, limit: int
+) -> tuple[list[tuple[InboxMessage, AITask | None]], tuple[datetime, uuid.UUID] | None]:
+    """One page, newest first, plus the keyset cursor (received_at, id) of the next page or None.
+
+    The (possibly 25 MiB) raw_sealed column is never loaded here."""
+    limit = max(1, min(limit, 100))
+    stmt = (
+        select(InboxMessage, AITask)
+        .options(defer(InboxMessage.raw_sealed))
+        .outerjoin(AITask, AITask.id == InboxMessage.ai_task_id)
+        .where(InboxMessage.user_id == user.id)
+        .order_by(InboxMessage.received_at.desc(), InboxMessage.id.desc())
+        .limit(limit + 1)
+    )
+    if before is not None:
+        stmt = stmt.where(tuple_(InboxMessage.received_at, InboxMessage.id) < tuple_(*before))
+    rows = [(m, t) for m, t in (await session.execute(stmt)).all()]
+    has_more = len(rows) > limit
+    rows = rows[:limit]
+    cursor = (rows[-1][0].received_at, rows[-1][0].id) if has_more and rows else None
+    return rows, cursor
+
+
+async def get_raw_sealed(session: AsyncSession, user: User, message_id: uuid.UUID) -> bytes:
+    row = (
+        await session.execute(
+            select(InboxMessage.key_id, InboxMessage.raw_sealed).where(
+                InboxMessage.id == message_id, InboxMessage.user_id == user.id
+            )
+        )
+    ).first()
+    if row is None:
+        raise MessageNotFound()
+    if row[0] != user.mail_key_id:
+        raise MessageLocked()
+    return bytes(row[1])
+
+
+async def delete_message(session: AsyncSession, user: User, message_id: uuid.UUID) -> None:
+    result = await session.execute(
+        delete(InboxMessage).where(InboxMessage.id == message_id, InboxMessage.user_id == user.id)
+    )
+    await session.commit()
+    if result.rowcount != 1:
+        raise MessageNotFound()
+
+
+async def delete_all_messages(session: AsyncSession, user: User) -> None:
+    await session.execute(delete(InboxMessage).where(InboxMessage.user_id == user.id))
+    await session.commit()

@@ -1,132 +1,182 @@
-# NEXT_TASK.md — Phase 11.1: One-command install, proxy-aware client IP, setup questions
+# NEXT_TASK.md — Phase 12.1: Mail receiver, per-user keys, encrypted mail store (backend)
 
-> Ephemeral. Overwritten on every handoff. Read `PROJECT_STATE.md` first. Phase 11 (`b82532e`) added `setup.sh`, the production `docker-compose.yml`, the login rate limiter (`backend/app/auth/ratelimit.py`), uvicorn `--proxy-headers`, and `nginx.conf` `real_ip` from `172.28.0.1`. Read those, plus `README.md` §Self-hosting and `.env.example`.
+> Ephemeral. Overwritten on every handoff. Read `PROJECT_STATE.md` first (Phases 11 and 11.1 rows). Then read `backend/app/auth/service.py` (`set_password`, `change_credentials`, login), `backend/app/admin/service.py`, `backend/app/ai/service.py` (`enqueue_email`, the worker's email path near `json.loads(task.raw_input …)`, `_chain_receipts`), `backend/app/secrets/crypto.py` (MultiFernet from `SECRETS_KEY`), `backend/app/ai/worker_main.py`, `docker-compose.yml`, `nginx.conf`, `setup.sh`.
 
 ## Setup
 
-Work in `.worktrees/phase-11-1` on branch `phase-11-1`, created from `main` with `git worktree add .worktrees/phase-11-1 -b phase-11-1 main`.
+Work in `.worktrees/phase-12-1` on branch `phase-12-1`, created from `main` with `git worktree add .worktrees/phase-12-1 -b phase-12-1 main`.
 
 - **Backend:** create the venv first: `cd backend && python3.12 -m venv .venv && .venv/bin/pip install -q -r requirements.txt -r requirements-dev.txt`. Then `.venv/bin/pytest -q` against `localhost:5432` (`paisa_test`). Before EVERY pytest invocation wait until `pgrep -f 'bin/[p]ytest'` is empty.
-- **Frontend:** `npm ci && npm run build`.
-- **Docker:** you may run `docker compose config` with throwaway env files to check the compose files. Do not run `up`, `build` or anything that starts containers or touches the running `paisa-*` stack.
-- **Dependencies:** no new Python or npm runtime dependencies. The bundled Caddy uses the official `caddy:2-alpine` image; pin it by digest the way `llm` is pinned, if you can resolve the digest without pulling. Otherwise pin the tag `caddy:2.8-alpine` and say so.
+- **Docker:** only `docker compose config` with throwaway env files. Never `up`, `build`, `pull` or `run`. Never touch the running `paisa-*` containers or the real `.env`.
+- **Dependencies:** one new runtime dependency is approved: `aiosmtpd==1.4.6` in `requirements.txt`. All crypto uses `cryptography`, which is already installed.
+- **Scope:** backend only. The frontend, the `setup.sh` mail question, the Cloudflare Worker and the guides are Phase 12.2. Do not build them, but build every API they need.
 
 ## Owner decisions (2026-12-08)
 
-- One command installs and runs everything: `curl -fsSL https://raw.githubusercontent.com/<owner>/paisa/<ref>/install.sh | sh`. The repo will be public on GitHub. The owner sets up GitHub, so keep the repo URL in one variable at the top of `install.sh` (`PAISA_REPO`, placeholder `https://github.com/OWNER/paisa.git`) and allow overrides via env `PAISA_REPO` / `PAISA_REF`.
-- The script asks every question, stores each answer in `.env`, and prints a link to a pre-written guide in the repo (`docs/selfhost/*.md`) for anything the user must do outside paisa.
-- **Client IP for rate limiting** comes from two questions:
-  - "Is the site behind the Cloudflare proxy?" (yes/no)
-  - "Which reverse proxy is in front of paisa?"
-  - **If none:** the limiter keys on the address the request came from. **If Cloudflare and/or a reverse proxy:** trust forwarded headers only from those hops.
+- Mail ingestion must be self-contained: an SMTP receiver container in the stack (compose profile `mail`). Cloudflare Email Workers are an optional alternative that POSTs raw mail to the app.
+- Each user forwards mail (a Gmail or Outlook forwarding rule, ideally filtered to financial senders) to a random alias at the server's mail domain. The alias is not the username.
+- Every received mail is kept, encrypted to the user: the server encrypts with the user's public key on arrival; the private key is wrapped by a key derived from the login password and unwrapped in the browser (12.2).
+- The app still parses each mail at arrival, in memory, and keeps what it produces (transactions etc.) as today.
+- **A password reset by the admin creates a new key pair; mail sealed to the old key becomes unreadable. This is intended. No recovery key.** A password change by the user (who knows the current password) keeps the key and re-wraps it.
+- Anything pending (locked PDFs, review items) must never depend on the sealed mail.
+- The Gmail forwarding confirmation email is shown to the user as a special Inbox card (12.2), with the code and link extracted at arrival.
 
 ## Rulings
 
-- **I1. Trusted proxies, one setting.**
-  - **`.env` keys:**
-    - `PROXY_MODE` = `none` | `caddy` (bundled) | `host` (own proxy on this host) | `docker` (own proxy in another container) | `custom`.
-    - `TRUSTED_PROXIES`: comma-separated IPs/CIDRs.
-    - `BEHIND_CLOUDFLARE` = `true` | `false`.
-  - **What `setup.sh` derives:**
-    - `none`: `TRUSTED_PROXIES` empty.
-    - `caddy`: the bundled Caddy's fixed address `172.28.0.10`.
-    - `host`: the gateway `172.28.0.1`.
-    - `docker`: ask the user for the proxy container's IP or subnet. Default to the gateway, and explain in the guide how to attach the proxy to `paisa-network` instead.
-    - `custom`: ask for IPs/CIDRs.
-  - **Cloudflare:** when `BEHIND_CLOUDFLARE=true`, the script downloads `https://www.cloudflare.com/ips-v4` and `https://www.cloudflare.com/ips-v6`, validates each line as a CIDR, and writes them to `TRUSTED_PROXIES_CF`. On download failure it falls back to a list embedded in the script (current ranges, with a comment saying when they were copied) and warns.
-  - **nginx** gets its trust list from the env at container start, via the official image's `/etc/nginx/templates/*.template` envsubst support.
-    - Turn the `real_ip` part into a generated include: a small entrypoint script in `/docker-entrypoint.d/` writes `set_real_ip_from` lines from `TRUSTED_PROXIES` plus `TRUSTED_PROXIES_CF`, validating each entry against an IPv4/IPv6 CIDR regex and skipping invalid ones with a warning.
-    - With an empty list, write no `set_real_ip_from`. nginx then passes the real peer address as `X-Forwarded-For` to the backend.
-    - Keep `real_ip_header X-Forwarded-For; real_ip_recursive on;`.
-    - Cloudflare also appends to `X-Forwarded-For`, so the recursive walk through trusted hops reaches the client.
-  - **Bundled Caddy:** in its Caddyfile, when `BEHIND_CLOUDFLARE=true`, set `servers { trusted_proxies static <cf ranges> }` so Caddy keeps the client address in `X-Forwarded-For`.
-  - **uvicorn** stays `--forwarded-allow-ips` = the paisa-network subnet. Only nginx (and the bundled Caddy) talk to the backend inside it, and the backend is not published in production.
-- **I2. Limiter fallback.** When the resolved client IP equals the paisa-network gateway (`172.28.0.1`, configurable as `DOCKER_GATEWAY_IP`) and `PROXY_MODE=none`, skip the per-IP rate limit for that request and log a warning once per process. With no proxy, visitors on Docker Desktop and IPv6 visitors through docker-proxy all appear as the gateway, so one shared bucket would let anyone lock everyone out. Test both branches.
-- **I3. Bundled Caddy (compose profile `caddy`).**
-  - **Service `caddy`:**
-    - `ipv4_address: 172.28.0.10` on `paisa-network`;
-    - ports `80:80`, `443:443` and `443:443/udp`;
-    - volumes `caddy_data` and `caddy_config`;
-    - a `Caddyfile` generated from env. It is either a tiny template rendered by Caddy's own `{$ENV}` placeholders, which Caddy supports natively and is preferred, or one written by `setup.sh`.
-    - The site address is `PAISA_DOMAIN`, with `reverse_proxy frontend:3000`.
-  - With the `caddy` profile, the frontend should not be published. Use `PAISA_BIND=127.0.0.1`, written by `setup.sh`.
-  - The `--profile` value comes from `COMPOSE_PROFILES` in `.env`, so a plain `docker compose up -d` later starts the same set.
-- **I4. Health and `--wait`.** Add healthchecks so `docker compose up -d --wait` works:
-  - backend: GET `/health`;
-  - frontend: nginx serves `/`;
-  - ai-worker: can be "process alive" or none, if `--wait` tolerates it; check compose semantics and document the choice.
-  - Use what is in the images (`wget` in alpine, python in backend). No new packages.
-- **I5. `setup.sh` becomes the complete installer-runner** (POSIX `sh`, idempotent, never prints secrets).
-  - Prompts read from `/dev/tty`, so they work under `curl | sh`. With no tty, use the defaults or existing `.env` values, and fail clearly if a required answer is missing.
-  - **Preflight:**
-    - `docker` installed and the daemon reachable;
-    - `docker compose` v2.17 or later (for `--wait`);
-    - `openssl` present.
-    - On failure, print the exact problem and a link to Docker's install page.
-  - **Questions, in order.** Each stores its answer in `.env` and prints the matching guide path/URL (built from `PAISA_REPO` and `PAISA_REF` when they are set, otherwise the relative `docs/selfhost/...` path):
-    1. Public URL, which becomes `CORS_ORIGINS` and `PAISA_DOMAIN` (host part).
-    2. "Is the site behind the Cloudflare proxy?" Guide: `docs/selfhost/cloudflare.md`.
-    3. "Which reverse proxy?", with the I1 options:
-       - bundled Caddy: guide `proxy-caddy-bundled.md`;
-       - own on this host: `proxy-host.md`, covering nginx, Caddy and HAProxy snippets;
-       - Docker NPM/Traefik: `proxy-docker.md`;
-       - none: `proxy-none.md`, which explains the I2 limit.
-    4. "Run the local LLM on this machine (needs about 4 GB RAM, downloads about 2.5 GB once)?"
-       - **Yes:** add the `llm` profile and set the `openai_compat` and `vlm` OCR values exactly as the commented block in `.env.example` shows. Guide: `llm-local.md`.
-       - **No:** ask for the OpenAI-compatible base URL, the API key (hidden input) and the model name. Set `LLM_BACKEND=openai_compat`; OCR stays the default. Guide: `llm-remote.md`.
-    5. Admin password (hidden; blank = random), as now.
-    6. Keep the Phase 12 marker comment for the mail question.
-  - **Re-runs** show the current answers and offer:
-    1. keep and restart;
-    2. change answers;
-    3. update (`git pull` of the pinned ref when it is a git checkout) and restart.
-    - Never change `POSTGRES_PASSWORD` or `DATABASE_URL` of an existing `.env`.
-  - **Quoting:** user-entered values (URL, API key, model, admin password) are written single-quoted and reject `'` or a newline, as now.
-  - **Run:** `docker compose up -d --build --wait` with `COMPOSE_PROFILES` from `.env`. On failure, print `docker compose ps` and the last 50 lines of the failing service's logs, then exit non-zero.
-  - **On success, print:**
-    - the URL;
-    - username `admin` and the generated password, read from the backend logs banner, only on first install;
-    - "you must change it at first login";
-    - the guides relevant to the answers.
-- **I6. `install.sh`** (repo root, POSIX `sh`), the `curl | sh` entry point.
-  - Preflight `git`, or fall back to downloading the GitHub tarball of `PAISA_REF` with `curl` and `tar`.
-  - Clone or update into `${PAISA_DIR:-$HOME/paisa}` at `PAISA_REF` (default: a tag variable `PAISA_DEFAULT_REF`, placeholder `main` with a comment telling the owner to pin it to a release tag).
-  - Then `exec sh ./setup.sh </dev/tty`.
-  - Refuses to run as root unless `PAISA_ALLOW_ROOT=1`. Docker group membership is enough; if docker needs sudo, say so.
-  - The whole body is wrapped in a function called on the last line, so a truncated download cannot run a partial script.
-- **I7. Docs.**
-  - `docs/selfhost/` gets these files:
-    - `README.md` (index);
-    - `cloudflare.md`;
-    - `proxy-caddy-bundled.md`, `proxy-host.md`, `proxy-docker.md`, `proxy-none.md`;
-    - `llm-local.md`, `llm-remote.md`;
-    - `backups.md`: DB dump command; keep `.env` and `SECRETS_KEY` apart from DB backups.
-  - Each is short and task-focused: what to do outside paisa, with copy-paste snippets.
-    - `proxy-host.md` shows that nginx needs `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`, that Caddy and HAProxy (`option forwardfor`) send it by default, and that the proxy should target `127.0.0.1:3000`.
-    - `proxy-docker.md` covers NPM and Traefik: attach to `paisa-network`, or enter its IP; both forward XFF by default.
-  - The main README's Self-hosting section becomes the one-liner, a "download, read, then run" alternative, and a link to `docs/selfhost/README.md`. Mention that the `curl | sh` URL should be pinned to a tag.
-- **I8. Tests.**
-  - **Backend:** the I2 skip/no-skip cases, and the limiter keying on the forwarded IP when it comes from a trusted proxy (existing tests may cover part).
-  - **nginx entrypoint script:** test it with plain `sh` in a temp dir by exporting the env vars and asserting the generated include. Invalid entries are skipped, and an empty list gives no `set_real_ip_from`. A small Python test that runs the script with `subprocess` is fine.
-  - **`setup.sh`:**
-    - add a non-interactive mode for tests (`PAISA_NONINTERACTIVE=1` plus env answers such as `PAISA_PROXY_MODE` and `PAISA_LLM=remote`);
-    - test that `.env` gets the right keys for at least: none / no CF / remote LLM, and caddy / CF (with a stubbed CF download via `PAISA_CF_IPS_FILE`) / local LLM;
-    - test that a re-run keeps the DB password;
-    - skip the final `docker compose up` via `PAISA_SKIP_UP=1`.
-  - **Static checks:** `sh -n` and `dash -n` on both scripts, and `docker compose config` for profiles none, caddy and llm with throwaway env.
+- **M1. Crypto format v1** (module `app/mail/crypto.py`, pure functions, no DB). The browser must be able to do all of this with WebCrypto alone (PBKDF2, AES-GCM, X25519, HKDF), so use exactly these primitives:
+  - **User key pair:** X25519.
+    - The public key is stored raw (32 bytes).
+    - The private key is serialised as PKCS#8 DER (WebCrypto imports X25519 private keys as `pkcs8`).
+  - **Wrapping:**
+    - `KEK = PBKDF2-HMAC-SHA256(password UTF-8, salt=16 random bytes, iterations=600_000, length=32)`.
+    - `wrapped = nonce(12) || AES-256-GCM(KEK, nonce, pkcs8, aad=b"paisa-key-v1|" + key_id.bytes)`.
+    - Store `salt`, `iterations`, `key_id` (UUID) and `wrapped`.
+  - **Sealing a message part:**
+    - Generate an ephemeral X25519 key pair; `shared = X25519(eph_priv, user_pub)`.
+    - `k = HKDF-SHA256(shared, salt=eph_pub || user_pub, info=b"paisa-mail-v1", length=32)`.
+    - `sealed = b"\x01" || eph_pub(32) || nonce(12) || AES-256-GCM(k, nonce, plaintext, aad=b"paisa-mail-v1|" + message_id.bytes + b"|" + part_name)`.
+    - `part_name` is `b"meta"` or `b"raw"`.
+  - **Functions:**
+    - `generate_user_key(password) -> KeyBundle`;
+    - `unwrap_private_key(bundle, password) -> X25519PrivateKey`, raising `WrongKeyPassword`;
+    - `rewrap(bundle, old_password, new_password) -> KeyBundle` (same `key_id`);
+    - `seal(user_pub, message_id, part_name, plaintext) -> bytes`;
+    - `open_sealed(priv, message_id, part_name, sealed) -> bytes`, used by tests and as the reference.
+  - **Test vector:** commit `backend/tests/fixtures/mail_crypto_vector.json`, generated by a small script `backend/scripts/make_mail_vector.py` (commit the script too). It holds:
+    - a fixed password, salt, iterations (use 600000), `key_id` and wrapped key;
+    - a public key;
+    - one sealed `meta` and one sealed `raw` part, with their `message_id` and expected plaintexts (base64).
+    - A test re-opens the vector with the Python code. Phase 12.2's JS must open the same vector.
+- **M2. Schema** (one migration, frozen SQL style).
+  - **New `users` columns:**
+    - `mail_key_id` UUID NULL;
+    - `mail_public_key` BYTEA NULL;
+    - `mail_key_wrapped` BYTEA NULL;
+    - `mail_key_salt` BYTEA NULL;
+    - `mail_key_iterations` INT NULL.
+  - **`mail_aliases` table:**
+    - columns: `id`, `user_id` (FK cascade), `local_part` String(32) unique, `created_at`, `revoked_at` NULL;
+    - one active alias per user, enforced by a partial unique index on `user_id WHERE revoked_at IS NULL`.
+  - **`inbox_messages` table:**
+    - `id` UUID (also used in the AAD);
+    - `user_id` (FK cascade); `alias_id` (FK `mail_aliases`, cascade);
+    - `received_at`; `size_bytes`;
+    - `key_id` UUID: the user's key at sealing time;
+    - `kind` enum: `forwarding_confirmation`, `mail`;
+    - `meta_sealed` BYTEA; `raw_sealed` BYTEA;
+    - `message_id_hash` String(64) NULL, unique per user: HMAC-SHA256 of the Message-ID header, keyed by a key derived from `SECRETS_KEY`, used to drop duplicates;
+    - `ai_task_id` (FK `ai_tasks`, SET NULL); `status` enum: `stored`, `queued`, `processed`, `ignored`, `failed`;
+    - index (`user_id`, `received_at` desc).
+  - **Plaintext columns stop at the ones listed above.** Sender, subject, body and attachment names exist only inside the sealed parts.
+- **M3. Key lifecycle** (hook into `set_password` and login).
+  - **Admin create and register:** generate the key with the initial password. A user created with a temporary password gets a key wrapped by it; the forced change re-wraps it.
+  - **`change_credentials` with the correct current password:** `rewrap` (same `key_id`). If the user has no key yet, generate one.
+  - **Admin `reset-password`:** generate a NEW key (new `key_id`) wrapped by the temporary password. Old messages keep the old `key_id` and become "locked".
+  - Change the `set_password` signature as needed (e.g. pass `old_password: str | None`); keep it the single place.
+  - **Login with no key yet** (existing users and the bootstrap admin): generate one from the password just verified, then commit.
+  - **Login response:** `TokenOut` gains `mail_key: {key_id, wrapped, salt, iterations} | null`, base64. Only the wrapped form is ever sent; that is safe, since unwrapping needs the password. Also `GET /mail/key` returns the same, for an "unlock" prompt after a browser reload (12.2).
+  - The private key and KEK exist only in local variables during these calls. They are never logged, stored or returned.
+- **M4. Ingest service** (`app/mail/service.py`): `ingest_raw(session, rcpt: str, raw: bytes, *, source: "smtp"|"cloudflare") -> IngestResult`.
+  - **Checks:**
+    - `MAIL_DOMAIN` is set and `secrets_enabled()` is true (mail needs `SECRETS_KEY`); otherwise `MailDisabled`.
+    - The recipient domain equals `MAIL_DOMAIN`, case-insensitive. The local part matches an active alias (ignore any `+tag`), else `UnknownRecipient`. A revoked alias is unknown.
+    - Size at most `MAIL_MAX_BYTES` (default 26214400), else `TooLarge`.
+    - A user with no key yet (never logged in since the upgrade) is `UnknownRecipient` too. Log it, never the address.
+  - **Parse** with `email.parser.BytesParser(policy=policy.default)`:
+    - from, to, subject, date, Message-ID;
+    - the text body: prefer `text/plain`, else an HTML-to-text pass using the stdlib `html.parser` (strip scripts and styles);
+    - attachments: `application/pdf`, `image/*`, `.xlsx`, `.csv` (names, bytes, content types), capped like `MAX_ATTACHMENT_BYTES`.
+  - **Dedupe:** if `message_id_hash` exists for the user, return `Duplicate` and store nothing.
+  - **Forwarding confirmation:** From `forwarding-noreply@google.com` and a subject containing "Forwarding Confirmation". Extract the confirmation code (digits after "Confirmation code:") and the first `https://mail.google.com/...` or `https://mail-settings.google.com/...` link. `kind = forwarding_confirmation`, status `ignored`, no AI task.
+  - **Sealing:** `meta` is JSON `{from, to, subject, date, snippet (first 200 chars of the text body), attachments: [{name, content_type, size}], special: {gmail_confirmation: {code, link}} | null}`. `raw` is the gzip of the original bytes.
+  - **Otherwise:**
+    - create the email AI task through a refactor of `enqueue_email` that accepts already-decoded parts (keep the HTTP path working unchanged);
+    - set `inbox_messages.ai_task_id`, status `queued`.
+  - **Encrypted `raw_input` for mail-origin tasks:** the task's `raw_input` is the existing JSON, Fernet-encrypted with the secrets MultiFernet and prefixed `enc:v1:`.
+    - The worker decrypts transparently when the prefix is present.
+    - When the task reaches a terminal state, set `raw_input = NULL` for tasks whose `raw_input` started with `enc:v1:`. Keep the encrypted form on `failed` so a retry stays possible. Also set the inbox message status to `processed` or `failed`.
+    - Attachments written to disk follow today's rules: chained receipts keep their files, investment statements are deleted after parsing, locked PDFs stay until unlocked. Additionally, delete the task's attachment directory after completion when nothing references it (no `Receipt` or `HoldingImport` row points into it).
+  - **One transaction per mail:** seal, insert the message, insert the task.
+- **M5. SMTP receiver** (`app/mail/smtp_server.py`, `python -m app.mail.smtp_server`).
+  - aiosmtpd `Controller` (or `SMTP` on a running loop) listening on `0.0.0.0:2525`.
+  - **Handler:**
+    - `handle_RCPT`: accept only addresses that `ingest`'s recipient check accepts (one DB lookup), else `550 5.1.1 No such user`. At most 5 recipients.
+    - `handle_DATA`: call `ingest_raw` once per accepted recipient, then answer `250`. Map `TooLarge` to `552`, `MailDisabled` to `421`, and an unexpected error to `451` (temporary, so the sender retries). Log by exception class only.
+    - Announce `SIZE` = `MAIL_MAX_BYTES`. Set `data_size_limit`.
+  - **STARTTLS:** use `MAIL_TLS_CERT` and `MAIL_TLS_KEY` (paths) when set. Otherwise generate a self-signed cert for `MAIL_DOMAIN` once into `DATA_DIR/mail/` with `cryptography`, so senders can use opportunistic TLS. TLS is offered, not required.
+  - **Rate limit** per peer IP: 200 messages an hour, in memory, bounded like the login limiter. Answer `421` when exceeded.
+  - **Compose service `mail`:**
+    - profile `mail`, same image as backend, command above;
+    - ports `"${MAIL_SMTP_PORT:-25}:2525"`;
+    - env: DB vars, `MAIL_DOMAIN`, `SECRETS_KEY`, `MAIL_MAX_BYTES`, `MAIL_TLS_CERT`, `MAIL_TLS_KEY`, `DATA_DIR`, `MAX_ATTACHMENT_BYTES`;
+    - `data_volume` mounted;
+    - `restart: unless-stopped`; depends on postgres healthy;
+    - a healthcheck that connects to 2525 (python one-liner).
+    - Add the new env keys to `.env.example` with comments. Do not add the `setup.sh` question (12.2), but leave the marker.
+- **M6. Cloudflare inbound endpoint:** `POST /mail/inbound`.
+  - Not behind user auth. It requires header `X-Paisa-Inbound-Token` equal to `MAIL_INBOUND_TOKEN` (constant-time compare). Missing or empty config gives 404, as if the endpoint did not exist.
+  - Query or header `rcpt`; body = the raw RFC 822 bytes (`Content-Type: message/rfc822` or `application/octet-stream`). Stream-read with the size cap.
+  - **Responses:** 202 accepted, 200 duplicate, 404 unknown recipient (Cloudflare can then reject), 413 too large, 503 mail disabled.
+  - nginx: a `location = /api/mail/inbound` with `client_max_body_size 26m` (the general 25m stays), proxied like `/api/`.
+- **M7. User API** (`app/mail/router.py`, prefix `/mail`, `get_active_user`).
+  - **`GET /mail/address`:** returns `{address, local_part, domain, enabled}`.
+    - Creates the alias on first call: 10 chars from `[a-z0-9]` via `secrets`, retry on collision.
+    - `enabled` reflects M4's mail-enabled check.
+    - When mail is disabled, return `enabled: false` and no address.
+  - **`POST /mail/address/rotate`:** revoke the active alias and create a new one; mail to the old one is rejected from then on.
+  - **`GET /mail/key`:** the wrapped bundle, or `null`.
+  - **`GET /mail/messages?before=<received_at iso>&limit=50`:** newest first, at most 100. Each item has:
+    - `id`, `received_at`, `size_bytes`, `kind`, `status`;
+    - `locked` (`key_id != user.mail_key_id`);
+    - `meta_sealed` (base64; omitted when locked);
+    - an `outcome` derived from the linked AI task: `{task_status, unlinked_reason, linked_transaction_id, matched_transaction_id, holding_import_ids}`, plus a short human `summary` string such as "Transaction created", "Matched to an existing transaction", "Statement ready to review in Portfolio", "Needs a password", "No matching account", "Not a transaction", "Duplicate", "Gmail forwarding confirmation". Reuse existing unlinked-reason wording where it exists.
+  - **`GET /mail/messages/{id}/raw`:** `{raw_sealed}` (base64), 404 for other users, 410 when locked.
+  - **`DELETE /mail/messages/{id}`:** 204.
+  - **`DELETE /mail/messages`:** body `{confirm: "delete all"}`, deletes all of the user's messages; 204.
+  - **`GET /auth/config`** adds `mail_enabled`.
+- **M8. Admin and user deletion:** existing cascades cover the new tables (verify). Rotating or deleting never touches AI tasks or transactions.
+- **M9. Tests** (`tests/test_phase_12_1.py`, plus fixtures):
+  - **Crypto:**
+    - wrap/unwrap round trip;
+    - wrong password gives `WrongKeyPassword`;
+    - rewrap keeps `key_id`;
+    - a tampered AAD (wrong `message_id` or part) fails;
+    - the committed vector opens.
+  - **Key lifecycle:**
+    - register and admin create get keys;
+    - change-credentials rewraps (same `key_id`, still opens the old message);
+    - admin reset gives a new `key_id`, and old messages list as `locked`, with 410 on raw;
+    - login generates a missing key;
+    - the login response carries `mail_key`.
+  - **Ingest:**
+    - unknown and revoked alias;
+    - `+tag` stripped;
+    - wrong domain;
+    - too large;
+    - disabled without `SECRETS_KEY` or `MAIL_DOMAIN`;
+    - duplicate Message-ID;
+    - Gmail confirmation (use a realistic sample; code and link extracted into sealed meta, no task);
+    - a bank alert email creates a task whose `raw_input` starts with `enc:v1:`, and after the worker processes it (mock providers) `raw_input` is NULL and the message is `processed` with an outcome summary;
+    - a PDF attachment flows into the existing pipeline;
+    - plaintext sender and subject appear nowhere in `inbox_messages` columns (scan the row's non-sealed values).
+  - **SMTP:**
+    - start the aiosmtpd server in-process on a random port;
+    - send with `smtplib` (unknown rcpt gives 550, a valid one gives 250 and stores a row, oversize gives 552);
+    - the rate limit;
+    - STARTTLS offered (self-signed generated in a tmp `DATA_DIR`).
+  - **Inbound endpoint:** token required, 404 when unconfigured, the response codes above.
+  - **API:** address create, idempotent and rotate; pagination; delete one; delete all with confirm; isolation between users.
   - The full suite stays green.
 
-## Out of scope
+## Out of scope (12.2 or later)
 
-- Mail (Phase 12).
-- Publishing to GitHub; the owner does that.
-- Kubernetes, Windows-native install (WSL is fine), and automatic OS package installation.
+- Inbox and connect-email UI, WebCrypto code, the `setup.sh` mail question, the Cloudflare Worker script, `docs/selfhost/mail-*.md`.
+- DKIM or SPF verification of forwarded mail.
+- Automatic retention or expiry.
+- Outlook-specific handling.
 
 ## Done when
 
-- All I-rulings are implemented and tested.
-- `pytest -q` is green and `npm run build` is clean.
-- Both scripts pass `sh -n` and `dash -n`.
+- All M-rulings are implemented and tested.
+- `pytest -q` is green; `docker compose config` is valid with and without the `mail` profile.
 - Report the files changed, the test summary line, and deviations with reasons.
-
-- **I9. Cloudflare detection only.** After the Public URL question, `setup.sh` resolves the host (getent/dig/python3/nslookup) and checks that every address is inside the Cloudflare ranges (same list as I1). If so, the Cloudflare question defaults to Yes ("Detected: the domain points to Cloudflare. Behind the Cloudflare proxy? [Y/n]"); otherwise it defaults to No. An unresolvable host warns "the domain does not resolve yet" and continues. No curl to the host, no third-party IP services. The reverse proxy is always asked (no detection). Non-interactive: explicit env answers win; detection runs only with `PAISA_DETECT=1`. Tests stub the resolver through PATH. Documented in `docs/selfhost/README.md`.
