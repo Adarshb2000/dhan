@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import Modal from '../components/ui/Modal.jsx'
 import * as reviewApi from '../api/review.js'
+import { approveAllStatement } from '../api/statements.js'
 import { listAccounts } from '../api/accounts.js'
 import { listCategories } from '../api/categories.js'
 import { listTags } from '../api/tags.js'
@@ -8,6 +9,7 @@ import AutoMergedCard from '../components/review/AutoMergedCard.jsx'
 import LockedDocuments from '../components/review/LockedDocuments.jsx'
 import ReceiptViewer from '../components/review/ReceiptViewer.jsx'
 import ReviewCard from '../components/review/ReviewCard.jsx'
+import StatementGroup from '../components/review/StatementGroup.jsx'
 import EmptyState from '../components/ui/EmptyState.jsx'
 import Skeleton from '../components/ui/Skeleton.jsx'
 import PullToRefresh from '../components/ui/PullToRefresh.jsx'
@@ -42,6 +44,7 @@ export default function Review() {
   const [viewer, setViewer] = useState(null)
   const [formOpen, setFormOpen] = useState({}) // item key -> edit/create form open (swipe disabled)
   const [confirmDiscard, setConfirmDiscard] = useState(null)
+  const [dirty, setDirty] = useState({}) // item key -> its edit form holds unsaved changes
   // Errors live here (not in the card) so they survive an optimistic removal that rolls back.
   const [errors, setErrors] = useState({})
   const [lockedKey, setLockedKey] = useState(0) // bumped by pull-to-refresh so the locked list reloads too
@@ -106,6 +109,44 @@ export default function Review() {
     [pending, refresh, toast],
   )
 
+  // Approve every pending row of one statement import: one request, the server decides which rows.
+  const approveStatement = useCallback(
+    async (group) => {
+      try {
+        const { approved } = await approveAllStatement(group.id)
+        setPending((list) => list.filter((i) => i.statement_import_id !== group.id))
+        haptic()
+        toast.success(`${approved} approved`)
+        refresh()
+      } catch (err) {
+        toast.fromError(err, 'Could not approve this statement.')
+        throw err
+      }
+    },
+    [refresh, toast],
+  )
+
+  // Rows created by a statement import are shown as one group per import; everything else as before.
+  const { groups, loose } = useMemo(() => {
+    const byImport = new Map()
+    const rest = []
+    for (const item of pending || []) {
+      if (item.kind === 'transaction' && item.statement_import_id) {
+        if (!byImport.has(item.statement_import_id)) {
+          byImport.set(item.statement_import_id, {
+            id: item.statement_import_id,
+            label: item.statement_label || 'Bank statement',
+            items: [],
+          })
+        }
+        byImport.get(item.statement_import_id).items.push(item)
+      } else {
+        rest.push(item)
+      }
+    }
+    return { groups: [...byImport.values()], loose: rest }
+  }, [pending])
+
   const undo = useCallback(
     async (item) => {
       await reviewApi.unmergeTask(item.task_id)
@@ -126,6 +167,39 @@ export default function Review() {
   }, [refreshCurrent])
 
   const openViewer = useCallback((taskId, transaction) => setViewer({ taskId, transaction }), [])
+
+  // One review card; a transaction card can be swiped (right approves, left discards).
+  function renderItem(item) {
+    const card = (
+      <ReviewCard
+        item={item}
+        accounts={accounts}
+        categories={categories}
+        tags={tags}
+        error={errors[keyOf(item)]}
+        onAct={act}
+        onViewReceipt={openViewer}
+        onModeChange={(open) => setFormOpen((f) => (Boolean(f[keyOf(item)]) === open ? f : { ...f, [keyOf(item)]: open }))}
+        onDirtyChange={(isDirty) => setDirty((d) => (Boolean(d[keyOf(item)]) === isDirty ? d : { ...d, [keyOf(item)]: isDirty }))}
+      />
+    )
+    // Swipe right approves, left discards (AI transactions only;
+    // the card's own buttons stay as the non-gesture path).
+    if (item.kind !== 'transaction') return <div key={keyOf(item)}>{card}</div>
+    return (
+      <SwipeActions
+        key={keyOf(item)}
+        fallback={false}
+        disabled={Boolean(formOpen[keyOf(item)])}
+        editLabel="Approve"
+        deleteLabel="Discard"
+        onEdit={() => act(item, (api) => api.approve(item.id), { optimistic: true, haptic: true }).catch(() => {})}
+        onDelete={() => setConfirmDiscard(item)}
+      >
+        {card}
+      </SwipeActions>
+    )
+  }
 
   return (
     <div className="page-container">
@@ -164,36 +238,17 @@ export default function Review() {
           )}
           {pending && pending.length > 0 && (
             <div className="review-list">
-              {pending.map((item) => {
-                const card = (
-                  <ReviewCard
-                    item={item}
-                    accounts={accounts}
-                    categories={categories}
-                    tags={tags}
-                    error={errors[keyOf(item)]}
-                    onAct={act}
-                    onViewReceipt={openViewer}
-                    onModeChange={(open) => setFormOpen((f) => (Boolean(f[keyOf(item)]) === open ? f : { ...f, [keyOf(item)]: open }))}
-                  />
-                )
-                // Swipe right approves, left discards (AI transactions only;
-                // the card's own buttons stay as the non-gesture path).
-                if (item.kind !== 'transaction') return <div key={keyOf(item)}>{card}</div>
-                return (
-                  <SwipeActions
-                    key={keyOf(item)}
-                    fallback={false}
-                    disabled={Boolean(formOpen[keyOf(item)])}
-                    editLabel="Approve"
-                    deleteLabel="Discard"
-                    onEdit={() => act(item, (api) => api.approve(item.id), { optimistic: true, haptic: true }).catch(() => {})}
-                    onDelete={() => setConfirmDiscard(item)}
-                  >
-                    {card}
-                  </SwipeActions>
-                )
-              })}
+              {groups.map((group) => (
+                <StatementGroup
+                  key={group.id}
+                  group={group}
+                  unsaved={group.items.filter((i) => dirty[keyOf(i)]).length}
+                  onApproveAll={approveStatement}
+                >
+                  {group.items.map((item) => renderItem(item))}
+                </StatementGroup>
+              ))}
+              {loose.map((item) => renderItem(item))}
             </div>
           )}
         </>

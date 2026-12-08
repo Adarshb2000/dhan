@@ -5,9 +5,11 @@ import { formatDate } from '../../utils/format.js'
 import { formatMoney } from '../../utils/money.js'
 import ReviewEditForm from './ReviewEditForm.jsx'
 
-const SOURCE_LABEL = { sms: 'SMS', email: 'Email', receipt: 'Receipt' }
+const SOURCE_LABEL = { sms: 'SMS', email: 'Email', receipt: 'Receipt', statement: 'Statement' }
 
 export function confidenceBand(confidence) {
+  // No confidence at all (a manual or statement row) is not "0%": show no badge.
+  if (confidence === null || confidence === undefined || confidence === '') return null
   const value = Number(confidence)
   if (!Number.isFinite(value)) return null
   if (value >= 0.97) return { tone: 'green', label: `${Math.round(value * 100)}%` }
@@ -114,12 +116,15 @@ function CreateForm({ item, accounts: allAccounts, onCreate, onCancel }) {
 // onAct(fn, opts): page-level wrapper that runs the API call, removes the item
 // (optimistically when opts.optimistic, rolling back on error), refreshes the
 // badge and re-throws failures so this card can show them inline.
-export default function ReviewCard({ item, accounts, categories, tags, error: serverError, onAct, onViewReceipt, onModeChange }) {
+export default function ReviewCard({ item, accounts, categories, tags, error: serverError, onAct, onViewReceipt, onModeChange, onDirtyChange }) {
   const { user } = useAuth()
   const [mode, setMode] = useState(null) // 'edit' | 'create'
   useEffect(() => {
     onModeChange?.(mode !== null)
-    return () => onModeChange?.(false)
+    return () => {
+      onModeChange?.(false)
+      onDirtyChange?.(false)
+    }
   }, [mode]) // eslint-disable-line react-hooks/exhaustive-deps
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -184,6 +189,7 @@ export default function ReviewCard({ item, accounts, categories, tags, error: se
           categories={categories}
           tags={tags}
           onCancel={() => setMode(null)}
+          onDirtyChange={onDirtyChange}
           onSaved={(result) => onAct(item, async () => result, {})}
         />
       )}

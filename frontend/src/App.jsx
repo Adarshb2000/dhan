@@ -14,6 +14,7 @@ import Budgets from './pages/Budgets.jsx'
 import Tags from './pages/Tags.jsx'
 import Splits from './pages/Splits.jsx'
 import Upload from './pages/Upload.jsx'
+import StatementImport from './pages/StatementImport.jsx'
 import Review from './pages/Review.jsx'
 import Processing from './pages/Processing.jsx'
 import More from './pages/More.jsx'
@@ -118,6 +119,7 @@ export default function App() {
         <Route path="/tags" element={<Tags />} />
         <Route path="/splits" element={<Splits />} />
         <Route path="/upload" element={<Upload />} />
+        <Route path="/upload/statement/:id" element={<StatementImport />} />
         <Route path="/review" element={<Review />} />
         <Route path="/processing" element={<Processing />} />
         <Route path="/inbox" element={<Inbox />} />

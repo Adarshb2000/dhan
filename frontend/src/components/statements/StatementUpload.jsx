@@ -1,0 +1,106 @@
+import { useEffect, useRef, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { listAccounts } from '../../api/accounts.js'
+import { uploadStatement } from '../../api/statements.js'
+import './Statements.css'
+
+const ALLOWED = /\.(csv|xlsx)$/i
+const ACCOUNT_TYPES = ['bank', 'credit_card', 'wallet']
+
+function errorMessage(err) {
+  const status = err.response?.status
+  if (status === 413) return 'That file is larger than 10 MB.'
+  if (status === 415) return err.response?.data?.detail || 'Upload a .csv or .xlsx file.'
+  const detail = err.response?.data?.detail
+  return typeof detail === 'string' ? detail : 'Upload failed. Please try again.'
+}
+
+// Upload page, "Bank statement" option: pick the account, choose the file, then the preview screen.
+export default function StatementUpload() {
+  const navigate = useNavigate()
+  const inputRef = useRef(null)
+  const [accounts, setAccounts] = useState(null)
+  const [accountId, setAccountId] = useState('')
+  const [progress, setProgress] = useState(null)
+  const [error, setError] = useState('')
+  const busy = progress !== null
+
+  useEffect(() => {
+    listAccounts()
+      .then((all) => {
+        const usable = all.filter((a) => ACCOUNT_TYPES.includes(a.type))
+        setAccounts(usable)
+        setAccountId((current) => current || usable[0]?.id || '')
+      })
+      .catch(() => setAccounts([]))
+  }, [])
+
+  async function handleFile(file) {
+    if (!file || busy) return
+    if (!ALLOWED.test(file.name)) {
+      setError(/\.xls$/i.test(file.name) ? 'Save it as .xlsx or CSV.' : 'Upload a .csv or .xlsx file.')
+      return
+    }
+    setError('')
+    setProgress(0)
+    try {
+      const imp = await uploadStatement({ accountId, file, onProgress: setProgress })
+      navigate(`/upload/statement/${imp.id}`)
+    } catch (err) {
+      setError(errorMessage(err))
+      setProgress(null)
+    }
+  }
+
+  if (accounts === null) return null
+  if (accounts.length === 0) {
+    return (
+      <p className="upload-status__detail">
+        Add a bank, credit card or wallet account first, then import its statement here.
+      </p>
+    )
+  }
+
+  return (
+    <div className="upload-options">
+      <div className="upload-drop glass statement-pick">
+        <p className="upload-drop__title">Bank statement</p>
+        <p className="upload-drop__hint">CSV or Excel (.xlsx), up to 10 MB and 5000 rows. Download it from your bank&apos;s net banking.</p>
+        <div className="form-field statement-pick__account">
+          <label htmlFor="statement-account">Account</label>
+          <select id="statement-account" value={accountId} onChange={(e) => setAccountId(e.target.value)} disabled={busy}>
+            {accounts.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.name}
+              </option>
+            ))}
+          </select>
+        </div>
+        <button type="button" className="btn btn-primary" disabled={busy || !accountId} onClick={() => inputRef.current?.click()}>
+          Choose the file
+        </button>
+        <input
+          ref={inputRef}
+          type="file"
+          accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+          hidden
+          onChange={(e) => {
+            handleFile(e.target.files?.[0])
+            e.target.value = ''
+          }}
+        />
+      </div>
+      {busy && (
+        <div className="upload-progress glass" role="progressbar" aria-valuenow={progress} aria-valuemin={0} aria-valuemax={100}>
+          <div className="upload-progress__bar" style={{ width: `${progress}%` }} />
+          <span className="upload-progress__label">{progress < 100 ? `Uploading ${progress}%` : 'Reading the statement…'}</span>
+        </div>
+      )}
+      {error && (
+        <p role="alert" className="upload-error">
+          {error}
+        </p>
+      )}
+    </div>
+  )
+}

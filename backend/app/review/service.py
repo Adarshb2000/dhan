@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.ai import transaction_matcher as matcher
 from app.ai.service import _default_category_id
 from app.categories.kinds import category_kind
-from app.models import Account, AITask, Category, Receipt, Split, Transaction, TransactionComponent, TransactionTag, User
+from app.models import Account, AITask, Category, Receipt, Split, StatementImport, Transaction, TransactionComponent, TransactionTag, User
 from app.review import schemas
 from app.transactions import service as tx_service
 from app.transactions.schemas import ComponentCreate, TransactionCreate, TransactionUpdate
@@ -258,6 +258,18 @@ def _tidy_amount(value) -> Decimal | None:
         return None
 
 
+async def _statement_labels(session: AsyncSession, user_id: uuid.UUID, import_ids: set) -> dict[uuid.UUID, str]:
+    """{import id: "HDFC statement"}: the bank name of the account (else its name) plus "statement"."""
+    if not import_ids:
+        return {}
+    rows = await session.execute(
+        select(StatementImport.id, Account.bank_name, Account.name)
+        .join(Account, Account.id == StatementImport.account_id)
+        .where(StatementImport.user_id == user_id, StatementImport.id.in_(import_ids))
+    )
+    return {i: f"{bank or name} statement" for i, bank, name in rows}
+
+
 async def list_pending(session: AsyncSession, user_id: uuid.UUID) -> list[schemas.ReviewItem]:
     txs = (
         await session.execute(select(Transaction).where(*_pending_tx_where(user_id)).order_by(Transaction.created_at.desc()))
@@ -287,6 +299,8 @@ async def list_pending(session: AsyncSession, user_id: uuid.UUID) -> list[schema
         )
         receipt_for = {tx_id: task_id for tx_id, task_id in rows}
 
+    import_labels = await _statement_labels(session, user_id, {t.statement_import_id for t in txs if t.statement_import_id})
+
     acct_ids = [f["account_id"] for f in map(_parsed_fields, [*potentials, *unlinked]) if f["account_id"]]
     acct_names = await tx_service.account_names(session, acct_ids)
 
@@ -302,7 +316,7 @@ async def list_pending(session: AsyncSession, user_id: uuid.UUID) -> list[schema
                     id=t.id,
                     task_id=t.ai_task_id,
                     receipt_task_id=receipt_id,
-                    source=t.ai_source if t.ai_source in ("sms", "email", "receipt") else None,
+                    source=t.ai_source if t.ai_source in ("sms", "email", "receipt", "statement") else None,
                     confidence=t.ai_confidence,
                     low_confidence=_low(t.ai_confidence),
                     created_at=t.created_at,
@@ -317,6 +331,8 @@ async def list_pending(session: AsyncSession, user_id: uuid.UUID) -> list[schema
                     reason_text=None,
                     parsed=None,
                     transaction=s,
+                    statement_import_id=t.statement_import_id,
+                    statement_label=import_labels.get(t.statement_import_id),
                 ),
             )
         )

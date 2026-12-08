@@ -30,7 +30,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID as PGUUID
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, deferred, mapped_column, relationship
 
 from app.database import Base
 
@@ -164,6 +164,7 @@ class Transaction(Base):
         Index("ix_transactions_destination_account_id", "destination_account_id"),
         Index("ix_transactions_status", "status"),
         Index("ix_transactions_ai_task_id", "ai_task_id"),
+        Index("ix_transactions_statement_import_id", "statement_import_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=_uuid)
@@ -189,12 +190,16 @@ class Transaction(Base):
         default="confirmed",
     )
     ai_source: Mapped[str] = mapped_column(
-        Enum("manual", "sms", "email", "receipt", "casino", name="ai_source"),
+        Enum("manual", "sms", "email", "receipt", "casino", "statement", name="ai_source"),
         nullable=False,
         default="manual",
     )
     ai_confidence: Mapped[float | None] = mapped_column(Numeric(3, 2), nullable=True)
     ai_task_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True), ForeignKey("ai_tasks.id", ondelete="SET NULL"), nullable=True)
+    # The bank statement import that created this row (Review groups by it); NULL for everything else.
+    statement_import_id: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("statement_imports.id", ondelete="SET NULL"), nullable=True
+    )
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
@@ -489,6 +494,43 @@ class HoldingImport(Base):
     email_subject: Mapped[str | None] = mapped_column(String(255), nullable=True)
     section_label: Mapped[str | None] = mapped_column(String(60), nullable=True)
     sender_domain: Mapped[str | None] = mapped_column(String(100), nullable=True)
+
+
+class StatementImport(Base):
+    """A bank statement file (CSV or Excel) waiting to become transactions.
+
+    The file's cells and the parsed rows are JSONB on this row, not a child table: an import holds at most
+    5000 rows, is only ever read, re-parsed (a new mapping) or applied as a whole, and no row is queried on
+    its own. One row, one transaction to lock for apply, and a mapping change is a single UPDATE.
+    """
+
+    __tablename__ = "statement_imports"
+    __table_args__ = (
+        Index("ix_statement_imports_user_id", "user_id"),
+        UniqueConstraint("user_id", "account_id", "file_sha256", name="uq_statement_imports_user_account_sha"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=_uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    account_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("accounts.id", ondelete="CASCADE"), nullable=False)
+    filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    file_type: Mapped[str] = mapped_column(String(10), nullable=False)
+    file_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(
+        Enum("pending_review", "applied", "discarded", name="statement_import_status"),
+        nullable=False,
+        default="pending_review",
+    )
+    # Big JSONB, so deferred: list and summary queries do not drag them in. ``cells`` (the file as rows of
+    # strings) is only needed while the import is pending and is emptied on apply and discard; a reopened import
+    # is read again from the file the user uploads again.
+    cells: Mapped[list] = deferred(mapped_column(JSONB, nullable=False))
+    mapping: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    rows: Mapped[list] = deferred(mapped_column(JSONB, nullable=False, default=list))  # normalized rows, skipped ones included
+    row_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))  # rows that become transactions
+    result: Mapped[dict | None] = mapped_column(JSONB, nullable=True)  # counts, once applied
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class SecurityPrice(Base):

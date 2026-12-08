@@ -24,6 +24,7 @@ from app.mail.router import router as mail_router
 from app.review.router import router as review_router
 from app.secrets.router import router as secrets_router
 from app.splits.router import router as splits_router
+from app.statements.router import router as statements_router
 from app.tags.router import router as tags_router
 from app.transactions.router import router as transactions_router
 
@@ -64,6 +65,7 @@ app.include_router(currency_router, prefix="/currency", tags=["currency"])
 app.include_router(splits_router, tags=["splits"])
 app.include_router(ai_router, prefix="/ai", tags=["ai"])
 app.include_router(review_router, prefix="/review", tags=["review"])
+app.include_router(statements_router, prefix="/statements", tags=["statements"])
 app.include_router(investments_router, prefix="/investments", tags=["investments"])
 app.include_router(dashboard_router, prefix="/dashboard", tags=["dashboard"])
 app.include_router(secrets_router, prefix="/secrets", tags=["secrets"])

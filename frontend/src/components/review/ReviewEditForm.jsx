@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { editTransaction } from '../../api/review.js'
 import ComponentEditor from '../transactions/ComponentEditor.jsx'
 import '../transactions/Transactions.css'
@@ -6,7 +6,7 @@ import '../transactions/Transactions.css'
 // Inline edit of a pending transaction: reuses ComponentEditor (and through it
 // CategoryPicker) from the transaction form; saves through POST /review/.../edit,
 // which validates and confirms in one DB transaction.
-export default function ReviewEditForm({ transaction, accounts, categories, tags, onSaved, onCancel }) {
+export default function ReviewEditForm({ transaction, accounts, categories, tags, onSaved, onCancel, onDirtyChange }) {
   const income = transaction.type === 'income'
   const legKey = income ? 'destination_account_id' : 'source_account_id'
   const [amount, setAmount] = useState(String(transaction.total_amount))
@@ -29,6 +29,26 @@ export default function ReviewEditForm({ transaction, accounts, categories, tags
   const valid =
     description.trim() && cents(amount) > 0 && accountId && components.length > 0 &&
     components.every((c) => c.category_id && cents(c.amount) > 0) && sumMatches
+
+  // Unsaved edits: anything the user changed from what the server holds. Reported up so a bulk action
+  // (Approve all) can warn before it throws them away.
+  const dirty =
+    description.trim() !== transaction.description ||
+    cents(amount) !== cents(transaction.total_amount) ||
+    date !== String(transaction.date).slice(0, 10) ||
+    accountId !== (transaction[legKey] || '') ||
+    [...tagIds].sort().join(',') !== [...(transaction.tag_ids || [])].sort().join(',') ||
+    components
+      .map((c) => `${c.category_id}|${cents(c.amount)}|${(c.description || '').trim()}`)
+      .sort()
+      .join(';') !==
+      transaction.components
+        .map((c) => `${c.category_id}|${cents(c.amount)}|${(c.description || '').trim()}`)
+        .sort()
+        .join(';')
+  useEffect(() => {
+    onDirtyChange?.(dirty)
+  }, [dirty]) // eslint-disable-line react-hooks/exhaustive-deps
 
   async function save() {
     setError('')

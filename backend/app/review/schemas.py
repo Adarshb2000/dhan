@@ -40,7 +40,7 @@ class ReviewItem(BaseModel):
     id: uuid.UUID  # transaction id for kind=transaction, else the task id
     task_id: uuid.UUID | None
     receipt_task_id: uuid.UUID | None
-    source: Literal["sms", "email", "receipt"] | None
+    source: Literal["sms", "email", "receipt", "statement"] | None
     confidence: Decimal | None
     low_confidence: bool
     created_at: datetime
@@ -55,6 +55,8 @@ class ReviewItem(BaseModel):
     reason_text: str | None
     parsed: dict | None
     transaction: TransactionSummary | None
+    statement_import_id: uuid.UUID | None = None  # set for rows created by a bank statement import
+    statement_label: str | None = None  # "HDFC statement": the group heading
 
 
 class AutoMergedItem(BaseModel):
