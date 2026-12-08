@@ -56,7 +56,7 @@ async def get_import(
     import_id: uuid.UUID, current_user: User = Depends(get_active_user), session: AsyncSession = Depends(get_db)
 ) -> dict:
     try:
-        imp = await service.get_import(session, current_user.id, import_id)
+        imp = await service.refresh_processing(session, current_user.id, import_id)
         return await service.import_view(session, imp)
     except service.StatementImportError as exc:
         raise _http(exc) from exc

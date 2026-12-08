@@ -48,6 +48,7 @@ class PreviewRow(BaseModel):
     balance: Decimal | None
     state: str  # "new" | "duplicate" | "added"
     duplicate_of: uuid.UUID | None
+    low_confidence: bool = False  # read by the model, not from a table: check it
 
 
 class SkippedRow(BaseModel):
@@ -62,6 +63,12 @@ class Counts(BaseModel):
     skipped: int
 
 
+class Pages(BaseModel):
+    total: int  # pages the model reads for this import
+    done: int
+    failed: int
+
+
 class ImportOut(BaseModel):
     id: uuid.UUID
     account_id: uuid.UUID
@@ -74,6 +81,8 @@ class ImportOut(BaseModel):
     mapping: MappingOut
     columns: list[str]
     counts: Counts
+    pages: Pages | None = None
+    model_rows: int = 0  # new rows the model read (low confidence)
     preview: list[PreviewRow]  # the first rows that are new
     duplicates: list[PreviewRow]  # rows already in paisa (capped), each linking to its transaction
     skipped: list[SkippedRow]

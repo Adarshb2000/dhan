@@ -1,7 +1,7 @@
 """Bank statement parsing: a file becomes rows of cells, a mapping turns cells into normalised rows.
 
 Pure functions, no database. The two halves are separate on purpose: ``read_cells`` is the only part that
-knows about file formats (16.3 adds a PDF reader that returns the same shape), and ``detect_mapping`` /
+knows about file formats (``pdf`` is the PDF reader, it returns the same shape), and ``detect_mapping`` /
 ``parse_rows`` work on any list of rows of strings.
 
 Nothing here logs: statement contents (descriptions, amounts) must never reach a log line.
@@ -69,6 +69,9 @@ def _finish(rows: list[list[str]]) -> list[list[str]]:
     while out and not out[-1]:
         out.pop()
     return out
+
+
+finish_rows = _finish  # the PDF reader cleans its cells the same way
 
 
 def decode_text(content: bytes) -> str:
@@ -168,12 +171,17 @@ def file_kind(filename: str) -> str:
         return "csv"
     if name.endswith(".xlsx"):
         return "xlsx"
-    raise UnsupportedType("Upload a .csv or .xlsx file.")
+    if name.endswith(".pdf"):
+        return "pdf"
+    raise UnsupportedType("Upload a .csv, .xlsx or .pdf file.")
 
 
 def read_cells(filename: str, content: bytes) -> tuple[str, list[list[str]]]:
-    """(file type, rows of cell strings). Row n of the result is row n of the file; blank rows are empty lists."""
+    """(file type, rows of cell strings). Row n of the result is row n of the file; blank rows are empty lists.
+    A PDF is not read here: ``statements.pdf`` turns it into the same shape (and may queue pages for the model)."""
     kind = file_kind(filename)
+    if kind == "pdf":
+        raise StatementError("A PDF statement is read page by page, not as a table file.")
     rows = _read_csv(content) if kind == "csv" else _read_xlsx(content)
     if sum(1 for r in rows if r) > MAX_READ_ROWS:
         raise StatementError(f"This file has more than {MAX_ROWS} rows. Split it by month and import each part.")

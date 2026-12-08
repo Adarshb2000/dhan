@@ -9,24 +9,31 @@ and nothing here fires a budget alert or a notification (the app has no such hoo
 this module must keep it that way). Statement contents (descriptions, amounts) are never logged.
 """
 
+import asyncio
+import errno
 import hashlib
 import re
 import uuid
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+from pathlib import Path
 
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import undefer
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.ai import service as ai_service
 from app.ai.categorizer import load_leaf_paths
+from app.ai.receipt_processor import password_candidates
 from app.ai.merchant_rules import income_rule_category, known_category, non_spend_reason, rule_category
 from app.ai.service import _default_category_id
 from app.investments import service as inv_service
 from app.models import Account, AITask, StatementImport, Transaction, TransactionComponent, User
-from app.statements import parser
+from app.secrets import service as secrets_service
+from app.statements import pages as model_pages
+from app.statements import parser, pdf
 from app.transactions import service as tx_service
 
 DUPLICATE_DAYS = 1
@@ -91,7 +98,7 @@ async def get_import(
     if load:
         stmt = _loaded(stmt)
     if lock:
-        stmt = stmt.with_for_update()
+        stmt = stmt.with_for_update().execution_options(populate_existing=True)  # a stale copy must not survive the wait
     imp = (await session.execute(stmt)).scalar_one_or_none()
     if imp is None:
         raise NotFound("Import not found")
@@ -283,6 +290,139 @@ def _read(filename: str, content: bytes, unsigned: str) -> tuple[str, list[list[
     return kind, cells, mapping, rows
 
 
+def _empty_mapping() -> dict:
+    return {"header_row": None, **{f: None for f in parser.MAPPING_FIELDS}, "unsigned_as": None}
+
+
+async def _write_pdf(user_id: uuid.UUID, content: bytes) -> Path:
+    """The upload, stored like a receipt (``receipts/{user}/{uuid}.pdf``) until the import is applied or discarded."""
+    path = inv_service._receipts_root() / str(user_id) / f"{uuid.uuid4()}.pdf"
+    try:
+        await asyncio.to_thread(ai_service._write_receipt_file, path, content)
+    except OSError as exc:
+        await asyncio.to_thread(path.unlink, True)
+        raise ValidationError("Out of storage space" if exc.errno == errno.ENOSPC else "The file could not be stored") from exc
+    return path
+
+
+async def _read_pdf(path: Path, candidates: list[tuple[str, str]]) -> pdf.PdfRead:
+    try:
+        return await asyncio.to_thread(pdf.read_pdf, str(path), candidates)
+    except parser.StatementError as exc:
+        raise ValidationError(str(exc)) from exc
+
+
+def _model_skip(page: int, reason: str) -> dict:
+    return {
+        "line": model_pages.MODEL_LINE_BASE + page * 10000 + 9999, "date": None, "description": f"Page {page}", "reference": None,
+        "amount": None, "direction": None, "balance": None, "skip": reason, "model": True, "page": page,
+    }
+
+
+async def _fill_pdf(session: AsyncSession, imp: StatementImport, account: Account, read: pdf.PdfRead) -> None:
+    """Cells, mapping and rows from the pages the tables covered, one ``statement_page`` task for every page
+    the model has to read. The import waits as ``processing`` until they are all done. Not committed."""
+    plan = await asyncio.to_thread(pdf.plan, read.pages, default_unsigned(account))
+    _row_limit_check(plan.rows)
+    rows = plan.rows + [_model_skip(n, "Not read: a statement is limited to 50 pages read by the model") for n in plan.skipped_pages]
+    imp.file_type, imp.cells, imp.mapping, imp.rows = "pdf", plan.cells, plan.mapping, rows
+    imp.row_count = _usable_count(rows)
+    imp.status = "processing" if plan.model_pages else "pending_review"
+    await session.flush()  # the tasks reference the import
+    session.add_all(
+        AITask(
+            user_id=imp.user_id,
+            type="statement_page",
+            status="queued",
+            raw_input=page.text,
+            parsed_result={"import_id": str(imp.id), "page": page.number},
+            statement_import_id=imp.id,
+        )
+        for page in plan.model_pages
+    )
+
+
+async def fill_unlocked(session: AsyncSession, imp: StatementImport, copy_path: Path) -> None:
+    """A locked import whose password was found: ``copy_path`` is the unprotected copy. Reads it and fills the
+    import. Raises StatementImportError. Not committed; the caller owns the files."""
+    account = await get_account(session, imp.user_id, imp.account_id)
+    read = await _read_pdf(copy_path, [("empty", "")])
+    await _fill_pdf(session, imp, account, read)
+    imp.file_path = str(copy_path)
+
+
+async def _open_pdf_import(
+    session: AsyncSession, imp: StatementImport, user: User, account: Account, path: Path
+) -> list[Path]:
+    """Try the saved passwords on a new upload. Locked: the import waits as needs_password. Opened: an unprotected
+    copy replaces the file. Returns the files to delete if the caller does not commit."""
+    stored = await secrets_service.stored_candidates(session, user.id)
+    candidates = password_candidates(user.name, user.date_of_birth, [(pattern, pw) for pattern, pw, _ in stored])
+    read = await _read_pdf(path, candidates)
+    if read.locked:
+        imp.file_type, imp.cells, imp.mapping, imp.rows, imp.row_count = "pdf", [], _empty_mapping(), [], 0
+        imp.status, imp.file_path = "needs_password", str(path)
+        return [path]
+    files = [path]
+    final = path
+    if read.protected:
+        from app.documents import service as documents  # noqa: PLC0415 - documents imports this module
+
+        final = documents._copy_path(path)
+        files = [path, final]
+        try:
+            outcome = await asyncio.to_thread(documents._open_copy, str(path), str(final), read.password or "")
+        except Exception as exc:  # noqa: BLE001 - corrupt or unsupported PDF
+            raise ValidationError("Could not read this PDF.") from exc
+        if outcome != documents._OPENED:
+            raise ValidationError("Could not read this PDF.")
+        used = next((sid for _, pw, sid in stored if pw == read.password), None)
+        if used is not None:
+            await secrets_service.touch_used(session, user.id, used)
+    await _fill_pdf(session, imp, account, read)
+    imp.file_path = str(final)
+    if final != path:
+        await inv_service.remove_file(path)  # the original is protected by its own password; nothing points at it
+        files = [final]
+    return files
+
+
+async def _create_pdf_import(
+    session: AsyncSession, user_id: uuid.UUID, account: Account, filename: str, content: bytes, sha: str,
+    existing: StatementImport | None, lookup,
+) -> tuple[StatementImport, bool]:
+    if not content.startswith(b"%PDF-"):
+        raise ValidationError("This file is not a PDF.")
+    user = (await session.execute(select(User).where(User.id == user_id))).scalar_one()
+    path = await _write_pdf(user_id, content)
+    files = [path]
+    imp = existing
+    created = existing is None
+    try:
+        if imp is None:
+            imp = StatementImport(
+                user_id=user_id, account_id=account.id, filename=(filename or "statement")[:255], file_type="pdf", file_sha256=sha,
+                status="pending_review", cells=[], mapping=_empty_mapping(), rows=[], row_count=0,
+            )
+            session.add(imp)
+            await session.flush()
+        else:  # a discarded import is read again
+            await session.execute(delete(AITask).where(AITask.statement_import_id == imp.id))
+            imp.filename = (filename or "statement")[:255]
+            imp.result, imp.applied_at = None, None
+        files = await _open_pdf_import(session, imp, user, account, path)
+        await session.commit()
+    except IntegrityError:  # the same file arrived twice at once
+        await session.rollback()
+        await asyncio.gather(*(inv_service.remove_file(f) for f in files))
+        return (await session.execute(_loaded(lookup))).scalar_one(), False
+    except BaseException:
+        await session.rollback()
+        await asyncio.gather(*(inv_service.remove_file(f) for f in files))
+        raise
+    return imp, created
+
+
 async def create_import(
     session: AsyncSession, user_id: uuid.UUID, account_id: uuid.UUID, filename: str, content: bytes
 ) -> tuple[StatementImport, bool]:
@@ -291,6 +431,10 @@ async def create_import(
     account = await get_account(session, user_id, account_id)
     if len(content) > parser.MAX_FILE_BYTES:
         raise TooLarge("File is larger than 10 MB")
+    try:
+        is_pdf = parser.file_kind(filename) == "pdf"
+    except parser.UnsupportedType as exc:
+        raise UnsupportedMediaType(str(exc)) from exc
     sha = hashlib.sha256(content).hexdigest()
     lookup = select(StatementImport).where(
         StatementImport.user_id == user_id, StatementImport.account_id == account_id, StatementImport.file_sha256 == sha
@@ -298,6 +442,9 @@ async def create_import(
     existing = (await session.execute(_loaded(lookup).with_for_update())).scalar_one_or_none()
     if existing is not None and existing.status != "discarded":
         return existing, False
+    if is_pdf:
+        imp, created = await _create_pdf_import(session, user_id, account, filename, content, sha, existing, lookup)
+        return imp, created and existing is None
     kind, cells, mapping, rows = _read(filename, content, default_unsigned(account))
     if existing is not None:  # reopen a discarded import
         existing.filename = (filename or "statement")[:255]
@@ -327,6 +474,84 @@ async def create_import(
     return imp, True
 
 
+# ------------------------------------------------------------------ pages read by the model
+
+
+async def _clear_page_text(session: AsyncSession, import_id: uuid.UUID) -> None:
+    await session.execute(update(AITask).where(AITask.statement_import_id == import_id).values(raw_input=None))
+
+
+def _failed_reason(error: str | None) -> str:
+    """Short words for a skipped note; the full reason is on the task in Processing."""
+    return "invalid output" if (error or "").startswith("StatementPageError") else "the model did not answer"
+
+
+async def refresh_processing(session: AsyncSession, user_id: uuid.UUID, import_id: uuid.UUID) -> StatementImport:
+    """The import, with the rows of finished model pages collected into it. While a page task is still queued or
+    running the import stays ``processing``; once none is, it becomes ``pending_review``. A page that failed
+    leaves one skipped row naming the reason, and is replaced if the page is retried and read."""
+    imp = await get_import(session, user_id, import_id)
+    if imp.status != "processing":
+        return imp
+    open_tasks = (
+        await session.execute(
+            select(func.count()).select_from(AITask).where(
+                AITask.statement_import_id == import_id, AITask.status.in_(("queued", "processing"))
+            )
+        )
+    ).scalar_one()
+    if open_tasks:
+        return imp
+    imp = await get_import(session, user_id, import_id, lock=True)
+    if imp.status != "processing":
+        await session.commit()
+        return imp
+    tasks = (
+        await session.execute(
+            select(AITask)
+            .where(AITask.statement_import_id == import_id, AITask.user_id == user_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalars().all()
+    if any(t.status in ("queued", "processing") for t in tasks):  # a retry slipped in
+        await session.commit()
+        return imp
+    fresh: dict[int, list[dict]] = {}
+    for task in tasks:
+        parsed = dict(task.parsed_result or {})
+        page = parsed.get("page")
+        if not isinstance(page, int):
+            continue
+        if task.status == "failed":
+            fresh[page] = [_model_skip(page, f"The model could not read this page ({_failed_reason(task.error_message)}).")]
+        elif isinstance(parsed.get("rows"), list):
+            fresh[page] = parsed.pop("rows")
+            parsed["row_count"] = len(fresh[page])
+            lost = int(parsed.get("dropped") or 0) + (1 if parsed.get("truncated") else 0)
+            if lost:
+                fresh[page].append(_model_skip(page, f"Page {page}: {lost} {'row' if lost == 1 else 'rows'} could not be read"))
+            task.parsed_result = parsed  # the rows now live on the import only
+    kept = [r for r in imp.rows if not (r.get("model") and r.get("page") in fresh)]
+    imp.rows = kept + [row for page in sorted(fresh) for row in fresh[page]]
+    imp.row_count = _usable_count(imp.rows)
+    imp.status = "pending_review"
+    await session.commit()
+    return imp
+
+
+async def _page_progress(session: AsyncSession, import_id: uuid.UUID) -> dict | None:
+    counts = dict(
+        (
+            await session.execute(
+                select(AITask.status, func.count()).where(AITask.statement_import_id == import_id).group_by(AITask.status)
+            )
+        ).all()
+    )
+    total = sum(counts.values())
+    return None if not total else {"total": total, "done": counts.get("completed", 0), "failed": counts.get("failed", 0)}
+
+
 async def update_mapping(session: AsyncSession, user_id: uuid.UUID, import_id: uuid.UUID, data: dict) -> StatementImport:
     imp = await get_import(session, user_id, import_id, lock=True)
     if imp.status != "pending_review":
@@ -342,6 +567,7 @@ async def update_mapping(session: AsyncSession, user_id: uuid.UUID, import_id: u
         mapping["unsigned_as"] = parser.infer_unsigned(imp.cells, mapping, default_unsigned(account))
     rows = parser.parse_rows(imp.cells, mapping)
     _row_limit_check(rows)
+    rows += [r for r in imp.rows if r.get("model") or r.get("fixed")]  # rows the model read, and pages with their own columns, do not come from this mapping
     imp.mapping, imp.rows, imp.row_count = mapping, rows, _usable_count(rows)
     await session.commit()
     return imp
@@ -353,11 +579,22 @@ async def discard_import(session: AsyncSession, user_id: uuid.UUID, import_id: u
         raise Conflict("Import is already applied; discard its rows in Review instead")
     imp.status = "discarded"
     imp.cells = []  # a reopened import is read again from the file the user uploads again
+    stored, imp.file_path = imp.file_path, None
+    await _clear_page_text(session, imp.id)
     await session.commit()
+    if stored:
+        await inv_service.remove_file(stored)
     return imp
 
 
 async def list_imports(session: AsyncSession, user_id: uuid.UUID) -> list[dict]:
+    waiting = (
+        await session.execute(
+            select(StatementImport.id).where(StatementImport.user_id == user_id, StatementImport.status == "processing")
+        )
+    ).scalars().all()
+    for import_id in waiting:
+        await refresh_processing(session, user_id, import_id)
     rows = (
         await session.execute(
             select(StatementImport, Account.name)
@@ -406,13 +643,16 @@ async def import_view(session: AsyncSession, imp: StatementImport) -> dict:
             "balance": _money(r["balance"]),
             "state": "duplicate" if r["line"] in duplicates else ("added" if applied else "new"),
             "duplicate_of": duplicates.get(r["line"]),
+            "low_confidence": bool(r.get("model")),
         }
 
     preview = [shown(r) for r in usable if r["line"] not in duplicates][:PREVIEW_ROWS]
     duplicate_rows = [shown(r) for r in usable if r["line"] in duplicates][:DUPLICATES_LISTED]
     mapping = imp.mapping
     message = None
-    if imp.status == "pending_review" and not usable:
+    if imp.status == "needs_password":
+        message = "This PDF is locked. Enter its password under Review, Needs a password."
+    elif imp.status == "pending_review" and not usable:
         message = (
             "Could not find the table in this file. Pick the header row and the columns."
             if mapping.get("header_row") is None
@@ -431,6 +671,8 @@ async def import_view(session: AsyncSession, imp: StatementImport) -> dict:
         "mapping": mapping,
         "columns": parser.column_labels(imp.cells, mapping.get("header_row")) if imp.cells else [],
         "counts": {"new": len(usable) - len(duplicates), "duplicate": len(duplicates), "skipped": len(skipped)},
+        "model_rows": sum(1 for r in usable if r.get("model") and r["line"] not in duplicates),
+        "pages": await _page_progress(session, imp.id),
         "preview": preview,
         "duplicates": duplicate_rows,
         "skipped": [{"line": r["line"], "text": r["description"], "reason": r["skip"]} for r in skipped[:SKIPPED_LISTED]],
@@ -511,9 +753,14 @@ def _notes(row: dict) -> str | None:
 async def apply_import(session: AsyncSession, user: User, import_id: uuid.UUID) -> StatementImport:
     """Create one pending_review transaction per new row, in one DB transaction. Calling it again returns the
     applied import unchanged."""
+    await refresh_processing(session, user.id, import_id)  # a last page may have finished since the preview
     imp = await get_import(session, user.id, import_id, lock=True)
     if imp.status == "applied":
         return imp
+    if imp.status == "processing":
+        raise Conflict("Still reading the pages. Try again when it is done.")
+    if imp.status == "needs_password":
+        raise Conflict("This PDF needs its password first.")
     if imp.status != "pending_review":
         raise Conflict(f"Import is already {imp.status}")
     account = await get_account(session, user.id, imp.account_id)
@@ -548,6 +795,7 @@ async def apply_import(session: AsyncSession, user: User, import_id: uuid.UUID) 
                     status="pending_review",
                     ai_source="statement",
                     statement_import_id=imp.id,
+                    ai_confidence=model_pages.LOW_TRANSACTION_CONFIDENCE if row.get("model") else None,
                     notes=_notes(row),
                 )
             )
@@ -557,6 +805,8 @@ async def apply_import(session: AsyncSession, user: User, import_id: uuid.UUID) 
         session.add_all(components)
     imp.status = "applied"
     imp.cells = []
+    stored, imp.file_path = imp.file_path, None
+    await _clear_page_text(session, imp.id)
     imp.applied_at = datetime.now(timezone.utc)
     imp.result = {
         "created": len(fresh),
@@ -565,6 +815,8 @@ async def apply_import(session: AsyncSession, user: User, import_id: uuid.UUID) 
         "duplicate_of": {str(line): str(tx) for line, tx in duplicates.items()},
     }
     await session.commit()
+    if stored:
+        await inv_service.remove_file(stored)
     return imp
 
 

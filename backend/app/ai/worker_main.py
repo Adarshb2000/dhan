@@ -40,6 +40,7 @@ async def run_once(
             return False
         task_id, task_type = task.id, task.type
         mail_origin = is_mail_origin(task)
+        private = mail_origin or task_type == "statement_page"  # content stays out of logs and error columns
         try:
             parsed_result, confidence, linked_id = await process_task(session, task, llm, ocr)
             await queue.complete(
@@ -56,7 +57,7 @@ async def run_once(
         except Exception as exc:  # noqa: BLE001 — any processing error fails the task, not the worker
             # Discard everything the processing session wrote (no half-written
             # transaction can commit), then record the failure in a fresh one.
-            if mail_origin:  # the message may quote mail content: class name only, no traceback values
+            if private:  # the message may quote mail or statement content: class name only, no traceback values
                 logger.error("task %s (%s) failed: %s", task_id, task_type, exc.__class__.__name__)
             else:
                 logger.exception("task %s (%s) failed", task_id, task_type)
@@ -66,7 +67,9 @@ async def run_once(
                 logger.exception("rollback failed for task %s; recording failure in a fresh session", task_id)
             try:
                 async with session_maker() as fresh:
-                    message = exc.__class__.__name__ if mail_origin else f"{exc.__class__.__name__}: {exc}"
+                    # A statement page's own errors carry fixed text, so their reason can be shown.
+                    safe = task_type == "statement_page" and exc.__class__.__name__ == "StatementPageError"
+                    message = exc.__class__.__name__ if private and not safe else f"{exc.__class__.__name__}: {exc}"
                     # A failed mail task keeps its encrypted raw_input and attachment directory
                     # until a later cleanup phase; there is no retry or expiry yet.
                     await queue.fail(fresh, task_id, worker_id, message)

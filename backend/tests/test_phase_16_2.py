@@ -331,7 +331,7 @@ async def test_limits_and_types(client, user_auth):
     acct = await make_account(client, h)
     xls = await upload(client, h, acct["id"], "old.xls", b"\xd0\xcf\x11\xe0 not really")
     assert xls.status_code == 415 and xls.json()["detail"] == "Save it as .xlsx or CSV."
-    assert (await upload(client, h, acct["id"], "s.pdf", b"%PDF-1.4")).status_code == 415
+    assert (await upload(client, h, acct["id"], "s.docx", b"x")).status_code == 415
     assert (await upload(client, h, acct["id"], "s.txt", b"x")).status_code == 415
     big = await upload(client, h, acct["id"], "big.csv", b"Date,Narration,Debit\n" + b"x" * parser.MAX_FILE_BYTES)
     assert big.status_code == 413

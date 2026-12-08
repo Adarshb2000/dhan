@@ -566,6 +566,10 @@ async def process_task(
     """
     if task.type == "receipt":
         return await process_receipt(session, task, llm, ocr)
+    if task.type == "statement_page":
+        from app.statements.pages import process_statement_page  # noqa: PLC0415 - statements imports this module
+
+        return await process_statement_page(session, task, llm, ocr)
     result, confidence, linked = await _process_message(session, task, llm)
     if task.type == "email" and result.get("attachments") and not result.get("investment_document"):
         # After the email's own transaction was flushed, so the receipt can match it.

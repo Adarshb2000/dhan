@@ -107,6 +107,8 @@ def task_outcome(task: AITask, *, needs_password: bool = False, tx_confirmed: bo
         return "failed"
     if task.status != "completed":
         return None
+    if task.type == "statement_page":
+        return "statement"
     if needs_password:
         return "needs_password"
     if (task.parsed_result or {}).get("dismissed") is True:

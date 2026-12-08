@@ -78,7 +78,7 @@ async def get_receipt_file(
 @router.get("/tasks", response_model=list[AITaskItem])
 async def list_tasks(
     task_status: Literal["queued", "processing", "completed", "failed"] | None = Query(default=None, alias="status"),
-    type: Literal["sms", "email", "receipt"] | None = None,
+    type: Literal["sms", "email", "receipt", "statement_page"] | None = None,
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     current_user: User = Depends(get_active_user),

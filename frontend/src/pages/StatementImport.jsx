@@ -51,7 +51,12 @@ function RowsTable({ rows }) {
           {rows.map((r) => (
             <tr key={r.line} className={r.state === 'duplicate' ? 'statement-table__dup' : undefined}>
               <td className="statement-table__date">{formatDate(r.date)}</td>
-              <td className="statement-table__desc">{r.description}</td>
+              <td className="statement-table__desc">
+                {r.description}
+                {r.low_confidence && (
+                  <span className="statement-table__low"> Read by the model, please check</span>
+                )}
+              </td>
               <td className={`statement-table__num statement-table__amount statement-table__${r.direction}`}>
                 {r.direction === 'debit' ? '-' : '+'}
                 {formatMoney(r.amount)}
@@ -88,11 +93,28 @@ export default function StatementImport() {
   const [busy, setBusy] = useState(false)
   const [showMapping, setShowMapping] = useState(false)
   const [showDuplicates, setShowDuplicates] = useState(false)
+  const processing = imp?.status === 'processing'
 
   const show = useCallback((data) => {
     setImp(data)
     setDraft(toDraft(data.mapping))
   }, [])
+
+  // Pages read by the model take a while: look again until they are all done. A hidden tab waits, and looks
+  // again as soon as it is shown.
+  useEffect(() => {
+    if (!processing) return undefined
+    const look = () => {
+      if (document.hidden) return
+      api.getStatementImport(id).then(show).catch(() => {})
+    }
+    const timer = setInterval(look, 3000)
+    document.addEventListener('visibilitychange', look)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', look)
+    }
+  }, [processing, id, show])
 
   useEffect(() => {
     api
@@ -120,7 +142,7 @@ export default function StatementImport() {
     )
   }
 
-  const pending = imp.status === 'pending_review'
+  const pending = imp.status === 'pending_review' || processing
   const applied = imp.status === 'applied'
   const total = imp.counts.new + imp.counts.duplicate
   const changed = JSON.stringify(fromDraft(draft)) !== JSON.stringify(imp.mapping)
@@ -190,6 +212,22 @@ export default function StatementImport() {
         </div>
       )}
       {imp.message && <p className="statement-note">{imp.message}</p>}
+      {processing && imp.pages && (
+        <p className="statement-note" role="status">
+          {imp.pages.done + imp.pages.failed} of {imp.pages.total} pages read…
+        </p>
+      )}
+      {imp.status === 'needs_password' && (
+        <p className="statement-note">
+          <Link to="/review">Enter the password in Review</Link> to read this PDF.
+        </p>
+      )}
+      {imp.model_rows > 0 && (
+        <p className="statement-note">
+          {imp.model_rows} {imp.model_rows === 1 ? 'row was' : 'rows were'} read by the model. They are marked, and
+          will show a low-confidence badge in Review.
+        </p>
+      )}
 
       <div className="statement-counts">
         <div className="statement-count statement-count--new">
@@ -207,11 +245,11 @@ export default function StatementImport() {
       </div>
 
       <section className="statement-section glass">
-        <button type="button" className="statement-section__head" aria-expanded={showMapping} onClick={() => setShowMapping((v) => !v)}>
+        <button type="button" className="statement-section__head" aria-expanded={showMapping} disabled={processing} onClick={() => setShowMapping((v) => !v)}>
           <span>Columns</span>
           <span className="statement-section__hint">{showMapping ? 'Hide' : 'Check or change'}</span>
         </button>
-        {showMapping && (
+        {showMapping && !processing && (
           <div className="statement-mapping">
             <div className="form-field">
               <label htmlFor="map-header_row">Header row (row number in the file)</label>
@@ -292,7 +330,7 @@ export default function StatementImport() {
           <ul className="statement-skipped">
             {imp.skipped.map((s) => (
               <li key={s.line}>
-                <span className="statement-skipped__row">Row {s.line}</span>
+                <span className="statement-skipped__row">{s.line >= 1000000 ? `Page ${Math.floor((s.line % 1000000) / 10000)}` : `Row ${s.line}`}</span>
                 <span className="statement-skipped__text">{s.text || '(empty)'}</span>
                 <span className="statement-skipped__reason">{s.reason}</span>
               </li>
@@ -309,7 +347,7 @@ export default function StatementImport() {
           <button type="button" className="btn btn-ghost" disabled={busy} onClick={cancel}>
             Cancel
           </button>
-          <button type="button" className="btn btn-primary" disabled={busy || imp.counts.new === 0 || changed} onClick={doImport}>
+          <button type="button" className="btn btn-primary" disabled={busy || imp.counts.new === 0 || changed || processing} onClick={doImport}>
             {busy ? 'Working…' : `Import ${imp.counts.new} new`}
           </button>
         </div>

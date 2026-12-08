@@ -18,9 +18,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.investments import service as inv
 from app.investments import statement_parser
-from app.models import AITask, HoldingImport, Receipt
+from app.models import AITask, HoldingImport, Receipt, StatementImport
 from app.secrets import crypto as secrets_crypto
 from app.secrets import service as secrets_service
+from app.statements import service as statements_service
 
 logger = logging.getLogger(__name__)
 
@@ -144,6 +145,14 @@ async def list_locked(session: AsyncSession, user_id: uuid.UUID) -> list[dict]:
             .limit(RETRY_CAP)
         )
     ).scalars().all()
+    bank_statements = (
+        await session.execute(
+            select(StatementImport)
+            .where(StatementImport.user_id == user_id, StatementImport.status == "needs_password")
+            .order_by(StatementImport.created_at.desc())
+            .limit(RETRY_CAP)
+        )
+    ).scalars().all()
     from_mail = await _mail_task_ids(session, user_id, [t.id for _, t in receipts])
     items = [
         {
@@ -166,6 +175,17 @@ async def list_locked(session: AsyncSession, user_id: uuid.UUID) -> list[dict]:
             "received_at": imp.created_at,
         }
         for imp in statements
+    ]
+    items += [
+        {
+            "kind": "statement_import",
+            "id": imp.id,
+            "title": imp.filename,
+            "source": "upload",
+            "sender_domain": None,
+            "received_at": imp.created_at,
+        }
+        for imp in bank_statements
     ]
     items.sort(key=lambda i: i["received_at"], reverse=True)
     return items[:RETRY_CAP]
@@ -278,6 +298,95 @@ async def discard_receipt(session: AsyncSession, user_id: uuid.UUID, task_id: uu
         await inv.remove_file(stored)
 
 
+# ------------------------------------------------------------------ bank statement imports
+
+
+async def _locked_statement_import(
+    session: AsyncSession, user_id: uuid.UUID, import_id: uuid.UUID, *, skip_locked: bool = False
+) -> StatementImport | None:
+    return (
+        await session.execute(
+            select(StatementImport)
+            .where(
+                StatementImport.id == import_id, StatementImport.user_id == user_id, StatementImport.status == "needs_password"
+            )
+            .with_for_update(skip_locked=skip_locked)
+        )
+    ).scalar_one_or_none()
+
+
+async def _open_statement_import(session: AsyncSession, imp: StatementImport, attempt: str) -> Path | None:
+    """Try ``attempt`` on a locked bank statement. On success the unprotected copy is written and the import is
+    filled from it (its page tasks queued); nothing committed. Returns the old protected file to delete after
+    the commit, or None when the password is wrong."""
+    src = Path(imp.file_path).resolve() if imp.file_path else None
+    if src is None or not _inside_receipts(src) or not await asyncio.to_thread(src.is_file):
+        raise Invalid("The file is no longer available")
+    dst = _copy_path(src)
+    try:
+        outcome = await asyncio.to_thread(_open_copy, str(src), str(dst), attempt)
+    except Exception as exc:  # noqa: BLE001 - corrupt or unsupported PDF
+        logger.warning("locked statement import %s: unreadable (%s)", imp.id, exc.__class__.__name__)
+        raise Invalid("The PDF could not be read") from None
+    if outcome != _OPENED:
+        return None
+    try:
+        await statements_service.fill_unlocked(session, imp, dst)
+    except statements_service.StatementImportError as exc:
+        await _drop_copy(dst)
+        raise Invalid(str(exc)) from None
+    except BaseException:
+        await _drop_copy(dst)
+        raise
+    return src
+
+
+async def unlock_statement_import(
+    session: AsyncSession, user_id: uuid.UUID, import_id: uuid.UUID, password: str, remember: bool
+) -> tuple[bool, str]:
+    """(remembered, the import's status). A wrong password counts toward the shared hourly limit."""
+    now = datetime.now(timezone.utc)
+    await session.execute(text("SELECT pg_advisory_xact_lock(hashtext('unlock:' || :uid))"), {"uid": str(user_id)})
+    try:
+        await inv._unlock_gate(session, user_id, now)
+    except inv.InvestmentError as exc:
+        raise _wrap(exc) from exc
+    imp = await _locked_statement_import(session, user_id, import_id)
+    if imp is None:
+        raise NotFound("Document not found")
+    attempt = _attempt_of(password)
+    copy = _copy_path(Path(imp.file_path).resolve()) if imp.file_path else None
+    try:
+        old = await _open_statement_import(session, imp, attempt)
+        if old is None:
+            await inv._record_unlock_failure(session, user_id, now)  # commits; releases the locks
+            raise Invalid("Wrong password")
+        remembered = False
+        if remember:
+            try:
+                remembered = await secrets_service.upsert_secret(session, user_id, _kind_of(attempt), "statement", attempt)
+            except secrets_service.SecretError:
+                remembered = False
+        state = imp.status
+        await session.commit()
+    except BaseException:
+        await _drop_copy(copy)  # never leave an unprotected copy no row points at
+        raise
+    await inv.remove_file(old)
+    return remembered, state
+
+
+async def discard_statement_import(session: AsyncSession, user_id: uuid.UUID, import_id: uuid.UUID) -> None:
+    if await _locked_statement_import(session, user_id, import_id) is None:
+        raise NotFound("Document not found")
+    try:
+        await statements_service.discard_import(session, user_id, import_id)
+    except statements_service.NotFound:
+        raise NotFound("Document not found") from None
+    except statements_service.StatementImportError as exc:
+        raise Conflict(str(exc)) from None
+
+
 # ------------------------------------------------------------------ statements
 
 
@@ -325,6 +434,8 @@ async def unlock(
     elif kind == "receipt":
         remembered = await unlock_receipt(session, user_id, doc_id, password, remember)
         state = "queued"
+    elif kind == "statement_import":
+        remembered, state = await unlock_statement_import(session, user_id, doc_id, password, remember)
     else:
         raise NotFound("Document not found")
     also = 0
@@ -341,6 +452,8 @@ async def discard(session: AsyncSession, user_id: uuid.UUID, kind: str, doc_id: 
             raise _wrap(exc) from None
     elif kind == "receipt":
         await discard_receipt(session, user_id, doc_id)
+    elif kind == "statement_import":
+        await discard_statement_import(session, user_id, doc_id)
     else:
         raise NotFound("Document not found")
 
@@ -379,6 +492,15 @@ async def retry_waiting(session: AsyncSession, user_id: uuid.UUID, password: str
                     if old is None:
                         await session.rollback()
                 continue
+            elif item["kind"] == "statement_import":
+                locked = await _locked_statement_import(session, user_id, item["id"], skip_locked=True)
+                if locked is None:
+                    continue
+                try:
+                    old = await _open_statement_import(session, locked, password)
+                except DocumentError:
+                    await session.rollback()
+                    continue
             else:
                 imp = (
                     await session.execute(

@@ -10,7 +10,7 @@ import socket
 import uuid
 from decimal import Decimal
 
-from sqlalchemy import case, func, select, update
+from sqlalchemy import case, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import AITask, InboxMessage
@@ -98,8 +98,10 @@ async def complete(
             matched_transaction_id=matched_transaction_id,
             error_message=None,
             processed_at=func.now(),
-            # Mail-origin input is erased once it has been processed; everything else is kept.
-            raw_input=case((AITask.raw_input.like(_ENCRYPTED_LIKE), None), else_=AITask.raw_input),
+            # Mail-origin input and a statement page's text are erased once processed; everything else is kept.
+            raw_input=case(
+                (or_(AITask.raw_input.like(_ENCRYPTED_LIKE), AITask.type == "statement_page"), None), else_=AITask.raw_input
+            ),
         ),
     )
 

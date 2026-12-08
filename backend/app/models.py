@@ -337,11 +337,12 @@ class AITask(Base):
         Index("ix_ai_tasks_user_id", "user_id"),
         Index("ix_ai_tasks_status", "status"),
         Index("ix_ai_tasks_queued", "status", "created_at"),
+        Index("ix_ai_tasks_statement_import_id", "statement_import_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=_uuid)
     user_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
-    type: Mapped[str] = mapped_column(Enum("sms", "email", "receipt", name="ai_task_type"), nullable=False)
+    type: Mapped[str] = mapped_column(Enum("sms", "email", "receipt", "statement_page", name="ai_task_type"), nullable=False)
     raw_input: Mapped[str | None] = mapped_column(Text, nullable=True)
     parsed_result: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     status: Mapped[str] = mapped_column(
@@ -360,6 +361,10 @@ class AITask(Base):
     claimed_by: Mapped[str | None] = mapped_column(String(100), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # A statement_page task belongs to the bank statement import whose page it reads.
+    statement_import_id: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("statement_imports.id", ondelete="CASCADE"), nullable=True
+    )
 
     user: Mapped[User] = relationship(back_populates="ai_tasks")
 
@@ -517,7 +522,7 @@ class StatementImport(Base):
     file_type: Mapped[str] = mapped_column(String(10), nullable=False)
     file_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     status: Mapped[str] = mapped_column(
-        Enum("pending_review", "applied", "discarded", name="statement_import_status"),
+        Enum("pending_review", "applied", "discarded", "needs_password", "processing", name="statement_import_status"),
         nullable=False,
         default="pending_review",
     )
@@ -529,6 +534,8 @@ class StatementImport(Base):
     rows: Mapped[list] = deferred(mapped_column(JSONB, nullable=False, default=list))  # normalized rows, skipped ones included
     row_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))  # rows that become transactions
     result: Mapped[dict | None] = mapped_column(JSONB, nullable=True)  # counts, once applied
+    # A PDF statement is kept (unprotected once opened) until the import is applied or discarded.
+    file_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 

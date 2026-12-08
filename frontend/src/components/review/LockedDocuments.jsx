@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { discardDocument, listLockedDocuments, unlockDocument } from '../../api/documents.js'
 import { useToast } from '../../context/ToastContext.jsx'
 import { formatDate } from '../../utils/format.js'
@@ -10,13 +11,14 @@ function errorText(err, fallback) {
 }
 
 function metaLine(item) {
-  const what = item.kind === 'receipt' ? 'Receipt' : 'Statement'
+  const what = item.kind === 'receipt' ? 'Receipt' : item.kind === 'statement_import' ? 'Bank statement' : 'Statement'
   const from = item.source === 'mail' ? (item.sender_domain ? `Mail from ${item.sender_domain}` : 'Mail') : 'Upload'
   return `${what} · ${from} · ${formatDate(item.received_at)}`
 }
 
 function LockedRow({ item, onDone }) {
   const toast = useToast()
+  const navigate = useNavigate()
   const [password, setPassword] = useState('')
   const [remember, setRemember] = useState(true)
   const [busy, setBusy] = useState(false)
@@ -36,6 +38,7 @@ function LockedRow({ item, onDone }) {
       const n = res.also_unlocked
       toast.success(n > 0 ? `${base}, also opened ${n} other ${n === 1 ? 'document' : 'documents'}` : base)
       onDone()
+      if (item.kind === 'statement_import') navigate(`/upload/statement/${item.id}`)
     } catch (err) {
       setError(errorText(err, 'Could not unlock this document.'))
       setBusy(false)

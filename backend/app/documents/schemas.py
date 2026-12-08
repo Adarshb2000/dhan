@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 
 class LockedItem(BaseModel):
-    kind: Literal["receipt", "statement"]
+    kind: Literal["receipt", "statement", "statement_import"]
     id: uuid.UUID  # the receipt's task id, or the statement import id
     title: str
     source: Literal["upload", "mail"]
@@ -23,13 +23,13 @@ class UnlockIn(BaseModel):
 
 
 class UnlockOut(BaseModel):
-    kind: Literal["receipt", "statement"]
+    kind: Literal["receipt", "statement", "statement_import"]
     id: uuid.UUID
-    status: str  # "queued" (receipt, now processing) or "pending_review" (statement)
+    status: str  # "queued" (receipt, now processing), "pending_review" (statement) or the import's status
     remembered: bool
     also_unlocked: int
 
 
 class DiscardOut(BaseModel):
-    kind: Literal["receipt", "statement"]
+    kind: Literal["receipt", "statement", "statement_import"]
     id: uuid.UUID

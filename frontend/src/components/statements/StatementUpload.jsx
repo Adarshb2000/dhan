@@ -4,13 +4,13 @@ import { listAccounts } from '../../api/accounts.js'
 import { uploadStatement } from '../../api/statements.js'
 import './Statements.css'
 
-const ALLOWED = /\.(csv|xlsx)$/i
+const ALLOWED = /\.(csv|xlsx|pdf)$/i
 const ACCOUNT_TYPES = ['bank', 'credit_card', 'wallet']
 
 function errorMessage(err) {
   const status = err.response?.status
   if (status === 413) return 'That file is larger than 10 MB.'
-  if (status === 415) return err.response?.data?.detail || 'Upload a .csv or .xlsx file.'
+  if (status === 415) return err.response?.data?.detail || 'Upload a .csv, .xlsx or .pdf file.'
   const detail = err.response?.data?.detail
   return typeof detail === 'string' ? detail : 'Upload failed. Please try again.'
 }
@@ -38,7 +38,7 @@ export default function StatementUpload() {
   async function handleFile(file) {
     if (!file || busy) return
     if (!ALLOWED.test(file.name)) {
-      setError(/\.xls$/i.test(file.name) ? 'Save it as .xlsx or CSV.' : 'Upload a .csv or .xlsx file.')
+      setError(/\.xls$/i.test(file.name) ? 'Save it as .xlsx or CSV.' : 'Upload a .csv, .xlsx or .pdf file.')
       return
     }
     setError('')
@@ -65,7 +65,8 @@ export default function StatementUpload() {
     <div className="upload-options">
       <div className="upload-drop glass statement-pick">
         <p className="upload-drop__title">Bank statement</p>
-        <p className="upload-drop__hint">CSV or Excel (.xlsx), up to 10 MB and 5000 rows. Download it from your bank&apos;s net banking.</p>
+        <p className="upload-drop__hint">CSV, Excel (.xlsx) or PDF, up to 10 MB and 5000 rows. Download it from your bank&apos;s net banking.</p>
+        <p className="upload-drop__hint">PDF statements are read page by page; pages without a clear table are read by the model and marked for checking.</p>
         <div className="form-field statement-pick__account">
           <label htmlFor="statement-account">Account</label>
           <select id="statement-account" value={accountId} onChange={(e) => setAccountId(e.target.value)} disabled={busy}>
@@ -82,7 +83,7 @@ export default function StatementUpload() {
         <input
           ref={inputRef}
           type="file"
-          accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+          accept=".csv,.xlsx,.pdf,text/csv,application/pdf,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
           hidden
           onChange={(e) => {
             handleFile(e.target.files?.[0])

@@ -18,7 +18,7 @@ from app.ai import service
 from app.ai.wake_retry import is_local_server
 from app.config import settings
 from app.mail import service as mail_service
-from app.models import AITask, InboxMessage, JobRun, Receipt, Transaction
+from app.models import AITask, InboxMessage, JobRun, Receipt, StatementImport, Transaction
 from app.review.service import task_outcome
 
 SMS_PREVIEW = 80
@@ -48,6 +48,8 @@ def failure_reason(raw: str | None) -> str:
     text = (raw or "").lower()
     if head in ("ConnectError", "ConnectTimeout", "NetworkError", "RemoteProtocolError") or "connection attempts failed" in text:
         return "The local model was not reachable. It may still be starting; try again in a few minutes."
+    if head == "StatementPageError" and ":" in (raw or ""):
+        return (raw or "").split(":", 1)[1].strip()
     if "timeout" in head.lower() or head == "TimeoutError" or "timed out" in text:
         return "The model took too long."
     return "Could not read it."
@@ -58,6 +60,8 @@ def _short(text: str, limit: int = SMS_PREVIEW) -> str:
 
 
 def _summary(task: AITask, filename: str | None, from_inbox: bool, chained_from_inbox: bool = False) -> str:
+    if task.type == "statement_page":
+        return f"Statement page {(task.parsed_result or {}).get('page', '?')}: {filename or 'statement'}"
     if task.type == "receipt":
         name = filename or "Receipt"
         return f"Attachment from Inbox: {name}" if chained_from_inbox else name
@@ -74,6 +78,13 @@ def _summary(task: AITask, filename: str | None, from_inbox: bool, chained_from_
     except Exception:  # noqa: BLE001
         body = ""
     return _short(body) or "SMS"
+
+
+def _public_result(task: AITask) -> dict | None:
+    """A statement page's rows are statement content: they belong to the import, not to this list."""
+    if task.type == "statement_page" and task.parsed_result:
+        return {k: v for k, v in task.parsed_result.items() if k != "rows"}
+    return task.parsed_result
 
 
 async def decorate(session: AsyncSession, user_id: uuid.UUID, tasks: list[AITask]) -> list[dict]:
@@ -113,6 +124,18 @@ async def decorate(session: AsyncSession, user_id: uuid.UUID, tasks: list[AITask
             )
         )
         chained = {str(i) for ids in lists.scalars() for i in (ids or [])} & set(receipt_ids)
+    statement_ids = {t.statement_import_id for t in tasks if t.statement_import_id is not None}
+    statement_names = {}
+    if statement_ids:
+        statement_names = dict(
+            (
+                await session.execute(
+                    select(StatementImport.id, StatementImport.filename).where(
+                        StatementImport.user_id == user_id, StatementImport.id.in_(statement_ids)
+                    )
+                )
+            ).all()
+        )
     tx_ids = {t.linked_transaction_id for t in tasks if t.linked_transaction_id is not None}
     tx_status = {}
     if tx_ids:
@@ -134,14 +157,19 @@ async def decorate(session: AsyncSession, user_id: uuid.UUID, tasks: list[AITask
                 "id": t.id,
                 "type": t.type,
                 "status": t.status,
-                "parsed_result": t.parsed_result,
+                "parsed_result": _public_result(t),
                 "confidence": t.confidence,
                 "linked_transaction_id": t.linked_transaction_id,
                 "matched_transaction_id": t.matched_transaction_id,
                 "error_message": t.error_message,
                 "created_at": t.created_at,
                 "processed_at": t.processed_at,
-                "summary": _summary(t, receipt.original_filename if receipt else None, t.id in inbox, str(t.id) in chained),
+                "summary": _summary(
+                    t,
+                    receipt.original_filename if receipt else statement_names.get(t.statement_import_id),
+                    t.id in inbox,
+                    str(t.id) in chained,
+                ),
                 "reason": failure_reason(t.error_message) if t.status == "failed" else None,
                 "outcome": outcome,
                 "transaction_id": t.linked_transaction_id or t.matched_transaction_id,
@@ -177,6 +205,14 @@ async def _claim_retry_slot(session: AsyncSession, user_id: uuid.UUID, now: date
 
 
 async def retry_task(session: AsyncSession, user_id: uuid.UUID, task_id: uuid.UUID) -> dict:
+    # A statement page: the import is locked before the task, as statements.service.refresh_processing does.
+    import_id = (
+        await session.execute(select(AITask.statement_import_id).where(AITask.id == task_id, AITask.user_id == user_id))
+    ).scalar_one_or_none()
+    if import_id is not None:
+        await session.execute(
+            select(StatementImport.id).where(StatementImport.id == import_id, StatementImport.user_id == user_id).with_for_update()
+        )
     task = (
         await session.execute(
             select(AITask).where(AITask.id == task_id, AITask.user_id == user_id).with_for_update()
@@ -197,6 +233,16 @@ async def retry_task(session: AsyncSession, user_id: uuid.UUID, task_id: uuid.UU
     await session.execute(
         update(InboxMessage).where(InboxMessage.ai_task_id == task.id, InboxMessage.user_id == user_id).values(status="queued")
     )
+    if task.statement_import_id is not None:  # the import waits for this page again
+        await session.execute(
+            update(StatementImport)
+            .where(
+                StatementImport.id == task.statement_import_id,
+                StatementImport.user_id == user_id,
+                StatementImport.status == "pending_review",
+            )
+            .values(status="processing")
+        )
     await session.commit()
     return (await decorate(session, user_id, [task]))[0]
 

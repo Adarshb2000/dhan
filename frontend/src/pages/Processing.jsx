@@ -34,7 +34,7 @@ const ICONS = {
 
 function TypeIcon({ type }) {
   return (
-    <span className="processing-row__icon" role="img" aria-label={type === 'sms' ? 'SMS' : type === 'email' ? 'Email' : 'Receipt'}>
+    <span className="processing-row__icon" role="img" aria-label={type === 'sms' ? 'SMS' : type === 'email' ? 'Email' : type === 'statement_page' ? 'Statement' : 'Receipt'}>
       <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" strokeLinecap="round" aria-hidden="true">
         <path d={ICONS[type] || ICONS.receipt} />
       </svg>
@@ -59,6 +59,8 @@ export function describe(task) {
       return { text: 'Matched an existing transaction', tone: 'ok' }
     case 'needs_password':
       return { text: 'Needs a password', tone: 'attention' }
+    case 'statement':
+      return { text: 'Read for a bank statement import', tone: 'ok' }
     case 'receipts':
       return { text: 'Attachments sent as receipts', tone: 'plain' }
     case 'dismissed':
@@ -73,6 +75,7 @@ export function describe(task) {
 }
 
 function linkFor(task) {
+  if (task.outcome === 'statement' && task.parsed_result?.import_id) return `/upload/statement/${task.parsed_result.import_id}`
   if (task.outcome === 'review' || task.outcome === 'needs_password') return '/review'
   if ((task.outcome === 'transaction' || task.outcome === 'merged') && task.transaction_id) {
     return `/transactions/${task.transaction_id}`

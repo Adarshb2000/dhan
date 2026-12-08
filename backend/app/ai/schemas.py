@@ -38,7 +38,7 @@ class AITaskOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: uuid.UUID
-    type: Literal["sms", "email", "receipt"]
+    type: Literal["sms", "email", "receipt", "statement_page"]
     status: Literal["queued", "processing", "completed", "failed"]
     parsed_result: dict | None
     confidence: Decimal | None
@@ -53,7 +53,7 @@ class AITaskItem(AITaskOut):
     """AITaskOut plus what the Processing page shows."""
 
     summary: str
-    outcome: Literal["transaction", "review", "merged", "receipts", "needs_password", "dismissed", "failed", "none"] | None
+    outcome: Literal["transaction", "review", "merged", "receipts", "needs_password", "dismissed", "failed", "statement", "none"] | None
     transaction_id: uuid.UUID | None
     reason: str | None = None  # plain-words cause of a failure; error_message keeps the raw text
 

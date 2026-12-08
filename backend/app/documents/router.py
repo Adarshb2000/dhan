@@ -21,7 +21,7 @@ _STATUS = {
     service.RateLimited: status.HTTP_429_TOO_MANY_REQUESTS,
 }
 
-Kind = Literal["receipt", "statement"]
+Kind = Literal["receipt", "statement", "statement_import"]
 
 
 def _http(exc: service.DocumentError) -> HTTPException:

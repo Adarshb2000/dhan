@@ -352,3 +352,9 @@
     color: var(--text-secondary);
   }
 }
+
+.statement-table__low {
+  display: block;
+  font-size: 0.75rem;
+  color: var(--warning, #b45309);
+}
