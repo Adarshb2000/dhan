@@ -36,7 +36,7 @@ MAIL_TLS_CERT=/data/mail/fullchain.pem
 MAIL_TLS_KEY=/data/mail/privkey.pem
 ```
 
-Then run `docker compose --profile mail up -d`. Set both or neither.
+Then run `docker compose up -d` (setup.sh already added `mail` to `COMPOSE_PROFILES` in `.env`). Set both or neither.
 
 ## Test it
 

@@ -171,7 +171,7 @@ services:
     networks:
       - paisa-network
 
-  # Optional local models (profile "llm"): docker compose --profile llm up -d
+  # Optional local models (profile "llm"): enabled by COMPOSE_PROFILES=llm in .env (setup.sh writes it)
   # Models of at most ~3B parameters, CPU inference. Internal to the compose
   # network (no host ports). HF_TOKEN comes from the host environment only.
   llm:
