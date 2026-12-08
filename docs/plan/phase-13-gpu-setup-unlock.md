@@ -49,7 +49,7 @@ Owner decisions (2026-12-08). The casino moves to Phase 14.
   - any other PDF path.
 - **What happens to a locked PDF:**
   1. Automatic guesses run first: profile patterns, then stored secrets, as today.
-  2. If they all fail, the file is kept encrypted at rest, the same way locked holdings statements are kept today.
+  2. If they all fail, the file is kept as it arrived (a locked PDF is already encrypted by its own password; no stored file is encrypted at rest today, and this phase does not add that).
   3. The document waits as **needs password**.
 - **The review page.** The existing review page that asks for statement passwords becomes the single place for every locked document. It lists:
   - what the document is (receipt, statement, attachment);
