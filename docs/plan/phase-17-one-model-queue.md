@@ -105,3 +105,29 @@ When an SMS, email or statement row creates a transaction, look for a receipt th
   - Receipt first, then its SMS: one transaction, with receipt items.
   - SMS first, then receipt: unchanged.
   - The router never holds two models.
+
+## 17.4 Why a message was dismissed, and overriding it (owner request 2026-12-09)
+
+Trigger: an ICICI credit-card spend SMS ("Rs 25,219.00 spent on ICICI Bank Card XX30..") was dismissed automatically. The Processing page said "Dismissed in Review", the same text it uses when the user dismissed something. Three causes:
+- No regex covers ICICI card spends, so the SMS went to the model.
+- The 2B model said "not a transaction".
+- No account had those last four digits, so the fail-safe treated it as "nothing to book" and dismissed it.
+
+The owner had not added that card.
+
+- **Regex.** Add ICICI credit-card patterns: "spent on/using ICICI Bank Card XXnnnn", amount with Rs/INR, merchant after "at"/"on", and the date. Check other major Indian bank card-spend shapes the parser misses (HDFC, SBI Card, Axis, Kotak) only where the existing test corpus shows the gap. Do not guess formats.
+- **Fail-safe.**
+  - Never dismiss automatically when the text has a currency amount AND a money-moved word (`_AMOUNT` and `_MONEY_MOVED` in ai/service.py) AND the parse found a card or account last four. Architect decision after review: without the last-four condition, bank promos ("Rs 500 cashback credited…") flooded Review. A doubted spend with no card or account digits is still dismissed, but it now shows its reason and can be sent to Review.
+  - Such a message goes to Review as unlinked with its real reason (`no_account_match` / `ambiguous_account_match` / `missing_type`).
+  - The model's doubt is recorded (`model_said_not_transaction`).
+  - OTP and amount-free messages are still dismissed.
+- **Who dismissed.** Record who dismissed: `dismissed_by` = `auto` (with `dismiss_reason`: `otp`, `not_transaction`) or `user`. Existing rows without it show as before.
+- **Processing details.** Each completed item expands to show what was read:
+  - amount, type, last four, merchant, date, source (rule/model), confidence;
+  - the outcome reason in plain words ("No account ends in 3005", "The model judged it not a transaction", "Dismissed by you", "OTP message").
+  - Mail-origin content stays sealed: show parsed fields only, never the body.
+- **Overrides on Processing:**
+  - **Send to Review.** For dismissed, or completed with no transaction. It clears `dismissed`, so the item appears in Review as unlinked, where create-from-task lets the user pick the account.
+  - **Process again.** For completed items with no transaction. Same endpoint family and rate limit as retry. It re-runs from the stored input. Refuse if the raw input was already erased.
+  - **Add account ending NNNN.** Shown when the reason is no account match. It links to account creation with the last four prefilled.
+- **Recheck on account change.** When an account is created, or its last four digits change, requeue the user's completed SMS/email tasks from the last 90 days that have no transaction and whose reason is `no_account_match` with that last four, including auto-dismissed ones. The requeue is idempotent, bounded (cap 200), and keeps a priority below live work.
