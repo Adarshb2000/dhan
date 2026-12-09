@@ -111,7 +111,8 @@ async def test_receipt_unlock_makes_an_open_copy_and_the_worker_books_it(client,
     assert t.status == "queued" and t.parsed_result is None
     assert await listing(client, user) == []
 
-    assert await run_once(maker, "w1", llm_for(), MockOCRProvider(RECEIPT_TEXT)) is True
+    assert await run_once(maker, "w1", llm_for(), MockOCRProvider(RECEIPT_TEXT)) is True  # read
+    assert await run_once(maker, "w1", llm_for(), MockOCRProvider(RECEIPT_TEXT)) is True  # structured
     t = await task_of(maker, tid)
     assert t.status == "completed" and t.linked_transaction_id is not None
     async with maker() as s:

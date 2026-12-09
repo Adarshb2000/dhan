@@ -34,7 +34,7 @@ from app.ai.llm.base import LLMProvider
 from app.ai.ocr.base import OCRProvider
 from app.ai import reverse_link
 from app.ai.parsing import ParsedTxn
-from app.ai.receipt_processor import detect_file_type, password_candidates, process_receipt
+from app.ai.receipt_processor import StageDone, detect_file_type, password_candidates, process_receipt
 from app.ai.schemas import EmailIn, SmsIn
 from app.ai.sms_parser import parse_sms, regex_parse
 from app.config import settings
@@ -176,7 +176,7 @@ async def _insert_task(session: AsyncSession, task: AITask) -> AITask:
 async def enqueue_sms(session: AsyncSession, user_id: uuid.UUID, data: SmsIn) -> AITask:
     raw = {"sender": data.sender, "body": data.body, "received_at": data.received_at.isoformat()}
     return await _insert_task(
-        session, AITask(user_id=user_id, type="sms", status="queued", raw_input=json.dumps(raw))
+        session, AITask(user_id=user_id, type="sms", status="queued", model="text", raw_input=json.dumps(raw))
     )
 
 
@@ -227,7 +227,7 @@ async def build_email_task(
         raw = json.dumps(payload)
         if encrypt:
             raw = ENCRYPTED_PREFIX + secrets_crypto.encrypt(raw).decode("ascii")
-        return AITask(id=task_id, user_id=user_id, type="email", status="queued", raw_input=raw, priority=priority)
+        return AITask(id=task_id, user_id=user_id, type="email", status="queued", model="text", raw_input=raw, priority=priority)
     except Exception as exc:
         await discard_email_files(task_id)
         _raise_storage_error(exc)
@@ -305,9 +305,9 @@ def _display_name(name: str | None) -> str:
 
 
 def new_receipt_rows(
-    user_id: uuid.UUID, file_path: str, file_type: str, original_filename: str
+    user_id: uuid.UUID, file_path: str, file_type: str, original_filename: str, priority: int = 0
 ) -> tuple[AITask, Receipt]:
-    task = AITask(id=uuid.uuid4(), user_id=user_id, type="receipt", status="queued")
+    task = AITask(id=uuid.uuid4(), user_id=user_id, type="receipt", status="queued", model="ocr", priority=priority)
     receipt = Receipt(
         ai_task_id=task.id, file_path=file_path, file_type=file_type, original_filename=_display_name(original_filename)
     )
@@ -410,7 +410,9 @@ async def _chain_receipts(session: AsyncSession, task: AITask, attachments: list
         if copied is None:
             continue
         path, file_type = copied
-        receipt_task, receipt = new_receipt_rows(task.user_id, path, file_type, att.get("filename") or src.name)
+        receipt_task, receipt = new_receipt_rows(
+            task.user_id, path, file_type, att.get("filename") or src.name, priority=task.priority
+        )
         session.add(receipt_task)
         await session.flush()
         session.add(receipt)
@@ -563,7 +565,7 @@ async def _broker_transfer(
 
 async def process_task(
     session: AsyncSession, task: AITask, llm: LLMProvider, ocr: OCRProvider | None = None
-) -> tuple[dict, float, uuid.UUID | None]:
+) -> tuple[dict, float, uuid.UUID | None] | StageDone:
     """Parse the task input and, when unambiguous, create the transaction.
 
     Does NOT commit: a created transaction is only flushed, so the caller's
@@ -571,7 +573,8 @@ async def process_task(
     anywhere rolls the whole thing back). Returns (parsed_result, confidence,
     linked_transaction_id). A receipt that matched an existing transaction sets
     ``task.matched_transaction_id`` on the ORM row (the worker passes it to
-    ``queue.complete``).
+    ``queue.complete``). A receipt's OCR stage returns StageDone instead: the worker requeues the task for
+    the text model (``queue.requeue_for_model``) rather than completing it.
     """
     if task.type == "receipt":
         return await process_receipt(session, task, llm, ocr)

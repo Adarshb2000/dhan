@@ -12,6 +12,7 @@ from decimal import Decimal
 
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     Column,
     Date,
     DateTime,
@@ -332,6 +333,10 @@ class Split(Base):
     component: Mapped[TransactionComponent | None] = relationship(back_populates="splits")
 
 
+def _default_task_model(context) -> str:
+    return "ocr" if context.get_current_parameters().get("type") == "receipt" else "text"
+
+
 class AITask(Base):
     __tablename__ = "ai_tasks"
     __table_args__ = (
@@ -339,6 +344,8 @@ class AITask(Base):
         Index("ix_ai_tasks_status", "status"),
         Index("ix_ai_tasks_queued", "status", "created_at"),
         Index("ix_ai_tasks_queue_order", "status", "priority", "created_at"),
+        Index("ix_ai_tasks_model_waiting", "model", "queued_at", postgresql_where=text("status = 'queued'")),
+        CheckConstraint("model IN ('text', 'ocr')", name="ck_ai_tasks_model"),
         Index("ix_ai_tasks_statement_import_id", "statement_import_id"),
     )
 
@@ -347,6 +354,14 @@ class AITask(Base):
     type: Mapped[str] = mapped_column(Enum("sms", "email", "receipt", "statement_page", name="ai_task_type"), nullable=False)
     # Claim order: lower first. 0 for live work, 1 for bulk (imported mail), so an import never delays a live SMS.
     priority: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0, server_default=text("0"))
+    # The model the task needs next ('text' or 'ocr'): the worker keeps one loaded and claims for it first.
+    # A receipt starts at 'ocr' and moves to 'text' once its text is read; everything else is 'text'.
+    model: Mapped[str] = mapped_column(String(4), nullable=False, default=_default_task_model)
+    # A receipt's text between the two stages. Private content: never logged, erased on completion or failure.
+    ocr_text: Mapped[str | None] = deferred(mapped_column(Text, nullable=True))
+    # When the task last began waiting for its current model. created_at keeps the queue order; this is the
+    # "how long has it waited" clock, restarted when a receipt moves to the text model.
+    queued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     raw_input: Mapped[str | None] = mapped_column(Text, nullable=True)
     parsed_result: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     status: Mapped[str] = mapped_column(

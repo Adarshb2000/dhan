@@ -320,7 +320,8 @@ def test_items_plausible_band_boundaries():
 async def run_receipt(client, maker, user_auth, acct, data_dir, llm):
     ocr = MockOCRProvider("Fresh Mart\nPaid by card XXXX1234\nTotal")
     await add_receipt(maker, uid(user_auth), data_dir)
-    assert await run_once(maker, "w1", llm, ocr) is True
+    assert await run_once(maker, "w1", llm, ocr) is True  # the OCR stage
+    await run_once(maker, "w1", llm, ocr)  # the text stage
     async with maker() as s:
         task = (await s.execute(select(AITask).where(AITask.type == "receipt"))).scalar_one()
     return task

@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.llm.base import LLMInvalidJSON, LLMProvider
 from app.ai.ocr.base import OCRProvider
+from app.ai.receipt_processor import StageDone
 from app.ai.parsing import clean_text, clean_type, parse_iso_date
 from app.models import AITask, StatementImport
 from app.statements import parser, pdf
@@ -194,8 +195,9 @@ async def _ocr_page(imp: StatementImport, number: int, ocr: OCRProvider | None) 
 
 async def process_statement_page(
     session: AsyncSession, task: AITask, llm: LLMProvider, ocr: OCRProvider | None
-) -> tuple[dict, float, uuid.UUID | None]:
-    """Read one page. Does not commit (the worker's ``queue.complete`` does). The result holds the rows until
+) -> tuple[dict, float, uuid.UUID | None] | StageDone:
+    """Read one page. A scanned page takes two turns, like a receipt: the OCR model reads it and the text is
+    stored in ``raw_input`` (private, erased on completion); the text model then extracts the rows. Does not commit (the worker's ``queue.complete`` does). The result holds the rows until
     the import collects them."""
     if task.statement_import_id is None:
         raise StatementPageError("The task has no statement.")
@@ -211,7 +213,9 @@ async def process_statement_page(
         return result, 0.0, None
     text = task.raw_input
     if text is None:
-        text = await _ocr_page(imp, page, ocr)
+        text = (await _ocr_page(imp, page, ocr) or "").replace("\x00", "")
+        return StageDone("text", {"raw_input": text, "parsed_result": {**(task.parsed_result or {}), "ocr": True}})
+    if (task.parsed_result or {}).get("ocr"):
         result["ocr"] = True
     text = (text or "").replace("\x00", "").strip()
     if len(text) > pdf.MAX_PAGE_TEXT:

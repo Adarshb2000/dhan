@@ -128,7 +128,9 @@ async def count_tx(maker):
 
 async def process(maker, user_auth, data_dir, llm, ocr=None, **kw):
     task_id = await add_receipt(maker, uid(user_auth), data_dir, **kw)
-    assert await run_once(maker, "w1", llm, ocr or MockOCRProvider("Fresh Mart\nTotal 250.00")) is True
+    ocr = ocr or MockOCRProvider("Fresh Mart\nTotal 250.00")
+    assert await run_once(maker, "w1", llm, ocr) is True  # OCR stage: reads the receipt, requeues for the text model
+    await run_once(maker, "w1", llm, ocr)  # text stage (a task that ended in the OCR stage leaves nothing to claim)
     return task_id
 
 
@@ -386,7 +388,8 @@ async def test_llm_provider_failure_fails_task_and_rolls_back(client, user_auth,
     before = await comps(maker, tx)
     tid = await process(maker, user_auth, data_dir, MockProvider({STRUCT_KEY: RuntimeError("model offline")}))
     t = await task_of(maker, tid)
-    assert t.status == "failed" and "model offline" in t.error_message
+    # The text stage holds the receipt's text: the error column keeps the class name only.
+    assert t.status == "failed" and t.error_message == "RuntimeError"
     assert await comps(maker, tx) == before
 
 
@@ -474,6 +477,7 @@ async def test_receipt_merge_is_atomic_with_task_completion(client, user_auth, a
 
     monkeypatch.setattr(queue, "complete", stolen)
     await run_once(maker, "w1", llm_for(), MockOCRProvider())
+    await run_once(maker, "w1", llm_for(), MockOCRProvider())
     assert await comps(maker, tx) == before
     t = await task_of(maker, task_id)
     assert t.matched_transaction_id is None and t.parsed_result is None
@@ -517,6 +521,7 @@ async def test_email_with_pdf_attachment_chains_receipt_that_matches_email_txn(c
     assert rpath.parent == data_dir / "receipts" / str(uid(user_auth)) and rpath.suffix == ".pdf"
     assert rpath.read_bytes() == pdf and receipt.original_filename == "bill.pdf" and receipt.file_type == "pdf"
 
+    assert await run_once(maker, "w1", llm, ocr)
     assert await run_once(maker, "w1", llm, ocr)
     done = await task_of(maker, rtask.id)
     assert done.status == "completed", done.error_message

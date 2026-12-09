@@ -233,6 +233,7 @@ async def _open_receipt(session: AsyncSession, receipt: Receipt, task: AITask, a
     # Fresh start: the worker processes the unprotected copy like any new receipt.
     task.parsed_result = None
     task.status = "queued"
+    task.model, task.ocr_text, task.queued_at = "ocr", None, datetime.now(timezone.utc)
     task.confidence = None
     task.error_message = None
     task.claimed_by = None

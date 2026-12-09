@@ -377,17 +377,29 @@ async def _prepare_image(session: AsyncSession, receipt: Receipt) -> str:
     return dst
 
 
+@dataclass
+class StageDone:
+    """The OCR stage finished: the task goes back to the queue for ``model`` with ``values`` set on its row."""
+
+    model: str
+    values: dict
+
+
 async def process_receipt(
     session: AsyncSession,
     task: AITask,
     llm: LLMProvider,
     ocr: OCRProvider | None,
     rasterizer: Rasterizer | None = None,
-) -> tuple[dict, float, uuid.UUID | None]:
+) -> tuple[dict, float, uuid.UUID | None] | StageDone:
+    """Two stages, one per model. A task that needs the OCR model reads the receipt (the PDF's text layer
+    needs no model) and, when it found text, returns StageDone for the text model with the text stored on the
+    task. A task that needs the text model structures the stored text, matches and creates. Early exits
+    (locked PDF, no text) complete the task in the OCR stage, as before."""
     # Imported here: service imports this module lazily too (no import cycle).
     from app.ai.service import _default_category_id, _match_account
 
-    if ocr is None:
+    if ocr is None and task.model == "ocr":
         raise RuntimeError("No OCR provider configured for the worker")
     receipt = (await session.execute(select(Receipt).where(Receipt.ai_task_id == task.id))).scalar_one_or_none()
     if receipt is None:
@@ -401,28 +413,37 @@ async def process_receipt(
             result["unlinked_reason"] = reason
         return result, confidence, linked
 
-    # ---- text
-    if receipt.file_type == "pdf":
-        stored = await secrets_service.stored_candidates(session, task.user_id)
-        read = await read_pdf(receipt.file_path, user.name, user.date_of_birth, ocr, rasterizer, stored)
-        if read.secret_id is not None:
-            await secrets_service.touch_used(session, task.user_id, read.secret_id)
-        # An unlocked copy (typed password) reads as unprotected now; keep what the unlock recorded.
-        receipt.is_password_protected = read.is_protected or receipt.is_password_protected
-        receipt.password_used = read.pattern or receipt.password_used
-        result["is_password_protected"] = receipt.is_password_protected
-        result["password_pattern"] = receipt.password_used
-        if read.locked:
-            receipt.needs_password = True
-            return done("pdf_locked")
-        text = read.text
-    else:
-        image_path = await _prepare_image(session, receipt)
-        text = await ocr.extract_text(image_path)
-    text = text.replace("\x00", "")
-    receipt.ocr_text = text[:OCR_TEXT_LIMIT]
-    if not text.strip():
-        return done("no_text")
+    stored_text = (await session.execute(select(AITask.ocr_text).where(AITask.id == task.id))).scalar_one()
+    if task.model == "text" and stored_text is not None:
+        text = stored_text
+        if receipt.file_type == "pdf":
+            result["is_password_protected"] = receipt.is_password_protected
+            result["password_pattern"] = receipt.password_used
+    else:  # ---- OCR stage (also a text-model task whose text is missing: read it again)
+        if ocr is None:
+            raise RuntimeError("No OCR provider configured for the worker")
+        if receipt.file_type == "pdf":
+            stored = await secrets_service.stored_candidates(session, task.user_id)
+            read = await read_pdf(receipt.file_path, user.name, user.date_of_birth, ocr, rasterizer, stored)
+            if read.secret_id is not None:
+                await secrets_service.touch_used(session, task.user_id, read.secret_id)
+            # An unlocked copy (typed password) reads as unprotected now; keep what the unlock recorded.
+            receipt.is_password_protected = read.is_protected or receipt.is_password_protected
+            receipt.password_used = read.pattern or receipt.password_used
+            result["is_password_protected"] = receipt.is_password_protected
+            result["password_pattern"] = receipt.password_used
+            if read.locked:
+                receipt.needs_password = True
+                return done("pdf_locked")
+            text = read.text
+        else:
+            image_path = await _prepare_image(session, receipt)
+            text = await ocr.extract_text(image_path)
+        text = text.replace("\x00", "")
+        receipt.ocr_text = text[:OCR_TEXT_LIMIT]
+        if not text.strip():
+            return done("no_text")
+        return StageDone("text", {"ocr_text": text})
 
     # ---- LLM pass 1 + 2
     data = await extract_structure(llm, text)

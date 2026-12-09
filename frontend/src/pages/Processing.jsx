@@ -43,7 +43,13 @@ function TypeIcon({ type }) {
 }
 
 export function describe(task) {
-  if (task.status === 'queued') return { text: 'Waiting', tone: 'plain' }
+  if (task.status === 'queued') {
+    // A receipt or scanned statement page takes two turns: the OCR model reads it, then the text model structures it.
+    const what = task.type === 'receipt' ? 'the receipt' : 'the page'
+    if (task.stage === 'ocr') return { text: `Waiting to read ${what}`, tone: 'plain' }
+    if (task.stage === 'text') return { text: 'Read, waiting for the text model', tone: 'plain' }
+    return { text: 'Waiting', tone: 'plain' }
+  }
   if (task.status === 'processing') return { text: 'Reading…', tone: 'plain' }
   const parsed = task.parsed_result || {}
   switch (task.outcome) {

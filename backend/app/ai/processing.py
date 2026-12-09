@@ -46,11 +46,13 @@ def failure_reason(raw: str | None) -> str:
     """Plain words for a failed task. The raw text stays in error_message for a Details view."""
     head = (raw or "").split(":", 1)[0].strip()
     text = (raw or "").lower()
-    if head in ("ConnectError", "ConnectTimeout", "NetworkError", "RemoteProtocolError") or "connection attempts failed" in text:
+    # A private task's error is a chain of class names ("LLMError: ConnectError"): look at every one.
+    names = [t.strip() for t in (raw or "").split(":") if t.strip().isidentifier()]
+    if any(n in ("ConnectError", "ConnectTimeout", "NetworkError", "RemoteProtocolError") for n in names) or "connection attempts failed" in text:
         return "The local model was not reachable. It may still be starting; try again in a few minutes."
     if head == "StatementPageError" and ":" in (raw or ""):
         return (raw or "").split(":", 1)[1].strip()
-    if "timeout" in head.lower() or head == "TimeoutError" or "timed out" in text:
+    if any("timeout" in n.lower() or n == "TimeoutError" for n in names) or "timed out" in text:
         return "The model took too long."
     return "Could not read it."
 
@@ -85,6 +87,18 @@ def _public_result(task: AITask) -> dict | None:
     if task.type == "statement_page" and task.parsed_result:
         return {k: v for k, v in task.parsed_result.items() if k != "rows"}
     return task.parsed_result
+
+
+def _stage(task: AITask) -> str | None:
+    """A queued receipt or scanned statement page: 'ocr' (waiting to be read) or 'text' (read, waiting for the
+    text model). A statement page with a text layer never needs the OCR model: no stage."""
+    if task.status != "queued":
+        return None
+    if task.type == "receipt":
+        return task.model
+    if task.type == "statement_page" and (task.model == "ocr" or (task.parsed_result or {}).get("ocr")):
+        return task.model
+    return None
 
 
 async def decorate(session: AsyncSession, user_id: uuid.UUID, tasks: list[AITask]) -> list[dict]:
@@ -172,6 +186,7 @@ async def decorate(session: AsyncSession, user_id: uuid.UUID, tasks: list[AITask
                 ),
                 "reason": failure_reason(t.error_message) if t.status == "failed" else None,
                 "outcome": outcome,
+                "stage": _stage(t),
                 "transaction_id": t.linked_transaction_id or t.matched_transaction_id,
             }
         )
@@ -227,6 +242,12 @@ async def retry_task(session: AsyncSession, user_id: uuid.UUID, task_id: uuid.UU
         await session.rollback()
         raise RetryLimited("Too many retries. Try again later.")
     task.status = "queued"
+    task.queued_at = datetime.now(timezone.utc)
+    task.ocr_text = None
+    if task.type == "receipt":  # a retried receipt reads the file again from the OCR model
+        task.model = "ocr"
+    elif task.type == "statement_page" and (task.parsed_result or {}).get("ocr"):  # so does a scanned page
+        task.model, task.raw_input = "ocr", None
     task.error_message = None
     task.claimed_by = None
     task.processed_at = None

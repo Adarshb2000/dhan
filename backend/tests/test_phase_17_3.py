@@ -54,6 +54,7 @@ async def receipt(maker, user_auth, data_dir, *, ocr=CARD_OCR, name="r.jpg", **l
     llm.setdefault("day", DAY.isoformat())
     tid = await add_receipt(maker, uid(user_auth), data_dir, filename=name)
     assert await run_once(maker, "w1", llm_for(**llm), MockOCRProvider(ocr)) is True
+    await run_once(maker, "w1", llm_for(**llm), MockOCRProvider(ocr))
     return tid
 
 
@@ -231,6 +232,7 @@ async def test_other_users_receipt_is_never_linked(client, user_auth, acct, make
     if other_id is None:
         pytest.skip("register response has no user id")
     path_task = await add_receipt(maker, other_id, data_dir, filename="o.jpg")
+    assert await run_once(maker, "w1", llm_for(day=DAY.isoformat()), MockOCRProvider("Fresh Mart\nTotal 250.00")) is True
     assert await run_once(maker, "w1", llm_for(day=DAY.isoformat()), MockOCRProvider("Fresh Mart\nTotal 250.00")) is True
     await sms(maker, user_auth)
     assert (await task_of(maker, path_task)).matched_transaction_id is None

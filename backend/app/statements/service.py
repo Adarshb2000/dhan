@@ -335,6 +335,7 @@ async def _fill_pdf(session: AsyncSession, imp: StatementImport, account: Accoun
             user_id=imp.user_id,
             type="statement_page",
             status="queued",
+            model="text" if page.text is not None else "ocr",
             raw_input=page.text,
             parsed_result={"import_id": str(imp.id), "page": page.number},
             statement_import_id=imp.id,

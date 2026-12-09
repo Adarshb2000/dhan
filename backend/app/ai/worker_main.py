@@ -9,6 +9,8 @@ construction and DB access all happen inside main()).
 import asyncio
 import logging
 import signal
+from dataclasses import dataclass
+from datetime import datetime, timezone
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -17,6 +19,7 @@ from app.ai.llm import get_llm_provider
 from app.ai.llm.base import LLMProvider, SerializedLLM
 from app.ai.ocr import get_ocr_provider
 from app.ai.ocr.base import OCRProvider
+from app.ai.receipt_processor import StageDone
 from app.ai.service import cleanup_mail_attachments, is_mail_origin, process_task
 from app.config import settings
 from app.investments import scheduler as price_scheduler
@@ -28,22 +31,57 @@ logger = logging.getLogger("ai-worker")
 POLL_INTERVAL = float(settings.ai_worker_poll_interval or 15)
 
 
+def error_chain(exc: BaseException) -> str:
+    """Class names only, outermost first, following __cause__ / __context__: "LLMError: ConnectError".
+    Never the messages: those can quote private content."""
+    names: list[str] = []
+    seen: set[int] = set()
+    while exc is not None and id(exc) not in seen and len(names) < 6:
+        seen.add(id(exc))
+        names.append(exc.__class__.__name__)
+        exc = exc.__cause__ or (None if exc.__suppress_context__ else exc.__context__)
+    return ": ".join(names)
+
+
+@dataclass
+class ModelState:
+    """The model the worker used last (the one the router has loaded) and since when."""
+
+    model: str | None = None
+    since: datetime | None = None
+
+    def used(self, model: str) -> None:
+        if model != self.model:
+            self.model, self.since = model, datetime.now(timezone.utc)
+
+
 async def run_once(
     session_maker: async_sessionmaker[AsyncSession],
     worker_id: str,
     llm: LLMProvider,
     ocr: OCRProvider | None = None,
+    state: ModelState | None = None,
 ) -> bool:
-    """Claim and process at most one task. Returns False if the queue was empty."""
+    """Claim and process at most one task. Returns False if the queue was empty.
+    ``state`` carries the model of the last claim between calls (see queue.claim_next)."""
+    state = state if state is not None else ModelState()
     async with session_maker() as session:
-        task = await queue.claim_next(session, worker_id)
+        task = await queue.claim_next(session, worker_id, state.model, state.since)
         if task is None:
             return False
-        task_id, task_type = task.id, task.type
+        task_id, task_type, task_model = task.id, task.type, task.model
+        state.used(task_model)
         mail_origin = is_mail_origin(task)
-        private = mail_origin or task_type == "statement_page"  # content stays out of logs and error columns
+        # Content stays out of logs and error columns: mail, statement pages, and a receipt in its text stage
+        # (its stored text can be quoted by a parse error).
+        private = mail_origin or task_type == "statement_page" or (task_type == "receipt" and task_model == "text")
         try:
-            parsed_result, confidence, linked_id = await process_task(session, task, llm, ocr)
+            outcome = await process_task(session, task, llm, ocr)
+            if isinstance(outcome, StageDone):  # the receipt is read: it waits for the other model, not complete
+                await queue.requeue_for_model(session, task_id, worker_id, outcome.model, outcome.values)
+                logger.info("task %s (%s) read by the %s model, queued for the %s model", task_id, task_type, task_model, outcome.model)
+                return True
+            parsed_result, confidence, linked_id = outcome
             await queue.complete(
                 session, task_id, worker_id, parsed_result, confidence, linked_id, task.matched_transaction_id
             )
@@ -59,7 +97,7 @@ async def run_once(
             # Discard everything the processing session wrote (no half-written
             # transaction can commit), then record the failure in a fresh one.
             if private:  # the message may quote mail or statement content: class name only, no traceback values
-                logger.error("task %s (%s) failed: %s", task_id, task_type, exc.__class__.__name__)
+                logger.error("task %s (%s) failed: %s", task_id, task_type, error_chain(exc))
             else:
                 logger.exception("task %s (%s) failed", task_id, task_type)
             try:
@@ -70,7 +108,7 @@ async def run_once(
                 async with session_maker() as fresh:
                     # A statement page's own errors carry fixed text, so their reason can be shown.
                     safe = task_type == "statement_page" and exc.__class__.__name__ == "StatementPageError"
-                    message = exc.__class__.__name__ if private and not safe else f"{exc.__class__.__name__}: {exc}"
+                    message = error_chain(exc) if private and not safe else f"{exc.__class__.__name__}: {exc}"
                     # A failed mail task keeps its encrypted raw_input and attachment directory
                     # until a later cleanup phase; there is no retry or expiry yet.
                     await queue.fail(fresh, task_id, worker_id, message)
@@ -103,6 +141,7 @@ async def main() -> None:
     if recovered:
         logger.info("requeued %d task(s) left processing by a previous run of %s", recovered, worker_id)
 
+    model_state = ModelState()
     price_check_every = 600.0
     loop_time = asyncio.get_running_loop().time
     last_price_check = loop_time()
@@ -156,7 +195,7 @@ async def main() -> None:
             except Exception:  # noqa: BLE001
                 logger.exception("mail import file sweep failed")
         try:
-            worked = await run_once(async_session_maker, worker_id, llm, ocr)
+            worked = await run_once(async_session_maker, worker_id, llm, ocr, model_state)
         except Exception:  # noqa: BLE001 — keep looping through transient DB errors
             logger.exception("worker iteration failed")
             worked = False
