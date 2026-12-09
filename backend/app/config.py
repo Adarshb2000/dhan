@@ -50,8 +50,8 @@ class Settings(BaseSettings):
     # OCR for receipts: paddle (default, real PaddleOCR) | vlm (llama-server) | mock (tests / local dev)
     ocr_backend: str = Field(default="paddle", alias="OCR_BACKEND")
     # OCR_BACKEND=vlm: a vision-language model behind an OpenAI-style endpoint (llama-server).
-    ocr_vlm_base_url: str = Field(default="http://ocr:8080/v1", alias="OCR_VLM_BASE_URL")
-    ocr_vlm_model: str = Field(default="glm-ocr", alias="OCR_VLM_MODEL")
+    ocr_vlm_base_url: str = Field(default="http://llm:8080/v1", alias="OCR_VLM_BASE_URL")
+    ocr_vlm_model: str = Field(default="ocr", alias="OCR_VLM_MODEL")
     ocr_vlm_prompt: str = Field(default="Text Recognition:", alias="OCR_VLM_PROMPT")
     ocr_vlm_timeout: float = Field(default=300, alias="OCR_VLM_TIMEOUT")
 

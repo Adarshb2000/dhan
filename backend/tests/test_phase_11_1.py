@@ -273,9 +273,9 @@ def test_setup_caddy_cloudflare_local_llm(tmp_path):
     assert env["PAISA_BIND"] == "127.0.0.1"
     assert env["LLM_BACKEND"] == "openai_compat"
     assert env["OPENAI_COMPAT_BASE_URL"] == "http://llm:8080/v1"
-    assert env["OPENAI_COMPAT_MODEL"] == "qwen3.5-2b"
+    assert env["OPENAI_COMPAT_MODEL"] == "text"
     assert env["OCR_BACKEND"] == "vlm"
-    assert env["OCR_VLM_BASE_URL"] == "http://ocr:8080/v1"
+    assert env["OCR_VLM_BASE_URL"] == "http://llm:8080/v1"
 
 
 def test_setup_host_and_custom_modes(tmp_path):
@@ -362,7 +362,7 @@ def test_compose_has_caddy_profile_and_healthchecks():
     assert "ipv4_address: 172.28.255.250" in compose
     assert 'profiles: ["caddy"]' in compose
     assert "caddy:2.8-alpine" in compose
-    assert compose.count("healthcheck:") >= 4  # postgres, backend, frontend (+ llm/ocr)
+    assert compose.count("healthcheck:") >= 4  # postgres, backend, frontend (+ llm)
     assert "TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}" in compose
     assert "{$CADDY_TRUSTED_PROXIES" in (ROOT / "Caddyfile").read_text()
 
@@ -530,11 +530,11 @@ def test_service_classification():
     healthy = ["postgres|running|healthy", "backend|running|healthy", "frontend|running|healthy", "ai-worker|running|"]
     assert _classify(healthy) == []
     # Models downloading: benign, together with the worker waiting for them.
-    out = _classify(healthy[:3] + ["llm|running|starting", "ocr|running|unhealthy", "ai-worker|created|"])
-    assert sorted(out) == ["benign ai-worker", "benign llm", "benign ocr"]
+    out = _classify(healthy[:3] + ["llm|running|starting", "ai-worker|created|"])
+    assert sorted(out) == ["benign ai-worker", "benign llm"]
     # Real failures.
     assert _classify(["llm|exited|"]) == ["fail llm"]
-    assert _classify(["ocr|restarting|"]) == ["fail ocr"]
+    assert _classify(["llm|restarting|"]) == ["fail llm"]
     assert _classify(["ai-worker|restarting|"]) == ["fail ai-worker"]
     assert _classify(["ai-worker|exited|"]) == ["fail ai-worker"]
     assert _classify(["backend|running|unhealthy"]) == ["fail backend"]

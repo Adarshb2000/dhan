@@ -53,8 +53,8 @@ services:
       MAIL_INBOUND_TOKEN: ${MAIL_INBOUND_TOKEN:-}
       INVESTMENT_SENDER_DOMAINS: ${INVESTMENT_SENDER_DOMAINS:-zerodha.com,zerodha.net,groww.in,cdslindia.com,cdslstatement.com,nsdl.co.in,nsdl.com,camsonline.com,kfintech.com,upstox.com,angelone.in}
       OCR_BACKEND: ${OCR_BACKEND:-paddle}
-      OCR_VLM_BASE_URL: ${OCR_VLM_BASE_URL:-http://ocr:8080/v1}
-      OCR_VLM_MODEL: ${OCR_VLM_MODEL:-glm-ocr}
+      OCR_VLM_BASE_URL: ${OCR_VLM_BASE_URL:-http://llm:8080/v1}
+      OCR_VLM_MODEL: ${OCR_VLM_MODEL:-ocr}
       OCR_VLM_PROMPT: ${OCR_VLM_PROMPT:-Text Recognition:}
       OCR_VLM_TIMEOUT: ${OCR_VLM_TIMEOUT:-300}
       CURRENCY_API_URL: ${CURRENCY_API_URL:-https://api.frankfurter.dev/v1}
@@ -109,8 +109,8 @@ services:
       SECRETS_KEY: ${SECRETS_KEY:-}
       INVESTMENT_SENDER_DOMAINS: ${INVESTMENT_SENDER_DOMAINS:-zerodha.com,zerodha.net,groww.in,cdslindia.com,cdslstatement.com,nsdl.co.in,nsdl.com,camsonline.com,kfintech.com,upstox.com,angelone.in}
       OCR_BACKEND: ${OCR_BACKEND:-paddle}
-      OCR_VLM_BASE_URL: ${OCR_VLM_BASE_URL:-http://ocr:8080/v1}
-      OCR_VLM_MODEL: ${OCR_VLM_MODEL:-glm-ocr}
+      OCR_VLM_BASE_URL: ${OCR_VLM_BASE_URL:-http://llm:8080/v1}
+      OCR_VLM_MODEL: ${OCR_VLM_MODEL:-ocr}
       OCR_VLM_PROMPT: ${OCR_VLM_PROMPT:-Text Recognition:}
       OCR_VLM_TIMEOUT: ${OCR_VLM_TIMEOUT:-300}
       CURRENCY_API_URL: ${CURRENCY_API_URL:-https://api.frankfurter.dev/v1}
@@ -121,9 +121,6 @@ services:
       postgres:
         condition: service_healthy
       llm:
-        condition: service_healthy
-        required: false
-      ocr:
         condition: service_healthy
         required: false
     networks:
@@ -170,63 +167,82 @@ services:
       - paisa-network
 
   # Optional local models (profile "llm"): enabled by COMPOSE_PROFILES=llm in .env (setup.sh writes it)
-  # Models of at most ~3B parameters, CPU inference. Internal to the compose
-  # network (no host ports). HF_TOKEN comes from the host environment only.
+  # Models of at most ~3B parameters, CPU inference (GPU: docker-compose.gpu.yml). Internal to
+  # the compose network (no host ports). HF_TOKEN comes from the host environment only.
+  # One llama-server in router mode serves two models, picked by the OpenAI "model" field:
+  # "text" (SMS, email, statements) and "ocr" (receipt images). --models-max 1 keeps one in
+  # memory: the router unloads one before it loads the other. The presets file is written at
+  # start from LLM_HF_MODEL / OCR_HF_MODEL. LLM_IDLE_SECONDS: 0 (or anything that is not a
+  # positive number) means never sleep; llama-server's "disabled" value is -1, so the wrapper
+  # maps it. The router passes the value on to the loaded model, which frees its memory.
   llm:
     image: ghcr.io/ggml-org/llama.cpp:server@sha256:fd349ea1bebb5b2eb1e31987260d955261d6c9f2d72bf7768d7922e76f0dcb1a
     container_name: paisa-llm
     profiles: ["llm"]
     restart: unless-stopped
-    # 0 (or anything that is not a positive number) means never sleep: llama-server's
-    # "disabled" value is -1, so this small wrapper maps it.
     entrypoint:
       - /bin/sh
       - -c
-      - 'idle="$${LLM_IDLE_SECONDS:-300}"; [ "$$idle" -gt 0 ] 2>/dev/null || idle=-1; exec /app/llama-server "$$@" --sleep-idle-seconds "$$idle"'
-      - llama-server
-    command: >
-      -hf ${LLM_HF_MODEL:-unsloth/Qwen3.5-2B-GGUF:Q4_K_M}
-      --no-mmproj --jinja
-      --chat-template-kwargs '{"enable_thinking":false}'
-      -c 8192 --host 0.0.0.0 --port 8080
+      - |
+        idle="$${LLM_IDLE_SECONDS:-300}"; [ "$$idle" -gt 0 ] 2>/dev/null || idle=-1
+        printf '%s\n' 'version = 1' '' '[*]' 'ctx-size = 8192' 'jinja = true' '' \
+          '[text]' "hf-repo = $${LLM_HF_MODEL:-unsloth/Qwen3.5-2B-GGUF:Q4_K_M}" 'no-mmproj = true' \
+          'chat-template-kwargs = {"enable_thinking":false}' '' \
+          '[ocr]' "hf-repo = $${OCR_HF_MODEL:-ggml-org/GLM-OCR-GGUF:Q8_0}" > /tmp/presets.ini
+        # Prefetch: load each model once (downloads it, and fails early if it does not fit in
+        # memory), then touch /tmp/models-ready, which the healthcheck waits for.
+        # POST /models/load returns at once; GET /models then shows loading, then loaded (or
+        # sleeping), or back to unloaded when the load failed. Retries back off to 120s and never stop, so
+        # the container turns healthy by itself once the network or memory is back.
+        state() {
+          curl -fsS http://localhost:8080/models 2>/dev/null | sed 's/{"id":/\n&/g' |
+            grep "^{\"id\":\"$$1\"" | grep -o '"value":"[a-z]*"' | head -n 1 | cut -d'"' -f4
+        }
+        prefetch() {
+          until curl -fsS http://localhost:8080/health >/dev/null 2>&1; do sleep 2; done
+          for m in text ocr; do
+            tries=0; delay=10
+            while :; do
+              tries=$$((tries + 1)); echo "prefetch: loading $$m (attempt $$tries)"
+              curl -fsS -X POST http://localhost:8080/models/load -H 'Content-Type: application/json' \
+                -d "{\"model\":\"$$m\"}" >/dev/null 2>&1
+              waited=0; down=0; ok=0
+              while [ "$$waited" -lt 3600 ]; do
+                sleep 3; waited=$$((waited + 3))
+                case "$$(state "$$m")" in
+                  loaded|sleeping) ok=1; break ;;
+                  unloaded) down=$$((down + 1)); [ "$$down" -lt 3 ] || break ;;
+                  *) down=0 ;;
+                esac
+              done
+              [ "$$ok" -eq 1 ] && break
+              echo "prefetch: $$m failed to load (no network or not enough memory?); retrying in $${delay}s"
+              sleep "$$delay"; delay=$$((delay * 2)); [ "$$delay" -le 120 ] || delay=120
+            done
+            echo "prefetch: $$m ready"
+          done
+          curl -fsS -X POST http://localhost:8080/models/unload -H 'Content-Type: application/json' \
+            -d '{"model":"ocr"}' >/dev/null 2>&1 || true
+          touch /tmp/models-ready
+          echo "prefetch: done"
+        }
+        # A restarted container keeps /tmp: clear the marker so the check waits again.
+        rm -f /tmp/models-ready
+        prefetch &
+        exec /app/llama-server --models-preset /tmp/presets.ini --models-max 1 \
+          --host 0.0.0.0 --port 8080 --sleep-idle-seconds "$$idle"
     environment:
       HF_TOKEN: ${HUGGING_FACE_TOKEN:-}
       LLAMA_CACHE: /models
       LLM_IDLE_SECONDS: ${LLM_IDLE_SECONDS:-300}
+      LLM_HF_MODEL: ${LLM_HF_MODEL:-unsloth/Qwen3.5-2B-GGUF:Q4_K_M}
+      OCR_HF_MODEL: ${OCR_HF_MODEL:-ggml-org/GLM-OCR-GGUF:Q8_0}
     volumes:
       - llama_cache:/models
+    # Healthy only once the prefetch above has loaded both models (the router alone answers
+    # /health at once), so `up --wait` and ai-worker wait for the downloads.
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
-      interval: 15s
-      timeout: 5s
-      retries: 20
-      start_period: 600s
-    networks:
-      - paisa-network
-
-  ocr:
-    image: ghcr.io/ggml-org/llama.cpp:server@sha256:fd349ea1bebb5b2eb1e31987260d955261d6c9f2d72bf7768d7922e76f0dcb1a
-    container_name: paisa-ocr
-    profiles: ["llm"]
-    restart: unless-stopped
-    # 0 (or anything that is not a positive number) means never sleep: llama-server's
-    # "disabled" value is -1, so this small wrapper maps it.
-    entrypoint:
-      - /bin/sh
-      - -c
-      - 'idle="$${LLM_IDLE_SECONDS:-300}"; [ "$$idle" -gt 0 ] 2>/dev/null || idle=-1; exec /app/llama-server "$$@" --sleep-idle-seconds "$$idle"'
-      - llama-server
-    command: >
-      -hf ${OCR_HF_MODEL:-ggml-org/GLM-OCR-GGUF:Q8_0}
-      --jinja -c 8192 --host 0.0.0.0 --port 8080
-    environment:
-      HF_TOKEN: ${HUGGING_FACE_TOKEN:-}
-      LLAMA_CACHE: /models
-      LLM_IDLE_SECONDS: ${LLM_IDLE_SECONDS:-300}
-    volumes:
-      - llama_cache:/models
-    healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
+      test: ["CMD-SHELL", "test -f /tmp/models-ready && curl -fsS http://localhost:8080/health"]
       interval: 15s
       timeout: 5s
       retries: 20

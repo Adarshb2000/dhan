@@ -92,7 +92,7 @@ async def test_vlm_retries_503_then_succeeds(tmp_path, fast_backoff):
             return httpx.Response(503, text="Loading model")
         return httpx.Response(200, json=CHAT_OK)
 
-    provider = VLMOCRProvider("http://ocr:8080/v1", "glm-ocr", "p", 5, transport=httpx.MockTransport(handler))
+    provider = VLMOCRProvider("http://llm:8080/v1", "ocr", "p", 5, transport=httpx.MockTransport(handler))
     assert await provider.extract_text(str(path)) == "hello"
     assert len(calls) == 3
 
@@ -101,7 +101,7 @@ async def test_vlm_persistent_503_is_ocr_error(tmp_path, fast_backoff):
     path = tmp_path / "r.png"
     path.write_bytes(png_bytes())
     provider = VLMOCRProvider(
-        "http://ocr:8080/v1", "glm-ocr", "p", 0.2, transport=httpx.MockTransport(lambda r: httpx.Response(503))
+        "http://llm:8080/v1", "ocr", "p", 0.2, transport=httpx.MockTransport(lambda r: httpx.Response(503))
     )
     with pytest.raises(OCRError):
         await provider.extract_text(str(path))
@@ -223,6 +223,68 @@ def test_setup_rerun_keeps_and_shows_gpu(tmp_path):
     assert "COMPOSE_FILE" not in env
 
 
+def test_setup_rerun_rewrites_old_two_server_layout(tmp_path):
+    d = _setup_dir(tmp_path)
+    assert _run_setup(d, **LOCAL).returncode == 0
+    text = (d / ".env").read_text()
+    for new, old in (
+        ("OCR_VLM_BASE_URL=http://llm:8080/v1", "OCR_VLM_BASE_URL=http://ocr:8080/v1"),
+        ("OCR_VLM_MODEL=ocr", "OCR_VLM_MODEL=glm-ocr"),
+        ("OPENAI_COMPAT_MODEL=text", "OPENAI_COMPAT_MODEL=qwen3.5-2b"),
+    ):
+        assert new in text
+        text = text.replace(new, old)
+    (d / ".env").write_text(text)
+    proc = _run_setup(d, PAISA_ACTION="change", **LOCAL)
+    assert proc.returncode == 0, proc.stderr
+    env = _env(d)
+    assert env["OCR_VLM_BASE_URL"] == "http://llm:8080/v1"
+    assert env["OCR_VLM_MODEL"] == "ocr"
+    assert env["OPENAI_COMPAT_MODEL"] == "text"
+
+
+def test_setup_keep_migrates_old_local_values(tmp_path):
+    d = _setup_dir(tmp_path)
+    assert _run_setup(d, **LOCAL).returncode == 0
+    text = (d / ".env").read_text()
+    text = text.replace("OCR_VLM_TIMEOUT=300", "OCR_VLM_TIMEOUT=900").replace(
+        "OCR_VLM_PROMPT=Text Recognition:", "OCR_VLM_PROMPT=Read it:"
+    )
+    text = text.replace("OCR_VLM_BASE_URL=http://llm:8080/v1", "OCR_VLM_BASE_URL=http://ocr:8080/v1")
+    text = text.replace("OCR_VLM_MODEL=ocr", "OCR_VLM_MODEL=glm-ocr").replace("OPENAI_COMPAT_MODEL=text", "OPENAI_COMPAT_MODEL=qwen3.5-2b")
+    (d / ".env").write_text(text)
+    proc = _run_setup(d, PAISA_ACTION="keep")
+    assert proc.returncode == 0, proc.stderr
+    env = _env(d)
+    assert env["OCR_VLM_BASE_URL"] == "http://llm:8080/v1"
+    assert env["OCR_VLM_MODEL"] == "ocr" and env["OPENAI_COMPAT_MODEL"] == "text"
+    assert env["OCR_VLM_TIMEOUT"] == "900" and env["OCR_VLM_PROMPT"].strip("'") == "Read it:"
+
+
+def test_setup_keep_leaves_remote_alone(tmp_path):
+    d = _setup_dir(tmp_path)
+    remote = dict(LOCAL, PAISA_LLM="remote", PAISA_LLM_URL="https://llm.example.com/v1", PAISA_LLM_MODEL="m")
+    assert _run_setup(d, **remote).returncode == 0
+    assert _run_setup(d, PAISA_ACTION="keep").returncode == 0
+    env = _env(d)
+    assert env["OPENAI_COMPAT_BASE_URL"].strip("'") == "https://llm.example.com/v1" and env["OPENAI_COMPAT_MODEL"].strip("'") == "m"
+
+
+def test_setup_remote_switch_does_not_offer_old_local_model_name(tmp_path):
+    d = _setup_dir(tmp_path)
+    assert _run_setup(d, **LOCAL).returncode == 0
+    text = (d / ".env").read_text().replace("OPENAI_COMPAT_MODEL=text", "OPENAI_COMPAT_MODEL=qwen3.5-2b")
+    (d / ".env").write_text(text)
+    remote = dict(LOCAL, PAISA_LLM="remote", PAISA_LLM_URL="https://x.example/v1")
+    proc = _run_setup(d, PAISA_ACTION="change", **remote)
+    # The old name is not the default, so with no answer a model name is required.
+    assert proc.returncode != 0 and "model name is required" in proc.stdout + proc.stderr
+
+
+def test_setup_removes_orphans_on_up():
+    assert "up -d --wait --remove-orphans" in (ROOT / "setup.sh").read_text()
+
+
 def test_setup_rejects_bad_gpu_answer(tmp_path):
     d = _setup_dir(tmp_path)
     assert _run_setup(d, PAISA_LLM_GPU="maybe", **LOCAL).returncode != 0
@@ -235,14 +297,37 @@ def test_gpu_override_text():
     gpu = (ROOT / "docker-compose.gpu.yml").read_text()
     assert "server-cuda@sha256:" in gpu
     assert "driver: nvidia" in gpu and "count: all" in gpu and "capabilities: [gpu]" in gpu
-    assert 'LLAMA_ARG_N_GPU_LAYERS: "999"' in gpu
-    assert "llm:" in gpu and "ocr:" in gpu
+    # Forcing every layer onto the GPU disables llama.cpp --fit and crashed a 4 GB card.
+    assert "LLAMA_ARG_N_GPU_LAYERS:" not in gpu
+    assert "llm:" in gpu and "ocr:" not in gpu
 
 
-def test_compose_idle_flag_on_both_models():
+def test_compose_one_router_service_for_both_models():
     compose = (ROOT / "docker-compose.yml").read_text()
-    assert compose.count("--sleep-idle-seconds") == 2
-    assert compose.count("LLM_IDLE_SECONDS: ${LLM_IDLE_SECONDS:-300}") == 2
+    assert "\n  ocr:" not in compose and "paisa-ocr" not in compose
+    assert compose.count("container_name: paisa-llm") == 1
+    assert "--models-preset" in compose and "--models-max 1" in compose
+    assert compose.count("--sleep-idle-seconds") == 1
+    assert "[text]" in compose or "'[text]'" in compose
+    assert "'[ocr]'" in compose and "no-mmproj = true" in compose
+    assert "enable_thinking" in compose and "ctx-size = 8192" in compose
+    assert "${LLM_HF_MODEL:-" in compose and "${OCR_HF_MODEL:-" in compose
+    assert compose.count("LLM_IDLE_SECONDS: ${LLM_IDLE_SECONDS:-300}") == 1
+    assert compose.count("OCR_VLM_BASE_URL: ${OCR_VLM_BASE_URL:-http://llm:8080/v1}") == 2
+    assert compose.count("OCR_VLM_MODEL: ${OCR_VLM_MODEL:-ocr}") == 2
+    assert "http://ocr:" not in compose
+
+
+def test_compose_llm_healthy_only_after_prefetch():
+    compose = (ROOT / "docker-compose.yml").read_text()
+    # Both models are loaded once at start; the marker file gates the healthcheck.
+    assert "/models/load" in compose and "touch /tmp/models-ready" in compose
+    assert "prefetch &" in compose
+    assert '"test -f /tmp/models-ready && curl -fsS http://localhost:8080/health"' in compose
+    llm = compose[compose.index("  llm:\n") : compose.index("  frontend:", compose.index("  llm:\n"))]
+    assert "start_period: 600s" in llm
+    # Prefetch never gives up (it backs off to 120s) and prints no token.
+    assert "-lt 30" not in llm and "giving up" not in llm and "HF_TOKEN" not in llm.split("environment:")[0]
 
 
 @pytest.mark.skipif(shutil.which("docker") is None, reason="docker not installed")

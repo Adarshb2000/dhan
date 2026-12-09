@@ -18,8 +18,8 @@ MAX_DELAY = 10.0
 # or hide a crash.
 _RETRYABLE = (httpx.ConnectError,)
 
-# Compose service names of the bundled local model servers. Only these can be asleep.
-LOCAL_HOSTS = {"llm", "ocr"}
+# Compose service name of the bundled local model server (one router, two models). Only it can be asleep.
+LOCAL_HOSTS = {"llm"}
 
 
 def is_local_server(url: str) -> bool:
@@ -34,7 +34,7 @@ async def post_with_wake_retry(
     timeout: float,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> httpx.Response:
-    """POST json. For the bundled local servers (host llm or ocr), retry connection errors and 503
+    """POST json. For the bundled local servers (host llm), retry connection errors and 503
     until `timeout` seconds in total have passed. Any other URL gets one attempt (fail fast).
 
     Returns the last response (a 503 included, so the caller's raise_for_status reports it)

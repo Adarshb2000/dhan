@@ -473,13 +473,13 @@ attached_ip_ok() {
 
 # classify_services: reads `service|state|health` lines (docker compose ps --format) and
 # prints "fail SERVICE" or "benign SERVICE" for each service that is not simply healthy.
-# Benign: llm/ocr running but not healthy yet (model download), and ai-worker still
+# Benign: llm running but not healthy yet (model download), and ai-worker still
 # "created" (it waits for them). Everything else that is not running or is unhealthy fails.
 classify_services() {
   while IFS='|' read -r svc state health; do
     [ -n "$svc" ] || continue
     case $svc in
-      llm|ocr)
+      llm)
         if [ "$state" = running ] && { [ "$health" = starting ] || [ "$health" = unhealthy ]; }; then echo "benign $svc"
         elif [ "$state" != running ] || [ "$health" = unhealthy ] || [ "$health" = starting ]; then echo "fail $svc"; fi
         ;;
@@ -806,6 +806,29 @@ q_gpu() {
   done
 }
 
+# set_local_llm: the values of the bundled local models (one llama-server router that serves
+# the models "text" and "ocr"). Only for the local "yes" answer.
+set_local_llm() {
+  set_val LLM_BACKEND openai_compat
+  set_val OPENAI_COMPAT_BASE_URL "http://llm:8080/v1"
+  set_val OPENAI_COMPAT_API_KEY ""
+  set_val OPENAI_COMPAT_MODEL "text"
+  set_val OCR_BACKEND vlm
+  set_val OCR_VLM_BASE_URL "http://llm:8080/v1"
+  set_val OCR_VLM_MODEL "ocr"
+  set_val OCR_VLM_PROMPT "Text Recognition:"
+  set_val OCR_VLM_TIMEOUT 300
+}
+
+# migrate_local_llm: keep and update on a local install. Rewrites only the addresses and model
+# names that an older layout (separate ocr server) got differently; every other setting stays.
+migrate_local_llm() {
+  set_val OPENAI_COMPAT_BASE_URL "http://llm:8080/v1"
+  set_val OPENAI_COMPAT_MODEL "text"
+  set_val OCR_VLM_BASE_URL "http://llm:8080/v1"
+  set_val OCR_VLM_MODEL "ocr"
+}
+
 q_llm() {
   if has_profile llm; then _def=local
   elif [ "$(get_val LLM_BACKEND)" = "openai_compat" ]; then _def=remote
@@ -835,15 +858,7 @@ q_llm() {
   done
   if is_yes "$ANS"; then
     LLM_LOCAL=1
-    set_val LLM_BACKEND openai_compat
-    set_val OPENAI_COMPAT_BASE_URL "http://llm:8080/v1"
-    set_val OPENAI_COMPAT_API_KEY ""
-    set_val OPENAI_COMPAT_MODEL "qwen3.5-2b"
-    set_val OCR_BACKEND vlm
-    set_val OCR_VLM_BASE_URL "http://ocr:8080/v1"
-    set_val OCR_VLM_MODEL "glm-ocr"
-    set_val OCR_VLM_PROMPT "Text Recognition:"
-    set_val OCR_VLM_TIMEOUT 300
+    set_local_llm
     q_gpu
     return 0
   fi
@@ -873,7 +888,7 @@ q_llm() {
     break
   done
   _model=$(get_val OPENAI_COMPAT_MODEL)
-  case $_model in "qwen3.5-2b"|"your-model-name") _model="" ;; esac
+  case $_model in "text"|"qwen3.5-2b"|"your-model-name") _model="" ;; esac
   while :; do
     ask "   Model name" "$_model" PAISA_LLM_MODEL
     [ -n "$ANS" ] || { bad "A model name is required."; continue; }
@@ -1610,6 +1625,12 @@ else
   esac
 fi
 
+# A local install (keep, update or change) always runs the current local-model layout.
+case ",$(get_val COMPOSE_PROFILES)," in
+  *,llm,*) migrate_local_llm ;;
+  *) case $(get_val OPENAI_COMPAT_BASE_URL) in http://llm:8080/v1) migrate_local_llm ;; esac ;;
+esac
+
 # The images to run: the release in the VERSION file of the deploy bundle (a source checkout
 # has none and sets PAISA_VERSION itself). The host port of the web UI is always written.
 if [ -f VERSION ]; then
@@ -1631,10 +1652,10 @@ else
     docker compose pull || die "docker compose pull failed. Check your network and that the images for $(get_val PAISA_VERSION) are published (docs/selfhost/publishing.md)."
   fi
   echo "Starting Paisa (model downloads can take a while)..."
-  if ! docker compose up -d --wait; then
+  if ! docker compose up -d --wait --remove-orphans; then
     classes=$(docker compose ps -a --format '{{.Service}}|{{.State}}|{{.Health}}' 2>/dev/null | classify_services)
     failing=$(printf '%s\n' "$classes" | sed -n 's/^fail //p')
-    models=$(printf '%s\n' "$classes" | grep -Ec '^benign (llm|ocr)$' || true)
+    models=$(printf '%s\n' "$classes" | grep -Ec '^benign llm$' || true)
     if [ -z "$failing" ] && [ "$models" -gt 0 ]; then
       echo
       echo "Models are still downloading; paisa works meanwhile. Check with: docker compose ps"

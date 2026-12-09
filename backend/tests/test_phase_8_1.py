@@ -49,7 +49,7 @@ def jpeg_bytes(size=(40, 20)):
 
 
 def vlm(handler):
-    return VLMOCRProvider("http://ocr:8080/v1/", "glm-ocr", "Text Recognition:", 5, transport=httpx.MockTransport(handler))
+    return VLMOCRProvider("http://llm:8080/v1/", "ocr", "Text Recognition:", 5, transport=httpx.MockTransport(handler))
 
 
 def ok(text="  line one\nline two \n"):
@@ -70,9 +70,9 @@ async def test_vlm_request_shape_and_data_url(tmp_path):
     path = tmp_path / "r.png"
     path.write_bytes(png_bytes())
     assert await vlm(handler).extract_text(str(path)) == "line one\nline two"
-    assert seen["url"] == "http://ocr:8080/v1/chat/completions"
+    assert seen["url"] == "http://llm:8080/v1/chat/completions"
     body = seen["body"]
-    assert body["model"] == "glm-ocr" and body["temperature"] == 0 and body["max_tokens"] == 2048
+    assert body["model"] == "ocr" and body["temperature"] == 0 and body["max_tokens"] == 2048
     (msg,) = body["messages"]
     assert msg["role"] == "user"
     image, text = msg["content"]
@@ -184,8 +184,8 @@ def test_vlm_settings_defaults():
     from app.config import Settings
 
     f = Settings.model_fields
-    assert f["ocr_vlm_base_url"].default == "http://ocr:8080/v1"
-    assert f["ocr_vlm_model"].default == "glm-ocr"
+    assert f["ocr_vlm_base_url"].default == "http://llm:8080/v1"
+    assert f["ocr_vlm_model"].default == "ocr"
     assert f["ocr_vlm_prompt"].default == "Text Recognition:"
     assert f["ocr_vlm_timeout"].default == 300
     assert f["ocr_backend"].default == "paddle"

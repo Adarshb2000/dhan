@@ -135,7 +135,7 @@ docker compose ps
 docker compose logs --tail 100 backend
 ```
 
-Replace `backend` with `postgres`, `frontend`, `ai-worker`, `caddy`, `llm`, `ocr` or `mail` (services exist only for the options you chose). `docker compose logs -f backend` follows the log live.
+Replace `backend` with `postgres`, `frontend`, `ai-worker`, `caddy`, `llm` or `mail` (services exist only for the options you chose). `docker compose logs -f backend` follows the log live.
 
 **The site does not open or Caddy has no certificate.** The domain must resolve to this server's public IP (`dig +short paisa.example.com`), and ports 80 and 443 must be open in the firewall and your provider's security group. Caddy logs say why a certificate failed: `docker compose logs caddy`.
 
@@ -155,7 +155,7 @@ Replace `backend` with `postgres`, `frontend`, `ai-worker`, `caddy`, `llm`, `ocr
 
 **Port 25 is blocked.** Many home connections and some clouds block inbound port 25. From another network run `nc -vz paisa.example.com 25`; a timeout means blocked. Ask your provider to unblock it, or switch to the Cloudflare Email Worker (`./setup.sh`, change answers, mail = `cloudflare`). See [mail-local.md](mail-local.md).
 
-**Models are still downloading.** After install, `docker compose ps` may show `llm` or `ocr` as starting for several minutes while about 2.5 GB downloads. paisa works meanwhile; SMS, email and receipt parsing start once they are healthy. Watch with `docker compose logs -f llm`.
+**Models are still downloading.** After install, `docker compose ps` may show `llm` as starting for several minutes while about 2.5 GB downloads and each model loads once. paisa works meanwhile; SMS, email and receipt parsing start once it is healthy. Watch with `docker compose logs -f llm`.
 
 **The backend keeps restarting.** `docker compose logs backend` shows the reason, usually a failed migration or an unreachable database. Never delete the `postgres` volume to "fix" it: that deletes your data.
 

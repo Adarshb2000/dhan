@@ -254,7 +254,7 @@ def local_models(monkeypatch):
     monkeypatch.setattr(settings, "llm_backend", "openai_compat")
     monkeypatch.setattr(settings, "openai_compat_base_url", "http://llm:8080/v1")
     monkeypatch.setattr(settings, "ocr_backend", "vlm")
-    monkeypatch.setattr(settings, "ocr_vlm_base_url", "http://ocr:8080/v1")
+    monkeypatch.setattr(settings, "ocr_vlm_base_url", "http://llm:8080/v1")
 
 
 async def test_status_counts_and_age(client, user_auth, maker):
@@ -280,14 +280,46 @@ async def test_status_model_health(client, user_auth, local_models, monkeypatch)
 
     def handler(req):
         seen.append((req.method, str(req.url)))
-        return httpx.Response(200 if req.url.host == "llm" else 503)
+        return httpx.Response(200)
 
     _mock_health(monkeypatch, handler)
     body = (await client.get("/ai/status", headers=user_auth["headers"])).json()
-    assert body["models"] == {"llm": "ready", "ocr": "idle"} and body["models_healthy"] is True
-    assert sorted(seen) == [("GET", "http://llm:8080/health"), ("GET", "http://ocr:8080/health")]
+    # One router serves both models: one probe, one entry.
+    assert body["models"] == {"llm": "ready"} and body["models_healthy"] is True
+    assert seen == [("GET", "http://llm:8080/health"), ("GET", "http://llm:8080/models")]
     await client.get("/ai/status", headers=user_auth["headers"])
     assert len(seen) == 2  # cached
+
+
+@pytest.mark.parametrize(
+    "text_status, expected",
+    [
+        ({"value": "loaded"}, "ready"),
+        ({"value": "sleeping"}, "ready"),
+        ({"value": "unloaded"}, "ready"),
+        ({"value": "loading"}, "idle"),  # first download or a swap
+        ({"value": "unloaded", "exit_code": 1, "failed": True}, "down"),  # no network, out of memory
+    ],
+)
+async def test_status_maps_router_model_state(client, user_auth, local_models, monkeypatch, text_status, expected):
+    def handler(req):
+        if req.url.path == "/health":
+            return httpx.Response(200, json={"status": "ok"})
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {"id": "ggml-org/GLM-OCR-GGUF:Q8_0", "status": {"value": "loading"}},  # cache entry: ignored
+                    {"id": "ocr", "status": {"value": "unloaded"}},
+                    {"id": "text", "status": text_status},
+                ]
+            },
+        )
+
+    _mock_health(monkeypatch, handler)
+    body = (await client.get("/ai/status", headers=user_auth["headers"])).json()
+    assert body["models"] == {"llm": expected}
+    assert body["models_healthy"] is (expected != "down")
 
 
 async def test_status_model_down_and_cache_expiry(client, user_auth, local_models, monkeypatch):
@@ -300,7 +332,7 @@ async def test_status_model_down_and_cache_expiry(client, user_auth, local_model
 
     _mock_health(monkeypatch, handler)
     body = (await client.get("/ai/status", headers=h)).json()
-    assert body["models"] == {"llm": "down", "ocr": "down"} and body["models_healthy"] is False
+    assert body["models"] == {"llm": "down"} and body["models_healthy"] is False
     n = len(calls)
     await client.get("/ai/status", headers=h)
     assert len(calls) == n
@@ -420,7 +452,7 @@ async def test_concurrent_health_probes_once(client, user_auth, local_models, mo
     h = user_auth["headers"]
     rs = await asyncio.gather(*(client.get("/ai/status", headers=h) for _ in range(5)))
     assert all(r.status_code == 200 for r in rs)
-    assert sorted(calls) == ["llm", "ocr"]
+    assert calls == ["llm", "llm"]  # /health, then /models
 
 
 async def test_list_statement_count_is_flat(client, user_auth, maker, test_engine):

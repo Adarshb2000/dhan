@@ -258,13 +258,14 @@ def reset_health_cache() -> None:
 
 
 def _local_targets() -> dict[str, str]:
-    """Health URLs of the bundled local servers this install uses. Remote or in-process models: none."""
-    out: dict[str, str] = {}
+    """Health URL of the bundled local model server this install uses (one router serves both
+    the text and the OCR model, so one probe). Remote or in-process models: none."""
+    urls = []
     if settings.llm_backend.strip().lower() == "openai_compat" and is_local_server(settings.openai_compat_base_url):
-        out["llm"] = settings.openai_compat_base_url
+        urls.append(settings.openai_compat_base_url)
     if settings.ocr_backend.strip().lower() == "vlm" and is_local_server(settings.ocr_vlm_base_url):
-        out["ocr"] = settings.ocr_vlm_base_url
-    return {name: _health_url(url) for name, url in out.items()}
+        urls.append(settings.ocr_vlm_base_url)
+    return {"llm": _health_url(urls[0])} if urls else {}
 
 
 def _health_url(base: str) -> str:
@@ -273,18 +274,36 @@ def _health_url(base: str) -> str:
 
 
 async def _probe(url: str) -> str:
-    """ready | idle | down. GET /health only: it never wakes a sleeping llama-server.
-    A 503 (loading or sleeping) is idle, not down."""
+    """ready | idle | down. Neither request loads a model or wakes a sleeping one.
+    A 503 (loading or sleeping) is idle, not down. The router answers /health as soon as it runs,
+    so a healthy answer is followed by GET /models: a model that is loading (first download or a
+    swap) is idle, a model whose last load failed (no network, out of memory) is down."""
     try:
         async with httpx.AsyncClient(timeout=HEALTH_TIMEOUT) as client:
             resp = await asyncio.wait_for(client.get(url), HEALTH_OVERALL)
+            if resp.status_code == 200:
+                models = await asyncio.wait_for(client.get(str(httpx.URL(url).copy_with(path="/models"))), HEALTH_OVERALL)
     except (httpx.HTTPError, asyncio.TimeoutError):
         return "down"
-    if resp.status_code == 200:
-        return "ready"
     if resp.status_code == 503:
         return "idle"
-    return "down"
+    if resp.status_code != 200:
+        return "down"
+    return _router_state(models)
+
+
+def _router_state(resp: httpx.Response) -> str:
+    """State from the router's GET /models, for the models text and ocr. Anything unreadable: ready."""
+    try:
+        entries = resp.json()["data"]
+        states = [e["status"] for e in entries if e.get("id") in ("text", "ocr")]
+    except (ValueError, KeyError, TypeError):
+        return "ready"
+    if any(isinstance(st, dict) and st.get("failed") for st in states):
+        return "down"
+    if any(isinstance(st, dict) and st.get("value") == "loading" for st in states):
+        return "idle"
+    return "ready"
 
 
 def _fresh() -> dict[str, str] | None:

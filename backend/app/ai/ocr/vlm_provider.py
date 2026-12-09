@@ -92,7 +92,7 @@ class VLMOCRProvider:
             "max_tokens": MAX_TOKENS,
         }
         try:
-            # The ocr server may be asleep (LLM_IDLE_SECONDS): wait for its model to load.
+            # The llm router may be loading or swapping to the ocr model (LLM_IDLE_SECONDS): wait for it.
             resp = await post_with_wake_retry(
                 f"{self._base_url}/chat/completions",
                 json=payload,

@@ -24,11 +24,11 @@ Notes:
 
 ## Local models (profile `llm`)
 
-An optional compose profile runs two llama.cpp `llama-server` containers, `llm` (text) and `ocr` (receipt images), so SMS/email parsing and receipt OCR work with real models on a CPU-only machine.
+An optional compose profile runs one llama.cpp `llama-server` container, `llm`, in router mode. It serves two models by name, `text` (SMS, email, statements) and `ocr` (receipt images), and keeps only one in memory at a time. So SMS/email parsing and receipt OCR work with real models on a CPU-only machine.
 
-There is nothing to run by hand: answering "local" to the LLM question in `./setup.sh` writes `COMPOSE_PROFILES=llm` to `.env`, so every plain `docker compose up -d` starts these containers. To set it up without `setup.sh`, put in `.env` `COMPOSE_PROFILES=llm` (comma-separate it with any other profiles, for example `llm,mail`) and (see the "Local models" block in `.env.example`): `LLM_BACKEND=openai_compat`, `OPENAI_COMPAT_BASE_URL=http://llm:8080/v1`, `OPENAI_COMPAT_MODEL=qwen3.5-2b`, `OCR_BACKEND=vlm`, `OCR_VLM_BASE_URL=http://ocr:8080/v1`.
+There is nothing to run by hand: answering "local" to the LLM question in `./setup.sh` writes `COMPOSE_PROFILES=llm` to `.env`, so every plain `docker compose up -d` starts it. To set it up without `setup.sh`, put in `.env` `COMPOSE_PROFILES=llm` (comma-separate it with any other profiles, for example `llm,mail`) and (see the "Local models" block in `.env.example`): `LLM_BACKEND=openai_compat`, `OPENAI_COMPAT_BASE_URL=http://llm:8080/v1`, `OPENAI_COMPAT_MODEL=text`, `OCR_BACKEND=vlm`, `OCR_VLM_BASE_URL=http://llm:8080/v1`, `OCR_VLM_MODEL=ocr`.
 
-- The models (`unsloth/Qwen3.5-2B-GGUF:Q4_K_M` and `ggml-org/GLM-OCR-GGUF:Q8_0`) are downloaded on first start, about 2.5 GB, into the `llama_cache` volume. Export `HUGGING_FACE_TOKEN` in your shell if the download needs one; it is never written to a file.
+- The models (`unsloth/Qwen3.5-2B-GGUF:Q4_K_M` and `ggml-org/GLM-OCR-GGUF:Q8_0`) are downloaded on first start into the `llama_cache` volume, about 2.5 GB, and loaded once to check they fit; the container reports healthy only after that. Export `HUGGING_FACE_TOKEN` in your shell if the download needs one; it is never written to a file.
 - **Size rule: every model must be at most about 3B parameters.** The target is cheap hardware with CPU inference. Do not point `LLM_HF_MODEL` or `OCR_HF_MODEL` at anything larger.
 - With an NVIDIA GPU set up for Docker, `./setup.sh` can run both models on it ([guide](docs/selfhost/llm-gpu.md)). Idle models unload after `LLM_IDLE_SECONDS` (default 300) to free memory ([guide](docs/selfhost/llm-local.md)).
 - A plain `docker compose up` still starts exactly four services; the model servers have no host ports.

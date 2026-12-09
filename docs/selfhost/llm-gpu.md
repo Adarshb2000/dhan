@@ -29,7 +29,7 @@ LLM_GPU=nvidia
 COMPOSE_FILE=docker-compose.yml:docker-compose.gpu.yml
 ```
 
-`COMPOSE_FILE` makes every plain `docker compose up -d` also read `docker-compose.gpu.yml`, so you never pass `-f` by hand. That file switches the `llm` and `ocr` services to the CUDA build of llama.cpp (the same version as the CPU image), reserves the NVIDIA devices for them and offloads every model layer to the GPU.
+`COMPOSE_FILE` makes every plain `docker compose up -d` also read `docker-compose.gpu.yml`, so you never pass `-f` by hand. That file switches the `llm` service to the CUDA build of llama.cpp (the same version as the CPU image) and reserves the NVIDIA devices for it. llama.cpp then places only the layers that fit in free GPU memory on the GPU and runs the rest on the CPU (`--fit`), so a small card (for example 4 GB) still works, just slower. Only one model (text or OCR) is loaded at a time.
 
 To confirm, run `docker compose logs llm` and look for lines about CUDA devices and layers offloaded to the GPU, or run `nvidia-smi` on the host while a request is processed.
 
@@ -41,9 +41,9 @@ Answering "no" to the local language model question (using a remote model) also 
 
 ## Troubleshooting
 
-**`could not select device driver "nvidia" with capabilities: [[gpu]]`** (or the `llm` and `ocr` containers will not start). Docker cannot see the NVIDIA runtime. Install the NVIDIA Container Toolkit, run `sudo nvidia-ctk runtime configure --runtime=docker`, restart Docker, and repeat the check command above. If you cannot fix it now, switch back to the CPU as described above; the rest of paisa keeps working either way.
+**`could not select device driver "nvidia" with capabilities: [[gpu]]`** (or the `llm` container will not start). Docker cannot see the NVIDIA runtime. Install the NVIDIA Container Toolkit, run `sudo nvidia-ctk runtime configure --runtime=docker`, restart Docker, and repeat the check command above. If you cannot fix it now, switch back to the CPU as described above; the rest of paisa keeps working either way.
 
-**The check command works but the containers fail or are slow.** Read `docker compose logs llm` and `docker compose logs ocr`. Every layer is offloaded to the GPU, so a GPU with too little free memory can make loading fail; switch back to the CPU in that case.
+**The check command works but the containers fail or are slow.** Read `docker compose logs llm`. If another program is using most of the GPU memory, llama.cpp puts more of the model on the CPU and it is slow; free the memory or switch back to the CPU.
 
 ## Not supported
 
