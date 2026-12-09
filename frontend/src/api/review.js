@@ -52,6 +52,33 @@ export async function createFromTask(taskId, accountId, overrides) {
   return data
 }
 
+// A possible duplicate (a pending transaction that looks like another one): the three answers.
+export async function duplicateSame(txId) {
+  const { data } = await api.post(`/review/duplicates/${txId}/same`)
+  return data
+}
+
+export async function duplicateDifferent(txId) {
+  const { data } = await api.post(`/review/duplicates/${txId}/different`)
+  return data
+}
+
+export async function duplicateNotAPurchase(txId) {
+  const { data } = await api.post(`/review/duplicates/${txId}/not-a-purchase`)
+  return data
+}
+
+// The source documents behind a transaction, and undo of a merged copy.
+export async function listEvidence(txId) {
+  const { data } = await api.get(`/review/duplicates/evidence/${txId}`)
+  return data
+}
+
+export async function undoDuplicate(evidenceId) {
+  const { data } = await api.post(`/review/duplicates/${evidenceId}/undo`)
+  return data
+}
+
 // The file endpoint needs the auth header, so it goes through the axios client
 // as a blob (an <img src> / <iframe src> could not send it).
 export async function fetchReceiptBlob(taskId, { signal } = {}) {

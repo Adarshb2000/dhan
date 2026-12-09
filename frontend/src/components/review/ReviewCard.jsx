@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useAuth } from '../../context/AuthContext.jsx'
-import { formatDate } from '../../utils/format.js'
+import { dateKey, formatDate, formatTime } from '../../utils/format.js'
 import { formatMoney } from '../../utils/money.js'
 import ReviewEditForm from './ReviewEditForm.jsx'
 
@@ -39,6 +39,44 @@ function TargetSummary({ tx }) {
   )
 }
 
+const TIME_SOURCE = {
+  sms_body: 'in the text',
+  sms_received: 'when the SMS arrived',
+  mail_body: 'in the mail',
+  mail_date: 'mail date',
+  mail_received: 'when the mail arrived',
+  receipt_print: 'printed on the receipt',
+  statement: 'statement',
+  manual: 'typed by you',
+}
+const KIND_LABEL = { sms: 'SMS', email: 'Email', statement_row: 'Statement', receipt: 'Receipt', statement: 'Statement' }
+
+// One side of a possible duplicate: what the bank said, so the two can be compared by eye.
+function DuplicateSide({ title, side }) {
+  const time = formatTime(side.date, side.time_precision)
+  const how = TIME_SOURCE[side.time_source]
+  return (
+    <div className="review-card__target" aria-label={title}>
+      <strong>{title}</strong>
+      <span>
+        {KIND_LABEL[side.source] || side.source} · {formatMoney(side.amount, side.currency)}
+      </span>
+      <span>
+        {formatDate(side.date)}
+        {time ? ` ${time}` : ' (no time)'}
+        {time && how ? ` · ${how}` : ''}
+        {time ? ` · to the ${side.time_precision}` : ''}
+      </span>
+      <span>
+        {side.account_name || 'No account'}
+        {side.last_four ? ` · ending ${side.last_four}` : ''}
+      </span>
+      {(side.merchant || side.description) && <span>{side.merchant || side.description}</span>}
+      <span>{side.reference ? `Ref ${side.reference}` : 'No reference'}</span>
+    </div>
+  )
+}
+
 function CreateForm({ item, accounts: allAccounts, onCreate, onCancel }) {
   // The Splits account is never a user-chosen leg: not offered, never preselected.
   const accounts = allAccounts.filter((a) => a.type !== 'splits')
@@ -47,7 +85,7 @@ function CreateForm({ item, accounts: allAccounts, onCreate, onCancel }) {
   const [accountId, setAccountId] = useState(item.account_id || accounts[0]?.id || '')
   const [amount, setAmount] = useState(item.amount ? String(item.amount) : '')
   const [description, setDescription] = useState(item.description || '')
-  const [date, setDate] = useState(item.date ? String(item.date).slice(0, 10) : '')
+  const [date, setDate] = useState(item.date ? dateKey(item.date) : '')
   const [type, setType] = useState('expense')
 
   function submit() {
@@ -169,7 +207,12 @@ export default function ReviewCard({ item, accounts, categories, tags, error: se
         <span className="review-card__amount">{item.amount != null ? formatMoney(item.amount, currency) : '—'}</span>
       </div>
       <div className="review-card__meta">
-        <span>{item.date ? formatDate(item.date) : 'No date'}</span>
+        <span>
+          {item.date ? formatDate(item.date) : 'No date'}
+          {item.kind === 'possible_duplicate' && item.duplicate?.this.time_precision !== 'day'
+            ? ` ${formatTime(item.date, item.duplicate?.this.time_precision)}`
+            : ''}
+        </span>
         <span>{item.account_name || 'No account'}</span>
         {item.categories.length > 0 && <span>{item.categories.join(', ')}</span>}
       </div>
@@ -181,6 +224,13 @@ export default function ReviewCard({ item, accounts, categories, tags, error: se
         </>
       )}
       {item.kind === 'unlinked' && <div className="review-card__notice">{item.reason_text}</div>}
+      {item.kind === 'possible_duplicate' && item.duplicate && (
+        <>
+          <div className="review-card__notice">Possible duplicate: {item.duplicate.reason}</div>
+          <DuplicateSide title="This one" side={item.duplicate.this} />
+          <DuplicateSide title="Already in your records" side={item.duplicate.other} />
+        </>
+      )}
 
       {mode === 'edit' && item.kind === 'transaction' && (
         <ReviewEditForm
@@ -235,6 +285,38 @@ export default function ReviewCard({ item, accounts, categories, tags, error: se
               </button>
             </>
           )}
+          {item.kind === 'possible_duplicate' && (
+            <>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={busy}
+                onClick={() => run((api) => api.duplicateSame(item.id), {
+                    optimistic: true,
+                    haptic: true,
+                    message: "Marked as the same. Undo it from the other transaction's Sources.",
+                  })}
+              >
+                Same
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                disabled={busy}
+                onClick={() => run((api) => api.duplicateDifferent(item.id), { optimistic: true, haptic: true })}
+              >
+                Different
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                disabled={busy}
+                onClick={() => run((api) => api.duplicateNotAPurchase(item.id), { optimistic: true })}
+              >
+                Not a purchase
+              </button>
+            </>
+          )}
           {item.kind === 'potential_match' && (
             <>
               <button
@@ -260,7 +342,7 @@ export default function ReviewCard({ item, accounts, categories, tags, error: se
               Create
             </button>
           )}
-          {item.kind !== 'transaction' && (
+          {item.kind !== 'transaction' && item.kind !== 'possible_duplicate' && (
             <button
               type="button"
               className="btn btn-ghost"

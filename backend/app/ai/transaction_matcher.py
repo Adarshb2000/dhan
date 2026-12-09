@@ -15,6 +15,7 @@ from sqlalchemy import and_, delete, exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.categorizer import DEFAULT_CATEGORY_PATH
+from app.ai.parsing import IST
 from app.categories.kinds import category_kind
 from app.models import Account, AITask, Category, Split, Tag, Transaction, TransactionComponent, TransactionTag
 
@@ -41,9 +42,12 @@ def _q(value: Decimal) -> Decimal:
 
 
 def _utc_date(value: datetime) -> Date:
+    """The Indian calendar day of a transaction moment (the name stays: callers predate the IST fix). A bare date
+    stored at 00:00 UTC is 05:30 IST the same day, a day-only date is noon IST, and a bank's real time lands on
+    the day the bank printed."""
     if value.tzinfo is None:
         value = value.replace(tzinfo=timezone.utc)
-    return value.astimezone(timezone.utc).date()
+    return value.astimezone(IST).date()
 
 
 def score_match(receipt_total: Decimal, receipt_date: Date, tx_total: Decimal, tx_date: datetime) -> Decimal | None:
@@ -121,8 +125,8 @@ async def find_candidates(
 ) -> list[MatchCandidate]:
     """The single candidate query: the user's expenses inside the amount/date window,
     not already carrying a receipt."""
-    start = datetime.combine(receipt_date - timedelta(days=DATE_TOLERANCE_DAYS), time.min, tzinfo=timezone.utc)
-    end = datetime.combine(receipt_date + timedelta(days=DATE_TOLERANCE_DAYS + 1), time.min, tzinfo=timezone.utc)
+    start = datetime.combine(receipt_date - timedelta(days=DATE_TOLERANCE_DAYS), time.min, tzinfo=IST)
+    end = datetime.combine(receipt_date + timedelta(days=DATE_TOLERANCE_DAYS + 1), time.min, tzinfo=IST)
     merged_elsewhere = exists().where(
         and_(
             AITask.type == "receipt",

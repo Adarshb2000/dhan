@@ -28,12 +28,13 @@ from app.ai.categorizer import (
     income_fallback_path,
     load_leaf_paths,
 )
-from app.ai.email_parser import is_receipt_attachment, parse_email
+from app.ai.email_parser import is_receipt_attachment, parse_email, strip_html
 from app.ai.merchant_rules import CLEARING, account_matches_broker, broker_for_message
 from app.ai.llm.base import LLMProvider
 from app.ai.ocr.base import OCRProvider
+from app.ai import duplicates as dup
 from app.ai import reverse_link
-from app.ai.parsing import ParsedTxn
+from app.ai.parsing import ParsedTxn, resolve_when
 from app.ai.receipt_processor import StageDone, detect_file_type, password_candidates, process_receipt
 from app.ai.schemas import EmailIn, SmsIn
 from app.ai.sms_parser import parse_sms, regex_parse
@@ -205,12 +206,14 @@ async def build_email_task(
     *,
     encrypt: bool = False,
     received_at: datetime | None = None,
+    sent_at: datetime | None = None,
     priority: int = 0,
 ) -> AITask:
     """Write the decoded attachments to disk and return a queued email AITask (not yet added to a session).
 
     ``received_at`` (imported mail) is the date the transaction gets when the mail names none; without it
-    the task's creation time is used.
+    the task's creation time is used. ``sent_at`` is the mail's own Date header (clamped), the time of day of a
+    transaction the mail names no time for.
 
     On failure it removes whatever it wrote and raises StorageFull / InvalidAttachment for disk errors.
     The caller owns the directory once this returns: it must remove it if it then fails to commit.
@@ -224,6 +227,8 @@ async def build_email_task(
         payload = {"from": from_, "subject": subject, "body": body, "attachments": attachments}
         if received_at is not None:
             payload["received_at"] = received_at.isoformat()
+        if sent_at is not None:
+            payload["sent_at"] = sent_at.isoformat()
         raw = json.dumps(payload)
         if encrypt:
             raw = ENCRYPTED_PREFIX + secrets_crypto.encrypt(raw).decode("ascii")
@@ -524,18 +529,13 @@ async def _broker_account(
 
 async def _broker_transfer(
     session, task, parsed, result, confidence, model_says_no, bank, broker, amount, currency, is_debit,
-    received_at, fallback_description,
+    fallback_description, moment, cand,
 ) -> tuple[dict, float, uuid.UUID]:
     """Bank debit to a broker -> transfer bank to brokerage; credit (payout) -> the other way.
     Always pending_review. Transfers carry no components."""
     user = (await session.execute(select(User).where(User.id == task.user_id))).scalar_one()
-    when = (
-        datetime(parsed.date.year, parsed.date.month, parsed.date.day, tzinfo=timezone.utc)
-        if parsed.date is not None
-        else received_at
-    )
     data = TransactionCreate(
-        date=when,
+        date=moment[0],
         description=(parsed.merchant or fallback_description)[:500],
         total_amount=amount,
         currency=currency,
@@ -544,6 +544,11 @@ async def _broker_transfer(
         destination_account_id=broker.id if is_debit else bank.id,
         components=[],
     )
+    cand.tx_type, cand.source_account_id, cand.destination_account_id = "transfer", data.source_account_id, data.destination_account_id
+    cand.description = data.description
+    hit = await _settle_duplicate(session, task, cand)
+    if hit is not None and hit.kind == "duplicate":
+        return await _absorb_duplicate(session, task, cand, hit, result, confidence, model_says_no)
     tx = await tx_service.create_transaction(
         session,
         task.user_id,
@@ -553,14 +558,37 @@ async def _broker_transfer(
         ai_source=task.type,
         ai_confidence=Decimal(str(confidence)),
         ai_task_id=task.id,
+        time_precision=moment[1],
+        time_source=moment[2],
         commit=False,
     )
+    await dup.record_primary(session, tx.id, cand, hit)
     result["category_source"] = "broker_transfer"
     result["account_id"] = str(bank.id)
     result["broker_account_id"] = str(broker.id)
     if model_says_no:
         result["model_said_not_transaction"] = True
     return result, confidence, tx.id
+
+
+async def _settle_duplicate(session: AsyncSession, task: AITask, cand: dup.Candidate) -> dup.Hit | None:
+    """The authoritative duplicate check: under the user's duplicate lock, which is held until the task's DB
+    transaction ends, so a copy booked at the same moment by an API import cannot slip between check and insert."""
+    await dup.lock_user(session, task.user_id, timeout=dup.WORKER_LOCK_TIMEOUT)
+    return await dup.find(session, cand)
+
+
+async def _absorb_duplicate(
+    session: AsyncSession, task: AITask, cand: dup.Candidate, hit: dup.Hit, result: dict, confidence: float,
+    model_says_no: bool,
+) -> tuple[dict, float, uuid.UUID]:
+    """The message is the same as an existing transaction: no new transaction, the message becomes evidence on it."""
+    record = await dup.absorb(session, cand, hit)
+    result["duplicate_of"] = record
+    result["account_id"] = str(cand.account_id)
+    if model_says_no:
+        result["model_said_not_transaction"] = True
+    return result, confidence, uuid.UUID(record["transaction_id"])
 
 
 async def process_task(
@@ -583,7 +611,12 @@ async def process_task(
 
         return await process_statement_page(session, task, llm, ocr)
     result, confidence, linked = await _process_message(session, task, llm)
-    if task.type == "email" and result.get("attachments") and not result.get("investment_document"):
+    if (
+        task.type == "email"
+        and result.get("attachments")
+        and not result.get("investment_document")
+        and not result.get("duplicate_of")  # a copy of a mail already booked: its attachments were chained with the first
+    ):
         # After the email's own transaction was flushed, so the receipt can match it.
         chained = await _chain_receipts(session, task, result["attachments"])
         if chained:
@@ -712,6 +745,16 @@ async def _import_statements(session, task, payload, pdfs, base, received_at) ->
     return result
 
 
+# A balance or limit figure in a bank text: it changes with every purchase, so two texts that carry one differ.
+# The label alone proves nothing ("For Avl Bal give a missed call"): a number must follow it.
+_FIGURE = re.compile(
+    # The figure must look like money (a currency sign, or an amount with paise), so a helpline
+    # number after the label ("for bal 18002700") never counts.
+    r"\b(?:(?:avl|available)\.?\s*)?(?:bal(?:ance)?|lmt|limit)\b\.?[:\s]*(?:is\s*)?"
+    r"(?:(?:rs\.?|inr|\u20b9)\s*\d|\d[\d,]*\.\d{2}\b)",
+    re.IGNORECASE,
+)
+
 # A strict OTP statement ("482913 is your OTP", "OTP: 482913"); bounded whitespace, linear.
 # A helpline number next to a "never share OTP" footer is NOT an OTP statement.
 _OTP_PHRASE = r"(?:otp|one[\s-]?time[\s-]?password|verification[ \t]{1,5}code)"
@@ -767,11 +810,13 @@ async def _process_message(
 
     if task.type == "sms":
         received_at = _aware(datetime.fromisoformat(payload["received_at"]))
+        received_source, body_source = "sms_received", "sms_body"
         fallback_description = f"SMS: {payload['sender']}"[:500]
         raw_description = payload["body"]
     elif task.type == "email":
-        sent = payload.get("received_at")  # imported mail carries its own date
+        sent = payload.get("received_at") or payload.get("sent_at")  # imported mail carries its own date; live mail its Date header
         received_at = _aware(datetime.fromisoformat(sent)) if sent else _aware(task.created_at)
+        received_source, body_source = ("mail_date" if sent else "mail_received"), "mail_body"
         fallback_description = (payload.get("subject") or f"Email: {payload.get('from', '')}")[:500]
         raw_description = f"{payload.get('subject', '')}\n{payload.get('body', '')}"
     else:  # pragma: no cover — enum prevents this
@@ -832,12 +877,58 @@ async def _process_message(
         return unlinked("currency_mismatch")
 
     is_debit = parsed.type == "debit"
+    # Dates are Indian calendar days: a date with a time is that moment in IST; a bare date is noon IST.
+    moment = resolve_when(
+        parsed.date, (parsed.time, parsed.time_precision) if parsed.time is not None else None,
+        received_at, received_source, body_source,
+    )
+    result["occurred_at"] = moment[0].isoformat()
+    result["time_precision"], result["time_source"] = moment[1], moment[2]
+    if task.type == "sms":
+        content_hash = dup.sms_hash(payload["sender"], payload["body"])
+    else:
+        content_hash = dup.mail_hash(payload.get("subject", ""), strip_html(payload.get("body", "")))
+    await dup.forget_task(session, task.id)  # processed again: the copy-evidence of an earlier run goes
+    cand = dup.Candidate(
+        user_id=task.user_id,
+        kind=task.type,
+        amount=amount,
+        currency=currency,
+        direction=parsed.type,
+        account_id=account.id,
+        occurred_at=moment[0],
+        precision=moment[1],
+        time_source=moment[2],
+        last_four=parsed.last_four,
+        received_at=received_at if task.type == "sms" else None,
+        merchant=parsed.merchant,
+        rrn=parsed.rrn,
+        content_hash=content_hash,
+        task_id=task.id,
+        tx_type="expense" if is_debit else "income",
+        source_account_id=account.id if is_debit else None,
+        destination_account_id=None if is_debit else account.id,
+        description=(parsed.merchant or fallback_description)[:500],
+        ai_confidence=Decimal(str(confidence)),
+        distinguished=bool(
+            parsed.rrn
+            or (parsed.time is not None and parsed.time_precision == "second")
+            or (parsed.balance_after is not None and parsed.source == "regex")  # a model's reading is never a key
+            or _FIGURE.search(raw_description)
+        ),
+    )
     broker_account = await _broker_account(session, task.user_id, account, parsed.merchant, raw_description)
     if broker_account is not None and broker_account.currency == currency:
         return await _broker_transfer(
             session, task, parsed, result, confidence, model_says_no, account, broker_account, amount, currency,
-            is_debit, received_at, fallback_description,
+            is_debit, fallback_description, moment, cand,
         )
+    # A first look without the lock: a message that is plainly a copy skips the model call.
+    hit = await dup.find(session, cand)
+    if hit is not None and hit.kind == "duplicate":
+        hit = await _settle_duplicate(session, task, cand)
+        if hit is not None and hit.kind == "duplicate":
+            return await _absorb_duplicate(session, task, cand, hit, result, confidence, model_says_no)
     category_id = await _default_category_id(session, task.user_id, "expense" if is_debit else "income")
     if category_id is None:
         # K3: an income needs an income category and the guard is never bypassed.
@@ -853,16 +944,18 @@ async def _process_message(
         )
         category_id = leaf_paths.get(path, category_id)
         result["category_source"] = source if path in leaf_paths else "fallback"
-    if parsed.date is not None:
-        when = datetime(parsed.date.year, parsed.date.month, parsed.date.day, tzinfo=timezone.utc)
-    else:
-        when = received_at
+    hit = await _settle_duplicate(session, task, cand)  # the authoritative check, under the lock
+    if hit is not None and hit.kind == "duplicate":
+        return await _absorb_duplicate(session, task, cand, hit, result, confidence, model_says_no)
     status = _status_for(confidence)
+    if hit is not None:  # a bank twin with nothing to tell the two apart: the user decides
+        status = "pending_review"
+        result["possible_duplicate_of"] = str(hit.evidence.transaction_id)
     if model_says_no:
         status = "pending_review"  # never auto-confirm what the model doubted
         result["model_said_not_transaction"] = True
     data = TransactionCreate(
-        date=when,
+        date=moment[0],
         description=(parsed.merchant or fallback_description)[:500],
         total_amount=amount,
         currency=currency,
@@ -880,10 +973,13 @@ async def _process_message(
         ai_source=task.type,
         ai_confidence=Decimal(str(confidence)),
         ai_task_id=task.id,
+        time_precision=moment[1],
+        time_source=moment[2],
         commit=False,
     )
     result["account_id"] = str(account.id)
     tx_id = tx.id  # read before the lookup: a failed attempt expires loaded objects
+    await dup.record_primary(session, tx_id, cand, hit)
     if is_debit:
         # A receipt that arrived before this message links to it now, in this same DB transaction.
         merged = await reverse_link.link_receipts(session, tx)

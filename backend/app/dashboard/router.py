@@ -19,13 +19,14 @@ from app.categories.service import CategoryValidationError, check_date_bounds
 from app.database import get_db
 from app.dependencies import get_active_user
 from app.models import User
+from app.timeutil import today_ist
 from app.transactions.schemas import TransactionOut
 
 router = APIRouter()
 
 
 def _today() -> date:
-    return datetime.now(timezone.utc).date()
+    return today_ist()
 
 
 def _range(date_from: date | None, date_to: date | None) -> tuple[date, date]:

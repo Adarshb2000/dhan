@@ -11,8 +11,10 @@ from app.ai.parsing import (
     LLM_FIELDS_PROMPT,
     PROMPT_BODY_LIMIT,
     ParsedTxn,
+    extract_rrn,
     extract_with_llm,
     parse_amount,
+    time_after,
 )
 
 REGEX_CONFIDENCE = 0.99
@@ -121,6 +123,7 @@ def _regex_parse(body: str) -> ParsedTxn | None:
             continue
         balance = _BALANCE.search(text)
         merchant = groups.get("merchant") or groups.get("merchant2")
+        found = time_after(text, match.end("date")) if groups.get("date") else None
         return ParsedTxn(
             amount=amount,
             type=tx_type,
@@ -131,6 +134,9 @@ def _regex_parse(body: str) -> ParsedTxn | None:
             balance_after=parse_amount(balance.group("bal")) if balance else None,
             confidence=REGEX_CONFIDENCE,
             source="regex",
+            time=found[0] if found else None,
+            time_precision=found[1] if found else None,
+            rrn=extract_rrn(text),
         )
     return None
 

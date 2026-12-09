@@ -55,3 +55,9 @@ export async function reprocessAiTask(taskId) {
   const { data } = await api.post(`/ai/tasks/${taskId}/reprocess`)
   return data
 }
+
+// A message recognised as a copy of an existing transaction: bring its own transaction back.
+export async function undoDuplicateTask(taskId) {
+  const { data } = await api.post(`/ai/tasks/${taskId}/undo-duplicate`)
+  return data
+}

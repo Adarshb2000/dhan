@@ -8,8 +8,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db
 from app.dependencies import get_active_user
 from app.models import User
+from app.review import duplicates as duplicates_service
 from app.review import service
-from app.review.schemas import ActionResult, AutoMergedItem, CreateFromTask, ReviewCount, ReviewItem
+from app.review.schemas import ActionResult, AutoMergedItem, EvidenceOut, CreateFromTask, ReviewCount, ReviewItem
 from app.transactions.schemas import TransactionUpdate
 
 router = APIRouter()
@@ -88,3 +89,28 @@ async def create(
     session: AsyncSession = Depends(get_db),
 ):
     return await _run(service.create_from_task(session, current_user, task_id, data))
+
+
+@router.get("/duplicates/evidence/{tx_id}", response_model=list[EvidenceOut])
+async def transaction_evidence(tx_id: uuid.UUID, current_user: User = Depends(get_active_user), session: AsyncSession = Depends(get_db)):
+    return await duplicates_service.list_evidence(session, current_user.id, tx_id)
+
+
+@router.post("/duplicates/{tx_id}/same", response_model=ActionResult)
+async def duplicate_same(tx_id: uuid.UUID, current_user: User = Depends(get_active_user), session: AsyncSession = Depends(get_db)):
+    return await _run(duplicates_service.same(session, current_user.id, tx_id))
+
+
+@router.post("/duplicates/{tx_id}/different", response_model=ActionResult)
+async def duplicate_different(tx_id: uuid.UUID, current_user: User = Depends(get_active_user), session: AsyncSession = Depends(get_db)):
+    return await _run(duplicates_service.different(session, current_user.id, tx_id))
+
+
+@router.post("/duplicates/{tx_id}/not-a-purchase", response_model=ActionResult)
+async def duplicate_not_a_purchase(tx_id: uuid.UUID, current_user: User = Depends(get_active_user), session: AsyncSession = Depends(get_db)):
+    return await _run(duplicates_service.not_a_purchase(session, current_user.id, tx_id))
+
+
+@router.post("/duplicates/{evidence_id}/undo", response_model=ActionResult)
+async def duplicate_undo(evidence_id: uuid.UUID, current_user: User = Depends(get_active_user), session: AsyncSession = Depends(get_db)):
+    return await _run(duplicates_service.undo(session, current_user.id, evidence_id))

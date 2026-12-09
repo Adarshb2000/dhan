@@ -606,7 +606,7 @@ async def test_email_date_in_indian_format_is_kept(maker, user_auth, acct):
     await add_task(maker, uid(user_auth), type_="email", body="spent")
     await run_once(maker, "w1", llm)
     (tx,) = await all_txns(maker)
-    assert tx.date == datetime(2026, 12, 6, tzinfo=timezone.utc)
+    assert tx.date == datetime(2026, 12, 6, 6, 30, tzinfo=timezone.utc)  # a date alone is noon IST
 
 
 def test_prompt_defines_merchant_as_counterparty():

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { getAiStatus, listAiTasks, reprocessAiTask, retryAiTask, sendAiTaskToReview } from '../api/ai.js'
+import { getAiStatus, listAiTasks, reprocessAiTask, retryAiTask, sendAiTaskToReview, undoDuplicateTask } from '../api/ai.js'
 import EmptyState from '../components/ui/EmptyState.jsx'
 import Skeleton from '../components/ui/Skeleton.jsx'
 import { useToast } from '../context/ToastContext.jsx'
@@ -59,6 +59,8 @@ export function describe(task) {
       const money = amount ? formatMoney(amount, parsed.currency || 'INR') : ''
       return { text: `Added${money || who ? ': ' : ''}${money}${who ? ` at ${who}` : ''}`, tone: 'ok' }
     }
+    case 'duplicate':
+      return { text: task.reason || 'Same as an existing transaction', tone: 'ok' }
     case 'review':
       return { text: task.reason ? `In Review: ${task.reason}` : 'In Review', tone: 'attention' }
     case 'merged':
@@ -83,7 +85,7 @@ export function describe(task) {
 function linkFor(task) {
   if (task.outcome === 'statement' && task.parsed_result?.import_id) return `/upload/statement/${task.parsed_result.import_id}`
   if (task.outcome === 'review' || task.outcome === 'needs_password') return '/review'
-  if ((task.outcome === 'transaction' || task.outcome === 'merged') && task.transaction_id) {
+  if ((task.outcome === 'transaction' || task.outcome === 'merged' || task.outcome === 'duplicate') && task.transaction_id) {
     return `/transactions/${task.transaction_id}`
   }
   return null
@@ -95,6 +97,7 @@ const DETAIL_LABELS = [
   ['last_four', 'Last four'],
   ['merchant', 'Merchant'],
   ['date', 'Date'],
+  ['time', 'Time'],
   ['source', 'Read by'],
   ['confidence', 'Confidence'],
 ]
@@ -105,6 +108,7 @@ function detailValue(key, value, details) {
   if (key === 'amount') return formatMoney(value, details.currency || 'INR')
   if (key === 'source') return SOURCE_NAMES[value] || value
   if (key === 'confidence') return `${Math.round(Number(value) * 100)}%`
+  if (key === 'time') return `${String(value).slice(0, details.time_precision === 'second' ? 8 : 5)} IST${details.time_precision === 'second' ? ', to the second' : ', to the minute'}`
   return String(value)
 }
 
@@ -201,6 +205,14 @@ function Row({ task, onRetry, onAction, busy }) {
               onClick={() => onAction('to_review', task)}
             >
               Send to Review
+            </button>
+          )}
+          {actions.includes('undo_duplicate') && (
+            <button type="button" className="btn btn-ghost" disabled={busy}
+              aria-label={`Keep ${task.summary} as its own transaction`}
+              onClick={() => onAction('undo_duplicate', task)}
+            >
+              Not the same, keep both
             </button>
           )}
           {actions.includes('reprocess') && (
@@ -301,10 +313,11 @@ export default function Processing() {
   async function handleAction(kind, task) {
     setRetrying(task.id)
     try {
-      const next = kind === 'to_review' ? await sendAiTaskToReview(task.id) : await reprocessAiTask(task.id)
+      const call = { to_review: sendAiTaskToReview, undo_duplicate: undoDuplicateTask }[kind] || reprocessAiTask
+      const next = await call(task.id)
       setTasks((list) => list.map((t) => (t.id === task.id ? next : t)))
       getAiStatus().then(setStatus).catch(() => {})
-      toast.success(kind === 'to_review' ? 'Sent to Review' : 'Queued again')
+      toast.success({ to_review: 'Sent to Review', undo_duplicate: 'Kept as its own transaction, check it in Review' }[kind] || 'Queued again')
     } catch (err) {
       toast.fromError(err, 'Could not do that.')
     } finally {

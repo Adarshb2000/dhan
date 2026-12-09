@@ -13,7 +13,9 @@ from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.accounts.service import AccountNotFound, get_account as get_owned_account
+from app.ai.parsing import day_stamp
 from app.models import Account, Split, Transaction, TransactionComponent
+from app.timeutil import today_ist
 from app.splits.schemas import SplitCreate, SettleRequest
 from app.transactions.service import TransactionNotFound, get_owned
 
@@ -293,7 +295,7 @@ async def settle(
     # re-converted rate fetched today would leave a residual.
     amount = (split.amount * tx.exchange_rate).quantize(TWO_DP, rounding=ROUND_HALF_UP)
 
-    settled_date = data.settled_date or datetime.now(timezone.utc).date()
+    settled_date = data.settled_date or today_ist()
     if split.type == "owed_to_me":
         source_account_id, destination_account_id = splits_account.id, account.id
     else:
@@ -301,7 +303,7 @@ async def settle(
 
     transfer = Transaction(
         user_id=user_id,
-        date=datetime.combine(settled_date, time.min, tzinfo=timezone.utc),
+        date=day_stamp(settled_date),
         description=f"Split settlement — {split.person_name}",
         total_amount=amount,
         currency=splits_account.currency,

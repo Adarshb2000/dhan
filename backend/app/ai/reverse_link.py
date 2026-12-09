@@ -21,6 +21,7 @@ from sqlalchemy import Numeric, cast, delete, exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai import transaction_matcher as matcher
+from app.ai.parsing import IST
 from app.models import AITask, Split, Transaction, TransactionTag
 
 logger = logging.getLogger(__name__)
@@ -39,8 +40,8 @@ class _Candidate:
 
 
 def _window(day: Date) -> tuple[datetime, datetime]:
-    start = datetime.combine(day - timedelta(days=matcher.DATE_TOLERANCE_DAYS), time.min, tzinfo=timezone.utc)
-    end = datetime.combine(day + timedelta(days=matcher.DATE_TOLERANCE_DAYS + 1), time.min, tzinfo=timezone.utc)
+    start = datetime.combine(day - timedelta(days=matcher.DATE_TOLERANCE_DAYS), time.min, tzinfo=IST)
+    end = datetime.combine(day + timedelta(days=matcher.DATE_TOLERANCE_DAYS + 1), time.min, tzinfo=IST)
     return start, end
 
 

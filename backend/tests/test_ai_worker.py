@@ -3,12 +3,12 @@
 import asyncio
 import json
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.accounts.service import get_account_balance
@@ -44,11 +44,16 @@ def uid(user_auth) -> uuid.UUID:
 
 
 async def add_task(maker, user_id, type_="sms", body=HDFC_DEBIT, sender="HDFCBK", raw=None):
-    if raw is None:
-        raw = {"sender": sender, "body": body, "received_at": "2025-12-05T10:00:00+00:00"}
-        if type_ == "email":
-            raw = {"from": "a@b.com", "subject": "Alert", "body": body, "attachments": []}
     async with maker() as s:
+        if raw is None:
+            # Each task of a test arrives an hour after the last: identical texts that arrive close together are one
+            # purchase for the duplicate rules (Phase 18), and these tests mean separate messages.
+            arrived = datetime(2025, 12, 5, 10, tzinfo=timezone.utc) + timedelta(
+                hours=(await s.execute(select(func.count()).select_from(AITask).where(AITask.user_id == user_id))).scalar_one()
+            )
+            raw = {"sender": sender, "body": body, "received_at": arrived.isoformat()}
+            if type_ == "email":
+                raw = {"from": "a@b.com", "subject": "Alert", "body": body, "attachments": []}
         task = AITask(user_id=user_id, type=type_, status="queued", raw_input=json.dumps(raw))
         s.add(task)
         await s.commit()
@@ -189,7 +194,9 @@ async def test_regex_sms_creates_confirmed_expense_and_drops_balance(maker, sess
     assert tx.ai_source == "sms" and tx.ai_task_id == task_id
     assert Decimal(str(tx.ai_confidence)) == Decimal("0.99")
     assert tx.description == "VPA swiggy@icici"
-    assert tx.date == datetime(2025, 12, 5, tzinfo=timezone.utc)
+    # no time in the text: the SMS arrival time on that Indian day, to the minute
+    assert tx.date == datetime(2025, 12, 5, 10, 0, tzinfo=timezone.utc)
+    assert (tx.time_precision, tx.time_source) == ("minute", "sms_received")
 
     comp = (await session.execute(select(TransactionComponent))).scalar_one()
     cat = (await session.execute(select(Category).where(Category.id == comp.category_id))).scalar_one()

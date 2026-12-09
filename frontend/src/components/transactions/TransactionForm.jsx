@@ -8,6 +8,7 @@ import SplitEditor from '../splits/SplitEditor.jsx'
 import ComponentEditor from './ComponentEditor.jsx'
 import { categoryKind, kindForType } from '../../utils/categoryKind.js'
 import { formatMoney } from '../../utils/money.js'
+import { dateKey } from '../../utils/format.js'
 
 const STEPS = ['Details', 'Split', 'Tags & notes']
 
@@ -37,7 +38,7 @@ export default function TransactionForm({ accounts, categories, tags, transactio
   const [type, setType] = useState(transaction?.type || 'expense')
   const [amount, setAmount] = useState(transaction ? String(transaction.total_amount) : '')
   const [description, setDescription] = useState(transaction?.description || '')
-  const [date, setDate] = useState(transaction ? String(transaction.date).slice(0, 10) : todayIso())
+  const [date, setDate] = useState(transaction ? dateKey(transaction.date) : todayIso())
   const [sourceAccountId, setSourceAccountId] = useState(transaction?.source_account_id || '')
   const [destinationAccountId, setDestinationAccountId] = useState(
     transaction?.destination_account_id || ''
@@ -174,7 +175,6 @@ export default function TransactionForm({ accounts, categories, tags, transactio
     setSubmitting(true)
     try {
       const payload = {
-        date: `${date}T00:00:00`,
         description: description.trim(),
         total_amount: amount,
         currency,
@@ -184,6 +184,9 @@ export default function TransactionForm({ accounts, categories, tags, transactio
         notes: notes.trim() || null,
         tag_ids: tagIds,
       }
+      // The date goes only when it is new or the user changed it: an edit that leaves it alone keeps the
+      // bank's time of day.
+      if (!isEdit || date !== dateKey(transaction.date)) payload.date = `${date}T00:00:00`
       // On edit, send components only when the user actually changed them
       // (or the total/type, which the backend validates against them).
       const sendComponents =

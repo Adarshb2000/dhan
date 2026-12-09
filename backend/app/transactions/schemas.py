@@ -84,6 +84,8 @@ class TransactionOut(BaseModel):
     category_name: str | None
     source_account_name: str | None
     destination_account_name: str | None
+    time_precision: str = "day"  # 'second' | 'minute' | 'day': how exact the time in ``date`` is
+    time_source: str | None = None
 
 
 class TransactionDetailOut(TransactionOut):
@@ -133,4 +135,6 @@ def tx_out(
         category_name=category_name,
         source_account_name=source_account_name,
         destination_account_name=destination_account_name,
+        time_precision=tx.time_precision,
+        time_source=tx.time_source,
     )

@@ -2,6 +2,7 @@ import { useToast } from '../context/ToastContext.jsx'
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { deleteTransaction, getTransaction } from '../api/transactions.js'
+import { listEvidence, undoDuplicate } from '../api/review.js'
 import { listAccounts } from '../api/accounts.js'
 import { listCategories } from '../api/categories.js'
 import { listTags } from '../api/tags.js'
@@ -9,7 +10,7 @@ import TransactionForm from '../components/transactions/TransactionForm.jsx'
 import SplitEditor from '../components/splits/SplitEditor.jsx'
 import Skeleton from '../components/ui/Skeleton.jsx'
 import { useAuth } from '../context/AuthContext.jsx'
-import { formatDate } from '../utils/format.js'
+import { formatDate, formatTime } from '../utils/format.js'
 import { formatDefaultEquivalent, formatMoney } from '../utils/money.js'
 import '../components/transactions/Transactions.css'
 
@@ -25,6 +26,7 @@ export default function TransactionDetail() {
   const [error, setError] = useState('')
   const [showForm, setShowForm] = useState(false)
   const [confirmingDelete, setConfirmingDelete] = useState(false)
+  const [sources, setSources] = useState([])
 
   async function load() {
     setError('')
@@ -40,7 +42,19 @@ export default function TransactionDetail() {
     listAccounts().then(setAccounts).catch(() => {})
     listCategories().then(setCategories).catch(() => {})
     listTags().then(setTags).catch(() => {})
+    listEvidence(id).then(setSources).catch(() => setSources([]))
   }, [id])
+
+  async function handleUndo(evidenceId) {
+    try {
+      const result = await undoDuplicate(evidenceId)
+      toast.success('Kept as its own transaction. Check it in Review.')
+      if (result?.transaction?.id) navigate('/review')
+      else load()
+    } catch (err) {
+      toast.fromError(err, 'Could not undo that.')
+    }
+  }
 
   async function handleDelete() {
     setError('')
@@ -96,7 +110,7 @@ export default function TransactionDetail() {
         )}
         <div className="txn-detail__desc">{tx.description}</div>
         <div className="txn-detail__meta">
-          {formatDate(tx.date)} · {legs}
+          {formatDate(tx.date)}{formatTime(tx.date, tx.time_precision) ? ` ${formatTime(tx.date, tx.time_precision)}` : ''} · {legs}
         </div>
       </div>
 
@@ -131,6 +145,39 @@ export default function TransactionDetail() {
                     <span className="transaction-row__native">net {formatMoney(component.net_amount, tx.currency)}</span>
                   )}
                 </div>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+
+      {sources.length > 0 && (
+        <>
+          <h2 className="section-title">Sources</h2>
+          <div className="components-list glass">
+            {sources.map((source) => (
+              <div key={source.id} className="component-row">
+                <div className="component-row__body">
+                  <div className="component-row__name">
+                    {{ sms: 'SMS', email: 'Email', statement_row: 'Statement row', receipt: 'Receipt' }[source.kind] || source.kind}
+                    {source.link === 'duplicate' ? ' (a copy of the same purchase)' : ''}
+                  </div>
+                  <div className="component-row__path">
+                    {formatDate(source.occurred_at)}
+                    {formatTime(source.occurred_at, source.time_precision) ? ` ${formatTime(source.occurred_at, source.time_precision)}` : ''}
+                    {source.reference ? ` · Ref ${source.reference}` : ''}
+                  </div>
+                  {source.reason && (
+                    <div className="component-row__path" style={{ whiteSpace: 'normal', overflow: 'visible', textOverflow: 'clip' }}>
+                      {source.reason}
+                    </div>
+                  )}
+                </div>
+                {source.undoable && (
+                  <button type="button" className="btn btn-ghost" onClick={() => handleUndo(source.id)}>
+                    Not the same, keep both
+                  </button>
+                )}
               </div>
             ))}
           </div>

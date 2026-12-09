@@ -17,9 +17,13 @@ from sqlalchemy import DateTime, and_, cast, delete, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai import transaction_matcher as matcher
+from app.ai.parsing import day_stamp
 from app.ai.service import _default_category_id
 from app.categories.kinds import category_kind
-from app.models import Account, AITask, Category, Receipt, Split, StatementImport, Transaction, TransactionComponent, TransactionTag, User
+from app.models import (
+    Account, AITask, Category, Receipt, Split, StatementImport, Transaction, TransactionComponent, TransactionEvidence,
+    TransactionTag, User,
+)
 from app.review import schemas
 from app.transactions import service as tx_service
 from app.transactions.schemas import ComponentCreate, TransactionCreate, TransactionUpdate
@@ -115,7 +119,7 @@ def _classify(task: AITask) -> str | None:
 
 def task_outcome(task: AITask, *, needs_password: bool = False, tx_confirmed: bool = True) -> str | None:
     """What became of a task, for the Processing page. None while it is still queued or running.
-    One of: transaction, review, merged, receipts, needs_password, dismissed, failed, none. Built on _classify,
+    One of: transaction, duplicate, review, merged, receipts, needs_password, dismissed, failed, none. Built on _classify,
     so Review and Processing never disagree."""
     if task.status == "failed":
         return "failed"
@@ -128,6 +132,8 @@ def task_outcome(task: AITask, *, needs_password: bool = False, tx_confirmed: bo
     if (task.parsed_result or {}).get("dismissed") is True:
         return "dismissed"
     if task.linked_transaction_id is not None:
+        if (task.parsed_result or {}).get("duplicate_of"):  # the same as a transaction that already exists
+            return "duplicate"
         if _classify(task) == "potential":  # a receipt waiting to be merged into a later bank transaction
             return "review"
         return "transaction" if tx_confirmed else "review"
@@ -199,7 +205,7 @@ def _unlinked_where(user_id: uuid.UUID) -> list:
     ]
 
 
-def _pending_tx_where(user_id: uuid.UUID) -> list:
+def _pending_tx_where(user_id: uuid.UUID, *, with_duplicates: bool = False) -> list:
     # A receipt's own transaction that waits as a reverse possible match is acted on from that card only.
     reverse_waiting = exists().where(
         AITask.linked_transaction_id == Transaction.id,
@@ -211,7 +217,14 @@ def _pending_tx_where(user_id: uuid.UUID) -> list:
         AITask.parsed_result["merge"]["merged"].as_boolean().is_(False),
         AITask.parsed_result["dismissed"].as_boolean().is_not(True),
     )
-    return [Transaction.user_id == user_id, Transaction.status == "pending_review", ~reverse_waiting]
+    # A possible duplicate has its own card (side by side, three answers), not the plain transaction one.
+    possible_duplicate = exists().where(
+        TransactionEvidence.transaction_id == Transaction.id,
+        TransactionEvidence.possible_of.is_not(None),
+        TransactionEvidence.link == "primary",
+    )
+    where = [Transaction.user_id == user_id, Transaction.status == "pending_review", ~reverse_waiting]
+    return where if with_duplicates else [*where, ~possible_duplicate]
 
 
 # ------------------------------------------------------------------ read side
@@ -409,6 +422,36 @@ async def list_pending(session: AsyncSession, user_id: uuid.UUID) -> list[schema
                     ),
                 )
             )
+    from app.review import duplicates as review_duplicates  # noqa: PLC0415 - it imports this module
+
+    for t, info, s in await review_duplicates.list_flagged(session, user_id):
+        items.append(
+            (
+                t.created_at,
+                schemas.ReviewItem(
+                    kind="possible_duplicate",
+                    id=t.id,
+                    task_id=t.ai_task_id,
+                    receipt_task_id=None,
+                    source=t.ai_source if t.ai_source in ("sms", "email", "receipt", "statement") else None,
+                    confidence=t.ai_confidence,
+                    low_confidence=False,
+                    created_at=t.created_at,
+                    amount=t.total_amount,
+                    currency=t.currency,
+                    date=t.date.isoformat(),
+                    description=t.description,
+                    account_id=t.source_account_id or t.destination_account_id,
+                    account_name=s.account_name,
+                    categories=[c.category_name for c in s.components if c.category_name],
+                    reason="possible_duplicate",
+                    reason_text=info.reason,
+                    parsed=None,
+                    transaction=s,
+                    duplicate=info,
+                ),
+            )
+        )
     items.sort(key=lambda pair: pair[0], reverse=True)
     return [item for _, item in items]
 
@@ -416,7 +459,7 @@ async def list_pending(session: AsyncSession, user_id: uuid.UUID) -> list[schema
 async def count_pending(session: AsyncSession, user_id: uuid.UUID) -> int:
     total = 0
     for model, where in (
-        (Transaction, _pending_tx_where(user_id)),
+        (Transaction, _pending_tx_where(user_id, with_duplicates=True)),  # a possible duplicate is one card too
         (AITask, _potential_where(user_id)),
         (AITask, _unlinked_where(user_id)),
     ):
@@ -778,7 +821,7 @@ def _to_datetime(value, fallback: datetime) -> datetime:
     if value:
         try:
             day = Date.fromisoformat(str(value)[:10])
-            return datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
+            return day_stamp(day)  # a bare date is noon IST, like every other date-only transaction
         except ValueError:
             pass
     return fallback

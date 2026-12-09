@@ -191,8 +191,8 @@ async def test_summary_weekly_and_yearly(client, user_auth):
     h = user_auth["headers"]
     acct = await account(client, h)
     g = await cat(client, h)
-    await tx(client, h, acct, g, amount="100.00", when="2026-03-09T00:00:00Z")  # Mon this week
-    await tx(client, h, acct, g, amount="50.00", when="2026-03-08T23:59:00Z")   # Sun prev week
+    await tx(client, h, acct, g, amount="100.00", when="2026-03-08T18:30:00Z")  # Mon 00:00 IST, this week
+    await tx(client, h, acct, g, amount="50.00", when="2026-03-08T18:29:00Z")   # Sun 23:59 IST, prev week
     await tx(client, h, acct, g, amount="7.00", when="2025-06-01T00:00:00Z")
     w = (await client.get("/dashboard/summary?period=weekly", headers=h)).json()
     assert Decimal(w["current"]["spent"]) == 100 and Decimal(w["previous"]["spent"]) == 50
@@ -228,20 +228,21 @@ async def test_spending_by_category_matches_tree(client, user_auth):
     assert (await client.get("/dashboard/spending-by-category?from=2026-03-05&to=2026-03-01", headers=h)).status_code == 422
 
 
-async def test_trend_zero_filled_and_utc_boundaries(client, user_auth):
+async def test_trend_zero_filled_and_ist_boundaries(client, user_auth):
     h = user_auth["headers"]
     acct = await account(client, h)
     g = await cat(client, h)
-    await tx(client, h, acct, g, amount="10.00", when="2026-03-31T23:59:59Z")
-    await tx(client, h, acct, g, amount="20.00", when="2026-02-01T00:00:00Z")
-    await tx(client, h, acct, g, amount="5.00", when="2025-12-31T23:59:59Z")
-    await tx(client, h, acct, g, amount="99.00", when="2025-10-31T23:59:59Z")  # outside 6 months
+    await tx(client, h, acct, g, amount="10.00", when="2026-03-31T18:29:59Z")  # 23:59:59 IST on 31 Mar
+    await tx(client, h, acct, g, amount="20.00", when="2026-01-31T18:30:00Z")  # 00:00 IST on 1 Feb
+    await tx(client, h, acct, g, amount="5.00", when="2025-12-31T18:29:59Z")
+    await tx(client, h, acct, g, amount="1.00", when="2025-12-31T18:50:00Z")  # 00:20 IST on 1 Jan: January
+    await tx(client, h, acct, g, amount="99.00", when="2025-10-31T18:29:59Z")  # outside 6 months
     r = (await client.get("/dashboard/spending-trend?months=6", headers=h)).json()
     months = {p["month"]: Decimal(p["spent"]) for p in r}
     assert list(months) == ["2025-10", "2025-11", "2025-12", "2026-01", "2026-02", "2026-03"]
     assert months == {
         "2025-10": Decimal("99.00"), "2025-11": 0, "2025-12": Decimal("5.00"),
-        "2026-01": 0, "2026-02": Decimal("20.00"), "2026-03": Decimal("10.00"),
+        "2026-01": Decimal("1.00"), "2026-02": Decimal("20.00"), "2026-03": Decimal("10.00"),
     }
     r3 = (await client.get("/dashboard/spending-trend?months=3", headers=h)).json()
     assert [p["month"] for p in r3] == ["2026-01", "2026-02", "2026-03"]

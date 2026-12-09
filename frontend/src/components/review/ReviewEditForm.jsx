@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { editTransaction } from '../../api/review.js'
+import { dateKey } from '../../utils/format.js'
 import ComponentEditor from '../transactions/ComponentEditor.jsx'
 import '../transactions/Transactions.css'
 
@@ -10,7 +11,7 @@ export default function ReviewEditForm({ transaction, accounts, categories, tags
   const income = transaction.type === 'income'
   const legKey = income ? 'destination_account_id' : 'source_account_id'
   const [amount, setAmount] = useState(String(transaction.total_amount))
-  const [date, setDate] = useState(String(transaction.date).slice(0, 10))
+  const [date, setDate] = useState(dateKey(transaction.date))
   const [description, setDescription] = useState(transaction.description)
   const [accountId, setAccountId] = useState(transaction[legKey] || '')
   const [components, setComponents] = useState(
@@ -35,7 +36,7 @@ export default function ReviewEditForm({ transaction, accounts, categories, tags
   const dirty =
     description.trim() !== transaction.description ||
     cents(amount) !== cents(transaction.total_amount) ||
-    date !== String(transaction.date).slice(0, 10) ||
+    date !== dateKey(transaction.date) ||
     accountId !== (transaction[legKey] || '') ||
     [...tagIds].sort().join(',') !== [...(transaction.tag_ids || [])].sort().join(',') ||
     components
@@ -75,7 +76,7 @@ export default function ReviewEditForm({ transaction, accounts, categories, tags
       const before = [...(transaction.tag_ids || [])].sort().join(',')
       if ([...tagIds].sort().join(',') !== before) payload.tag_ids = tagIds
       // Keep the stored time unless the user picked another day.
-      if (date !== String(transaction.date).slice(0, 10)) payload.date = `${date}T00:00:00`
+      if (date !== dateKey(transaction.date)) payload.date = `${date}T00:00:00`
       const account = accounts.find((a) => a.id === accountId)
       if (payload[legKey] && account && account.currency !== transaction.currency) payload.currency = account.currency
       await onSaved(await editTransaction(transaction.id, payload))

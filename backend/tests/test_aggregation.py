@@ -158,13 +158,13 @@ async def test_aggregation_date_range_is_inclusive_on_both_ends(client, user_aut
 
     # Exactly on the range boundaries + one day outside each side.
     await create_grocery_expense(client, user_auth["headers"], account["id"],
-                                 total="100.00", date="2026-08-01T00:00:00Z")
+                                 total="100.00", date="2026-07-31T18:30:00Z")  # 00:00 IST on 1 Aug
     await create_grocery_expense(client, user_auth["headers"], account["id"],
-                                 total="200.00", date="2026-08-31T23:59:59Z")
+                                 total="200.00", date="2026-08-31T18:29:59Z")  # 23:59:59 IST on 31 Aug
     await create_grocery_expense(client, user_auth["headers"], account["id"],
-                                 total="400.00", date="2026-09-01T00:00:00Z")
+                                 total="400.00", date="2026-08-31T18:30:00Z")  # 00:00 IST on 1 Sep
     await create_grocery_expense(client, user_auth["headers"], account["id"],
-                                 total="800.00", date="2026-07-31T23:59:59Z")
+                                 total="800.00", date="2026-07-31T18:29:59Z")  # 23:59:59 IST on 31 Jul
 
     tree = await aggregated(client, user_auth["headers"], from_="2026-08-01", to="2026-08-31")
     root = find_node(tree, "expenses")

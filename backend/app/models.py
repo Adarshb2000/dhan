@@ -167,6 +167,7 @@ class Transaction(Base):
         Index("ix_transactions_status", "status"),
         Index("ix_transactions_ai_task_id", "ai_task_id"),
         Index("ix_transactions_statement_import_id", "statement_import_id"),
+        CheckConstraint("time_precision IN ('second', 'minute', 'day')", name="ck_transactions_time_precision"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=_uuid)
@@ -202,6 +203,10 @@ class Transaction(Base):
     statement_import_id: Mapped[uuid.UUID | None] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("statement_imports.id", ondelete="SET NULL"), nullable=True
     )
+    # How exact the time in ``date`` is: 'second' | 'minute' | 'day' (a day-only date is stored at noon IST), and where it
+    # came from (sms_body, sms_received, mail_body, mail_date, mail_received, receipt_print, statement, manual); NULL = unknown.
+    time_precision: Mapped[str] = mapped_column(String(6), nullable=False, default="day", server_default=text("'day'"))
+    time_source: Mapped[str | None] = mapped_column(String(16), nullable=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
@@ -680,3 +685,76 @@ class MailImport(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class TransactionEvidence(Base):
+    """One source document that fed a transaction (Phase 18): an SMS, a mail, a statement row (a receipt in 18.2).
+
+    ``link`` is 'primary' for the document that created the transaction and 'duplicate' for a copy that was
+    recognised as the same and added to it. ``merge`` holds what undo needs for a duplicate (the transaction the
+    copy would have been, or the one that was removed). Keys: ``rrn`` (bank text only, by regex) and
+    ``content_hash`` (keyed HMAC of the normalised text). ``separated`` marks a copy the user pulled apart again:
+    it no longer takes part in key matching. Never holds message text."""
+
+    __tablename__ = "transaction_evidence"
+    __table_args__ = (
+        Index("ix_transaction_evidence_transaction", "transaction_id"),
+        Index("ix_transaction_evidence_task", "task_id"),
+        Index("ix_transaction_evidence_user_rrn", "user_id", "rrn", postgresql_where=text("rrn IS NOT NULL")),
+        Index("ix_transaction_evidence_user_hash", "user_id", "content_hash", postgresql_where=text("content_hash IS NOT NULL")),
+        Index("ix_transaction_evidence_user_amount", "user_id", "amount", "occurred_at"),
+        # The backstop for two copies booked at once: one live primary per UPI key.
+        Index(
+            "uq_transaction_evidence_upi_key", "user_id", "rrn", "amount", "direction", unique=True,
+            postgresql_where=text("rrn IS NOT NULL AND link = 'primary' AND NOT separated"),
+        ),
+        CheckConstraint("kind IN ('sms', 'email', 'receipt', 'statement_row')", name="ck_transaction_evidence_kind"),
+        CheckConstraint("link IN ('primary', 'duplicate')", name="ck_transaction_evidence_link"),
+        CheckConstraint("direction IN ('debit', 'credit')", name="ck_transaction_evidence_direction"),
+        CheckConstraint("time_precision IN ('second', 'minute', 'day')", name="ck_transaction_evidence_precision"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=_uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    transaction_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("transactions.id", ondelete="CASCADE"), nullable=False)
+    kind: Mapped[str] = mapped_column(String(14), nullable=False)
+    link: Mapped[str] = mapped_column(String(9), nullable=False, default="primary", server_default=text("'primary'"))
+    separated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
+    task_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True), ForeignKey("ai_tasks.id", ondelete="SET NULL"), nullable=True)
+    statement_import_id: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("statement_imports.id", ondelete="SET NULL"), nullable=True
+    )
+    amount: Mapped[Decimal] = mapped_column(Numeric(15, 2), nullable=False)
+    currency: Mapped[str] = mapped_column(String(3), nullable=False)
+    direction: Mapped[str] = mapped_column(String(6), nullable=False)
+    account_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True), ForeignKey("accounts.id", ondelete="SET NULL"), nullable=True)
+    last_four: Mapped[str | None] = mapped_column(String(4), nullable=True)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    time_precision: Mapped[str] = mapped_column(String(6), nullable=False, default="day")
+    time_source: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    received_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # when the document arrived
+    merchant: Mapped[str | None] = mapped_column(String(500), nullable=True)  # the counterparty text, for the Review card
+    rrn: Mapped[str | None] = mapped_column(String(12), nullable=True)
+    content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    file_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)  # receipts (18.2)
+    # A possible duplicate (bank to bank): the other transaction and the reason, until the user decides.
+    possible_of: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True), ForeignKey("transactions.id", ondelete="SET NULL"), nullable=True)
+    possible_reason: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    merge: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class DuplicatePair(Base):
+    """A pair of transactions the user decided are different purchases: never flagged as a possible duplicate again."""
+
+    __tablename__ = "duplicate_pairs"
+    __table_args__ = (
+        UniqueConstraint("user_id", "tx_low", "tx_high", name="uq_duplicate_pairs"),
+        CheckConstraint("tx_low < tx_high", name="ck_duplicate_pairs_order"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=_uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    tx_low: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("transactions.id", ondelete="CASCADE"), nullable=False)
+    tx_high: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("transactions.id", ondelete="CASCADE"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)

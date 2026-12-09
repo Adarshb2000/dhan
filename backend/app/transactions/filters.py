@@ -15,6 +15,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import aliased
 
 from app.models import Category, Transaction, TransactionComponent, TransactionTag
+from app.timeutil import day_start
 
 
 @dataclass
@@ -46,13 +47,13 @@ def apply_filters(
     if filters.date_from is not None:
         stmt = stmt.where(
             Transaction.date
-            >= datetime.combine(filters.date_from, time.min, tzinfo=timezone.utc)
+            >= day_start(filters.date_from)
         )
     if filters.date_to is not None:
         # Inclusive: everything strictly before the start of the next day.
         stmt = stmt.where(
             Transaction.date
-            < datetime.combine(filters.date_to + timedelta(days=1), time.min, tzinfo=timezone.utc)
+            < day_start(filters.date_to + timedelta(days=1))
         )
     if filters.amount_min is not None:
         stmt = stmt.where(Transaction.total_amount >= filters.amount_min)

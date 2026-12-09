@@ -145,6 +145,20 @@ async def reprocess_task(
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)) from exc
 
 
+@router.post("/tasks/{task_id}/undo-duplicate", response_model=AITaskItem)
+async def undo_duplicate(
+    task_id: uuid.UUID,
+    current_user: User = Depends(get_active_user),
+    session: AsyncSession = Depends(get_db),
+) -> dict:
+    try:
+        return await processing.undo_duplicate(session, current_user.id, task_id)
+    except service.AITaskNotFound as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except processing.NotOverridable as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+
 @router.get("/status", response_model=AIStatusOut)
 async def ai_status(
     current_user: User = Depends(get_active_user),

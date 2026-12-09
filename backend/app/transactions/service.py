@@ -262,6 +262,8 @@ async def create_transaction(
     ai_source: str = "manual",
     ai_confidence: Decimal | float | None = None,
     ai_task_id: uuid.UUID | None = None,
+    time_precision: str = "day",
+    time_source: str | None = None,
     commit: bool = True,
 ) -> Transaction:
     """Create a transaction + its components + tag links in one DB transaction.
@@ -307,6 +309,8 @@ async def create_transaction(
         ai_source=ai_source,
         ai_confidence=ai_confidence,
         ai_task_id=ai_task_id,
+        time_precision=time_precision,
+        time_source=time_source or ("manual" if ai_source == "manual" else None),
     )
     session.add(tx)
     await session.flush()  # get tx.id for the children
@@ -503,6 +507,8 @@ async def update_transaction(
     else:
         exchange_rate = tx.exchange_rate
 
+    if "date" in updates and updates["date"] != tx.date:
+        tx.time_precision, tx.time_source = "day", "manual"  # the user chose this date: its time is no longer the bank's
     for field, value in updates.items():
         if field in ("components", "tag_ids"):
             continue

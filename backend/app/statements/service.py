@@ -24,14 +24,16 @@ from sqlalchemy.orm import undefer
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.ai import duplicates as dup
 from app.ai import reverse_link
 from app.ai import service as ai_service
 from app.ai.categorizer import load_leaf_paths
+from app.ai.parsing import day_stamp, extract_rrn
 from app.ai.receipt_processor import password_candidates
 from app.ai.merchant_rules import income_rule_category, known_category, non_spend_reason, rule_category
 from app.ai.service import _default_category_id
 from app.investments import service as inv_service
-from app.models import Account, AITask, StatementImport, Transaction, TransactionComponent, User
+from app.models import Account, AITask, StatementImport, Transaction, TransactionComponent, TransactionEvidence, User
 from app.secrets import service as secrets_service
 from app.statements import pages as model_pages
 from app.statements import parser, pdf
@@ -221,8 +223,22 @@ async def find_duplicates(session: AsyncSession, user_id: uuid.UUID, account_id:
             .order_by(Transaction.date, Transaction.created_at, Transaction.id)
         )
     ).all()
+    # The UPI references the transactions' evidence carries (the mail text itself is erased once it is processed).
+    refs: dict[uuid.UUID, list[str]] = defaultdict(list)
+    if existing:
+        for tx_id, rrn in (
+            await session.execute(
+                select(TransactionEvidence.transaction_id, TransactionEvidence.rrn).where(
+                    TransactionEvidence.user_id == user_id,
+                    TransactionEvidence.transaction_id.in_([e[0] for e in existing]),
+                    TransactionEvidence.rrn.is_not(None),
+                )
+            )
+        ).all():
+            refs[tx_id].append(rrn)
     pool: dict[tuple[str, Decimal], list[tuple]] = defaultdict(list)
     for tx_id, when, amount, kind, source, destination, description, notes, raw in existing:
+        raw = " ".join([raw or "", *refs[tx_id]]) if tx_id in refs else raw
         entry = (tx_id, _tx_day(when), kind, description, notes, raw)
         amount = Decimal(amount).quantize(Decimal("0.01"))
         if source == account_id:
@@ -752,6 +768,43 @@ def _notes(row: dict) -> str | None:
     return "\n".join(p for p in parts if p)[:2000] or None
 
 
+_BARE_RRN = re.compile(r"\d{12}")
+_STANDALONE_RRN = re.compile(r"(?<![\d.])\d{12}(?![\d.@A-Za-z])")
+
+
+def row_rrn(row: dict) -> str | None:
+    """The UPI reference of a statement row: a 12-digit reference column, else one labelled in the narration."""
+    reference = (row.get("reference") or "").strip()
+    if _BARE_RRN.fullmatch(reference):
+        return reference
+    narration = f"{row.get('description') or ''} {reference}"
+    labelled = extract_rrn(narration)
+    if labelled:
+        return labelled
+    # Bank narrations bury the reference between other fields ("UPI-SWIGGY-swiggy@ybl-YESB0YBL-430544444444-PAY"):
+    # one standalone 12-digit number is the reference; two or more are ambiguous, so none is taken.
+    numbers = set(_STANDALONE_RRN.findall(narration))
+    return next(iter(numbers)) if len(numbers) == 1 else None
+
+
+async def _record_row(
+    session: AsyncSession, user_id: uuid.UUID, account: Account, import_id: uuid.UUID, row: dict,
+    tx_id: uuid.UUID, link: str,
+) -> None:
+    """One evidence row for a statement row that created ``tx_id`` (primary) or matched it (duplicate)."""
+    cand = dup.Candidate(
+        user_id=user_id, kind="statement_row", amount=Decimal(row["amount"]), currency=account.currency,
+        direction=row["direction"], account_id=account.id, occurred_at=day_stamp(date.fromisoformat(row["date"])),
+        precision="day", time_source="statement", merchant=(row.get("description") or None), rrn=row_rrn(row),
+        statement_import_id=import_id,
+    )
+    if link == "primary":
+        await dup.record_primary(session, tx_id, cand)
+    else:
+        session.add(dup.evidence_row(cand, tx_id, "duplicate"))
+        await session.flush()
+
+
 async def apply_import(session: AsyncSession, user: User, import_id: uuid.UUID) -> StatementImport:
     """Create one pending_review transaction per new row, in one DB transaction. Calling it again returns the
     applied import unchanged."""
@@ -759,6 +812,7 @@ async def apply_import(session: AsyncSession, user: User, import_id: uuid.UUID) 
     imp = await get_import(session, user.id, import_id, lock=True)
     if imp.status == "applied":
         return imp
+    await dup.lock_user(session, user.id)  # the worker books messages for this user too: one at a time
     if imp.status == "processing":
         raise Conflict("Still reading the pages. Try again when it is done.")
     if imp.status == "needs_password":
@@ -786,7 +840,9 @@ async def apply_import(session: AsyncSession, user: User, import_id: uuid.UUID) 
                 Transaction(
                     id=tx_id,
                     user_id=user.id,
-                    date=datetime(when.year, when.month, when.day, tzinfo=timezone.utc),
+                    date=day_stamp(when),
+                    time_precision="day",
+                    time_source="statement",
                     description=(merchant_of(row["description"]) or FALLBACK_DESCRIPTION)[:500],
                     total_amount=amount,
                     currency=account.currency,
@@ -807,11 +863,15 @@ async def apply_import(session: AsyncSession, user: User, import_id: uuid.UUID) 
         session.add_all(components)
         await session.flush()
         for row, tx in zip(fresh, transactions):
+            await _record_row(session, user.id, account, imp.id, row, tx.id, "primary")
             if row["direction"] == "debit":
                 if sa_inspect(tx).expired_attributes:  # an earlier failed lookup rolled its savepoint back
                     await session.refresh(tx)
                 # A receipt that was read before this statement links to the row now (same DB transaction).
                 await reverse_link.link_receipts(session, tx)
+    by_line = {r["line"]: r for r in imp.rows}
+    for line, tx_id in duplicates.items():  # a row the account already has: its evidence joins that transaction
+        await _record_row(session, user.id, account, imp.id, by_line[line], tx_id, "duplicate")
     imp.status = "applied"
     imp.cells = []
     stored, imp.file_path = imp.file_path, None

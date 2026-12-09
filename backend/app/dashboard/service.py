@@ -22,6 +22,7 @@ from app.categories.service import (
     list_categories,
 )
 from app.models import Transaction
+from app.timeutil import day_start
 from app.transactions import service as tx_service
 from app.transactions.filters import TransactionFilters
 from app.transactions.schemas import tx_out
@@ -70,7 +71,7 @@ def _pct_change(current: Decimal, previous: Decimal) -> Decimal | None:
 
 
 def _day_start(day: date) -> datetime:
-    return datetime.combine(day, time.min, tzinfo=timezone.utc)
+    return day_start(day)
 
 
 async def _income_for_periods(

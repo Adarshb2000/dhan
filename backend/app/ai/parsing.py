@@ -6,11 +6,12 @@ as missing — validation never raises.
 
 import re
 from dataclasses import dataclass, field
-from datetime import date as Date, datetime
+from datetime import date as Date, datetime, time as Time, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from app.ai.llm.base import LLMProvider
+from app.timeutil import IST
 
 MAX_AMOUNT = Decimal("9999999999999.99")  # Numeric(15, 2)
 REQUIRED_FIELDS = ("amount", "type", "last_four", "date")
@@ -32,6 +33,9 @@ class ParsedTxn:
     is_transaction: bool | None = None  # LLM verdict; None = unknown (treated as a transaction)
     has_receipt_attachment: bool = False
     attachments: list[dict] = field(default_factory=list)
+    time: Time | None = None  # the time of day the message text carries next to its date (IST), if any
+    time_precision: str | None = None  # "second" | "minute" when ``time`` is set
+    rrn: str | None = None  # 12-digit UPI reference read from the bank text by regex, never from a model
 
     def to_dict(self) -> dict:
         return {
@@ -47,7 +51,106 @@ class ParsedTxn:
             "is_transaction": self.is_transaction,
             "has_receipt_attachment": self.has_receipt_attachment,
             "attachments": self.attachments,
+            "time": None if self.time is None else self.time.isoformat(),
+            "time_precision": self.time_precision,
+            "rrn": self.rrn,
         }
+
+
+
+# A clock time right after a date: "2025-12-05:10:30:00", "05-12-25 12:30:45", "05Dec25 14:02", "08-12-2026, 2:15 PM".
+# Only this adjacency counts: no other wording is guessed to be a time.
+_TIME_AFTER_DATE = re.compile(
+    r"(?:[:\s,]|\s+at\s+)?(?P<h>\d{1,2}):(?P<m>\d{2})(?::(?P<s>\d{2}))?(?!\d)(?:\s*(?P<ap>[ap]m)\b)?", re.IGNORECASE
+)
+
+
+def time_after(text: str, pos: int) -> tuple[Time, str] | None:
+    """(time, precision) of a clock time starting right at ``pos`` in ``text``, else None."""
+    match = _TIME_AFTER_DATE.match(text, pos)
+    if match is None:
+        return None
+    hour, minute = int(match["h"]), int(match["m"])
+    second = int(match["s"]) if match["s"] is not None else None
+    ap = (match["ap"] or "").lower()
+    if ap:
+        if not 1 <= hour <= 12:
+            return None
+        hour = hour % 12 + (12 if ap == "pm" else 0)
+    if hour > 23 or minute > 59 or (second is not None and second > 59):
+        return None
+    return Time(hour, minute, second or 0), ("second" if second is not None else "minute")
+
+
+# The 12 digits must end the token: "919876543210@paytm" is a VPA, not a reference.
+_RRN_LABELLED = re.compile(
+    r"(?P<label>UPI[\s/:-]*(?:Ref(?:erence)?\.?[\s]*(?:No\.?|Number|ID)?|RRN)|\bRRN|\bRef(?:erence)?\.?\s*(?:No\.?|Number)?|Refno\.?"
+    r"|\bUPI\s*:|UPI/(?:P2[MAP]|MOB|[A-Z0-9]{3,6})/)\s*[:#.-]?\s*(?P<rrn>\d{12})(?![\d@A-Za-z])",
+    re.IGNORECASE,
+)
+# An Indian mobile number with the country code (a VPA or a person-to-account payee slot), not a reference.
+_MOBILE = re.compile(r"91[6-9]\d{9}")
+
+
+def is_mobile_slot(label: str, number: str, following: str) -> bool:
+    """A mobile-shaped number counts as a phone, never a reference, only in the P2A (person to account) payee slot
+    (a number followed by an @ never matches the pattern at all). Real references may start with 91, so the prefix alone decides nothing."""
+    return bool(_MOBILE.fullmatch(number)) and "P2A" in label.upper()
+
+
+def extract_rrn(text: str | None) -> str | None:
+    """The 12-digit UPI reference after a label bank texts use ("UPI Ref No", "Refno", "UPI:", "RRN",
+    "UPI/P2M/<rrn>/"). By regex only; None when the text has none."""
+    if not text:
+        return None
+    flat = " ".join(text.split())
+    for match in _RRN_LABELLED.finditer(flat):
+        if not is_mobile_slot(match["label"], match["rrn"], flat[match.end():]):
+            return match["rrn"]
+    return None
+
+
+def body_time(text: str | None, day: Date | None) -> tuple[Time, str] | None:
+    """The time written right after the transaction's own date in ``text`` (the first date token that equals ``day``)."""
+    if not text or day is None:
+        return None
+    from app.ai.sms_parser import parse_sms_date  # noqa: PLC0415 - sms_parser imports this module
+
+    flat = " ".join(text.split())
+    for match in _DATE_TOKEN.finditer(flat):
+        if parse_sms_date(match.group(0)) != day:
+            continue
+        found = time_after(flat, match.end())
+        if found is not None:
+            return found
+    return None
+
+
+def day_stamp(day: Date) -> datetime:
+    """A day-only date as a moment: noon in India, as an aware UTC datetime. Noon (06:30 UTC) falls on the same
+    calendar day in IST and in UTC, so code that groups by either one agrees."""
+    return datetime(day.year, day.month, day.day, 12, tzinfo=IST).astimezone(timezone.utc)
+
+
+def ist_moment(day: Date, at: Time) -> datetime:
+    """A wall-clock date and time written in a bank text (India) as an aware UTC datetime."""
+    return datetime.combine(day, at, tzinfo=IST).astimezone(timezone.utc)
+
+
+def resolve_when(
+    day: Date | None, body: tuple[Time, str] | None, received_at: datetime, received_source: str, body_source: str
+) -> tuple[datetime, str, str]:
+    """(moment, precision, source) of a bank message. The body's date and time win. With a date but no time, the
+    arrival time is used when it falls on that Indian day (minute precision); otherwise the date alone, at noon.
+    With no date at all the arrival time stands."""
+    received = received_at.astimezone(timezone.utc).replace(second=0, microsecond=0)
+    if day is None:
+        return received, "minute", received_source
+    if body is not None:
+        return ist_moment(day, body[0]), body[1], body_source
+    if received.astimezone(IST).date() == day:
+        return received, "minute", received_source
+    return day_stamp(day), "day", body_source
 
 
 def parse_amount(value: Any) -> Decimal | None:
@@ -243,4 +346,9 @@ async def extract_with_llm(
         is_transaction=raw["is_transaction"] if isinstance(raw.get("is_transaction"), bool) else None,
     )
     parsed.confidence = llm_confidence(parsed)
+    # The time and the reference are read from the text by pattern, never taken from the model.
+    found = body_time(raw_text, parsed.date)
+    if found is not None:
+        parsed.time, parsed.time_precision = found
+    parsed.rrn = extract_rrn(raw_text)
     return parsed

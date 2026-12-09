@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.ai import duplicates as dup
 from app.ai import queue
 from app.ai.llm import get_llm_provider
 from app.ai.llm.base import LLMProvider, SerializedLLM
@@ -93,6 +94,15 @@ async def run_once(
                     await cleanup_mail_attachments(session, task_id)
                 except Exception:  # noqa: BLE001 — the task is already committed; leftovers are harmless
                     logger.warning("task %s: could not clean up mail attachments", task_id)
+        except dup.LockBusy:
+            # A long statement apply holds this user's duplicate lock: wait in the queue, do not fail.
+            await session.rollback()
+            async with session_maker() as fresh:
+                try:
+                    await queue.push_back(fresh, task_id, worker_id, task_model, queue.PUSH_BACK)
+                except queue.TaskLost:
+                    pass
+            logger.info("task %s (%s) put back: the duplicate check is waiting behind a long import", task_id, task_type)
         except Exception as exc:  # noqa: BLE001 — any processing error fails the task, not the worker
             # Discard everything the processing session wrote (no half-written
             # transaction can commit), then record the failure in a fresh one.

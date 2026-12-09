@@ -15,7 +15,7 @@ import logging
 import secrets
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email.utils import parseaddr, parsedate_to_datetime
 from typing import Literal
 
@@ -169,6 +169,20 @@ def received_from_date(date_header: str, now: datetime | None = None) -> datetim
     return max(_EARLIEST, min(when, now))
 
 
+def sent_from_date(date_header: str, now: datetime | None = None) -> datetime | None:
+    """The message's Date header as an aware UTC datetime, or None when it is missing, unreadable or not
+    plausible (before 2000 or in the future): the time of day of a transaction the mail names no time for."""
+    now = now or datetime.now(timezone.utc)
+    try:
+        when = parsedate_to_datetime(date_header)
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        when = when.astimezone(timezone.utc)
+    except (TypeError, ValueError, IndexError, OverflowError, AttributeError):
+        return None
+    return when if _EARLIEST <= when <= now + timedelta(minutes=5) else None
+
+
 async def store_raw(
     session: AsyncSession,
     recipient: Recipient,
@@ -224,6 +238,7 @@ async def store_raw(
             [(name, data) for name, _ctype, data in parsed.attachments],
             encrypt=True,
             received_at=received_at,
+            sent_at=sent_from_date(parsed.date),
             priority=1 if use_message_date else 0,  # imported mail waits behind live work
         )
     inbox = InboxMessage(

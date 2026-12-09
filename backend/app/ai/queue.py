@@ -20,6 +20,8 @@ from app.models import AITask, InboxMessage
 _ENCRYPTED_LIKE = "enc:v1:%"
 
 ERROR_MESSAGE_LIMIT = 2000
+PUSH_BACK = timedelta(seconds=30)  # a task whose user's duplicate lock was busy waits this long before it can be claimed again
+CLOCK_GRACE = timedelta(seconds=2)  # queued_at is written by the app or the DB clock: a hair of slack
 
 
 def make_worker_id() -> str:
@@ -69,7 +71,7 @@ async def claim_next(
         order = [_claim_rank(current_model, held), *order]
     stmt = (
         select(AITask)
-        .where(AITask.status == "queued")
+        .where(AITask.status == "queued", AITask.queued_at <= func.now() + CLOCK_GRACE)  # a pushed-back task waits
         .order_by(*order)
         .with_for_update(skip_locked=True)
         .limit(1)
@@ -145,6 +147,20 @@ async def complete(
             ),
         ),
     )
+
+
+async def push_back(session: AsyncSession, task_id: uuid.UUID, worker_id: str, model: str, delay: timedelta) -> None:
+    """Queue a task again, but not claimable for ``delay`` (its user's duplicate lock is busy: claiming it again
+    at once would wait for the same lock and stall everyone behind it). Same ownership guard as complete()."""
+    result = await session.execute(
+        update(AITask)
+        .where(*_owned(task_id, worker_id))
+        .values(status="queued", claimed_by=None, model=model, queued_at=func.now() + delay)
+    )
+    if result.rowcount != 1:
+        await session.rollback()
+        raise TaskLost(f"task {task_id} is no longer claimed by {worker_id}")
+    await session.commit()
 
 
 async def requeue_for_model(

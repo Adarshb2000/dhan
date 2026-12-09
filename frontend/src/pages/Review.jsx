@@ -25,6 +25,9 @@ const ACTIONS = {
   merge: reviewApi.mergeTask,
   dismiss: reviewApi.dismissTask,
   create: reviewApi.createFromTask,
+  duplicateSame: reviewApi.duplicateSame,
+  duplicateDifferent: reviewApi.duplicateDifferent,
+  duplicateNotAPurchase: reviewApi.duplicateNotAPurchase,
 }
 
 function keyOf(item) {
@@ -103,7 +106,7 @@ export default function Review() {
       }
       if (!opts.optimistic) setPending((list) => list.filter((i) => keyOf(i) !== keyOf(item)))
       if (opts.haptic) haptic()
-      toast.success('Review updated')
+      toast.success(opts.message || 'Review updated')
       refresh()
     },
     [pending, refresh, toast],

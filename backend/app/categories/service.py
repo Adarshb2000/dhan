@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.categories.kinds import category_kind
 from app.categories.schemas import CategoryCreate, CategoryMove, CategoryUpdate
 from app.models import BudgetCategory, Category, Transaction, TransactionComponent, component_net_amounts
+from app.timeutil import day_start
 
 _ZERO = Decimal("0.00")
 _VALID_PERIODS = {"monthly", "weekly", "yearly"}
@@ -395,7 +396,7 @@ def check_date_bounds(*days: date | None) -> None:
 
 
 def _day_start(day: date) -> datetime:
-    return datetime.combine(day, time.min, tzinfo=timezone.utc)
+    return day_start(day)
 
 
 def _net_spend_stmt(
@@ -462,12 +463,12 @@ async def aggregate_net_by_month(
     date_from: date,
     date_to: date,
 ) -> dict[date, Decimal]:
-    """Net spend per calendar month (UTC), keyed by the month's first day.
+    """Net spend per calendar month (India), keyed by the month's first day.
 
     Same view, filters and rate rule as aggregate_net_by_category; one query.
     Months with no spend are absent — the caller zero-fills.
     """
-    month = func.date_trunc("month", func.timezone("UTC", Transaction.date))
+    month = func.date_trunc("month", func.timezone("Asia/Kolkata", Transaction.date))
     stmt = _net_spend_stmt(
         [month.label("month"), func.coalesce(func.sum(_converted_net()), _ZERO)],
         user_id,

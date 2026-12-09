@@ -35,8 +35,31 @@ class TransactionSummary(BaseModel):
     components: list[ReviewComponent]
 
 
+class DuplicateSide(BaseModel):
+    """One side of a possible duplicate, as the card shows it."""
+
+    transaction_id: uuid.UUID
+    source: str  # sms | email | statement_row | receipt | the transaction's ai_source
+    amount: Decimal
+    currency: str
+    date: datetime
+    time_precision: str
+    time_source: str | None
+    account_name: str | None
+    last_four: str | None
+    description: str
+    merchant: str | None  # the counterparty text the bank sent
+    reference: str | None  # the UPI reference, when the text had one
+
+
+class DuplicateInfo(BaseModel):
+    reason: str
+    this: DuplicateSide
+    other: DuplicateSide
+
+
 class ReviewItem(BaseModel):
-    kind: Literal["transaction", "potential_match", "unlinked"]
+    kind: Literal["transaction", "potential_match", "unlinked", "possible_duplicate"]
     id: uuid.UUID  # transaction id for kind=transaction, else the task id
     task_id: uuid.UUID | None
     receipt_task_id: uuid.UUID | None
@@ -57,6 +80,7 @@ class ReviewItem(BaseModel):
     transaction: TransactionSummary | None
     statement_import_id: uuid.UUID | None = None  # set for rows created by a bank statement import
     statement_label: str | None = None  # "HDFC statement": the group heading
+    duplicate: DuplicateInfo | None = None  # kind=possible_duplicate: both sides and why
 
 
 class AutoMergedItem(BaseModel):
@@ -65,6 +89,20 @@ class AutoMergedItem(BaseModel):
     score: str | None
     receipt: dict
     transaction: TransactionSummary | None
+
+
+class EvidenceOut(BaseModel):
+    """One source document behind a transaction (the Sources list on the detail page)."""
+
+    id: uuid.UUID
+    kind: str
+    link: str  # primary | duplicate
+    occurred_at: datetime
+    time_precision: str
+    time_source: str | None
+    reference: str | None  # the UPI reference, shortened
+    reason: str | None  # why a copy was merged
+    undoable: bool
 
 
 class ReviewCount(BaseModel):
@@ -90,3 +128,4 @@ class CreateFromTask(BaseModel):
 class ActionResult(BaseModel):
     task_id: uuid.UUID | None
     transaction: TransactionSummary | None
+    evidence_id: uuid.UUID | None = None  # a Same answer: the copy's evidence, so it can be undone

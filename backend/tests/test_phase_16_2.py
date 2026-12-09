@@ -496,7 +496,7 @@ async def test_apply_creates_pending_review_transactions(client, user_auth, sess
     by_desc = {t.notes.split("\n")[0][:10]: t for t in txs}  # keyed by the bank's narration, kept whole in notes
     salary = by_desc["NEFT CR-AC"]
     assert salary.type == "income" and salary.destination_account_id == uuid.UUID(acct["id"]) and salary.source_account_id is None
-    assert salary.date == datetime(2026, 11, 5, tzinfo=timezone.utc) and salary.currency == "INR"
+    assert salary.date == datetime(2026, 11, 5, 6, 30, tzinfo=timezone.utc)  # a statement date is noon IST and salary.currency == "INR"
     assert salary.notes == "NEFT CR-ACME CORP-SALARY NOV\nRef N305260000333333"
     assert salary.description == "ACME CORP"  # the payee, not the narration
     rahul = by_desc["UPI-RAHUL "]

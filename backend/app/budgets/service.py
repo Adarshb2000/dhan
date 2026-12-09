@@ -19,6 +19,7 @@ from app.budgets.schemas import BudgetCreate, BudgetUpdate
 from app.categories.kinds import category_kind
 from app.categories.service import aggregate_net_by_category, limit_band
 from app.models import Budget, BudgetCategory, Category
+from app.timeutil import IST, today_ist
 
 ZERO = Decimal("0.00")
 
@@ -207,7 +208,7 @@ async def list_budgets(
     include_inactive: bool = False,
     today: date | None = None,
 ) -> list[dict]:
-    today = today or date.today()
+    today = today or today_ist()
     stmt = select(Budget).where(Budget.user_id == user_id)
     if not include_inactive:
         stmt = stmt.where(Budget.is_active.is_(True))
@@ -218,7 +219,7 @@ async def list_budgets(
     # (period_start, period_end), not per budget (NEXT_TASK.md §C13).
     windows: dict[tuple[date, date], list[Budget]] = {}
     for budget in budgets:
-        anchor = budget.start_date or budget.created_at.date()
+        anchor = budget.start_date or budget.created_at.astimezone(IST).date()
         window = compute_period_bounds(budget.period_type, anchor, today)
         windows.setdefault(window, []).append(budget)
 
@@ -245,7 +246,7 @@ async def get_budget(
 ) -> dict:
     budget = await _owned_budget(session, user_id, budget_id)
     anchor = budget.start_date or budget.created_at.date()
-    window = compute_period_bounds(budget.period_type, anchor, today or date.today())
+    window = compute_period_bounds(budget.period_type, anchor, today or today_ist())
     totals = await aggregate_net_by_category(
         session, user_id, window[0], window[1]
     )

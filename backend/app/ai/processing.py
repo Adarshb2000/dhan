@@ -68,7 +68,7 @@ def failure_reason(raw: str | None) -> str:
 # ------------------------------------------------------------------ what was read, and what the user may do
 
 # Parsed fields shown in the details view. Never the message body, a mail's sealed content or OCR text.
-_DETAIL_FIELDS = ("amount", "type", "last_four", "merchant", "date", "currency", "source")
+_DETAIL_FIELDS = ("amount", "type", "last_four", "merchant", "date", "currency", "source", "time", "time_precision")
 _RECEIPT_DETAIL_FIELDS = {"total_amount": "amount", "store_name": "merchant", "date": "date", "currency": "currency"}
 
 
@@ -93,6 +93,14 @@ def _tx_deleted(task: AITask, outcome: str | None) -> bool:
     )
 
 
+def duplicate_text(record: dict) -> str:
+    """"Same as Swiggy for ₹250.00: same UPI ref 6324...033" for a message that was recognised as a copy."""
+    symbol = "₹" if record.get("currency") == "INR" else f"{record.get('currency') or ''} "
+    what = f"{record.get('description') or 'a transaction'}"
+    amount = f" for {symbol}{record['amount']}" if record.get("amount") else ""
+    return f"Same as {what}{amount}: {record.get('reason') or 'the same purchase'}"
+
+
 def outcome_reason(task: AITask, outcome: str | None, accounts: frozenset = frozenset()) -> str | None:
     """Why a finished message ended where it did, in plain words. None for failures (see failure_reason),
     statement pages and anything still waiting."""
@@ -105,6 +113,8 @@ def outcome_reason(task: AITask, outcome: str | None, accounts: frozenset = froz
         )
     if _tx_deleted(task, outcome):
         return "Its transaction was deleted"
+    if outcome == "duplicate":
+        return duplicate_text(parsed["duplicate_of"])
     if outcome == "dismissed":
         if parsed.get("dismissed_by") == "user":
             return "Dismissed by you"
@@ -123,6 +133,8 @@ def outcome_reason(task: AITask, outcome: str | None, accounts: frozenset = froz
         else:
             text = REASON_TEXT.get(reason, "Needs a look in Review").rstrip(".")
         return text + ("; the model doubted it was a transaction" if parsed.get("model_said_not_transaction") else "")
+    if parsed.get("possible_duplicate_of") and outcome == "review":
+        return "Possibly the same purchase as another transaction; waiting in Review for your answer"
     if parsed.get("model_said_not_transaction") and outcome in ("transaction", "review"):
         return "The model doubted it was a transaction, so it waits for your check"
     return None
@@ -146,6 +158,10 @@ def _details(task: AITask, reason: str | None) -> dict | None:
         out["confidence"] = float(task.confidence)
     if parsed.get("dismissed_by"):
         out["dismissed_by"] = parsed["dismissed_by"]
+    if parsed.get("duplicate_of"):
+        out["duplicate_of"] = parsed["duplicate_of"]
+    if parsed.get("time_source"):
+        out["time_source"] = parsed["time_source"]
     out["reason"] = reason
     return out
 
@@ -184,6 +200,8 @@ def can_reprocess(task: AITask, outcome: str | None) -> bool:
 
 def _actions(task: AITask, outcome: str | None, accounts: frozenset = frozenset()) -> list[str]:
     actions = []
+    if outcome == "duplicate":
+        actions.append("undo_duplicate")
     if can_to_review(task, outcome):
         actions.append("to_review")
     if can_reprocess(task, outcome):
@@ -475,6 +493,26 @@ _REQUEUE = dict(
 )
 
 
+async def undo_duplicate(session: AsyncSession, user_id: uuid.UUID, task_id: uuid.UUID) -> dict:
+    """Separate a message that was recognised as a copy: its own transaction exists again (pending Review)."""
+    from app.review import duplicates as review_duplicates  # noqa: PLC0415
+
+    task = (await session.execute(select(AITask).where(AITask.id == task_id, AITask.user_id == user_id))).scalar_one_or_none()
+    if task is None:
+        raise service.AITaskNotFound("Task not found")
+    evidence_id = ((task.parsed_result or {}).get("duplicate_of") or {}).get("evidence_id")
+    if not evidence_id:
+        raise NotOverridable("This item is not a duplicate")
+    try:
+        await review_duplicates.undo(session, user_id, uuid.UUID(evidence_id))
+    except review_duplicates.ReviewNotFound as exc:
+        raise NotOverridable(str(exc)) from exc
+    except review_duplicates.ReviewConflict as exc:
+        raise NotOverridable(str(exc)) from exc
+    await session.refresh(task)
+    return (await decorate(session, user_id, [task]))[0]
+
+
 async def reprocess_task(session: AsyncSession, user_id: uuid.UUID, task_id: uuid.UUID) -> dict:
     """Run a finished SMS/email through the pipeline again from its stored input. Priority stays as it was.
     Same hourly limit as retry. Refused when it already has a transaction, or the input was erased."""
@@ -519,7 +557,7 @@ async def recheck_unmatched(session: AsyncSession, user_id: uuid.UUID, last_four
                     AITask.linked_transaction_id.is_(None),
                     AITask.matched_transaction_id.is_(None),
                     AITask.raw_input.is_not(None),
-                    ~or_(*(parsed.has_key(k) for k in _CHAINED_KEYS)),
+                    ~or_(*(parsed.has_key(k) for k in (*_CHAINED_KEYS, "duplicate_of"))),
                     AITask.created_at >= since,
                     parsed["last_four"].astext == last_four,
                     eligible,
