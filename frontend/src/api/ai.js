@@ -43,3 +43,15 @@ export async function retryAiTask(taskId) {
   const { data } = await api.post(`/ai/tasks/${taskId}/retry`)
   return data
 }
+
+// Dismissed or "no transaction found": show it in Review, where the account is picked.
+export async function sendAiTaskToReview(taskId) {
+  const { data } = await api.post(`/ai/tasks/${taskId}/to-review`)
+  return data
+}
+
+// Run a finished SMS or email through the pipeline again from its stored input.
+export async function reprocessAiTask(taskId) {
+  const { data } = await api.post(`/ai/tasks/${taskId}/reprocess`)
+  return data
+}

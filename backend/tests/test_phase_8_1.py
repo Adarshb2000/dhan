@@ -681,8 +681,9 @@ async def test_model_false_with_amount_and_account_becomes_pending_not_dismissed
 
 
 async def test_model_false_with_amount_but_no_account_is_dismissed(maker, user_auth, acct):
+    # Phase 17.4: only when the text does not also say money moved ("spent" would send it to Review)
     resp = dict(NETFLIX["Message:"], last_four_digits="9999")
-    task_id = await add_task(maker, uid(user_auth), body="INR 899.00 spent on Card XX9999")
+    task_id = await add_task(maker, uid(user_auth), body="INR 899.00 cashback offer on Card XX9999")
     await run_once(maker, "w1", MockProvider({"Message:": resp}))
     task = await reload_task(maker, task_id)
     assert task.parsed_result["unlinked_reason"] == "not_transaction" and task.parsed_result["dismissed"] is True

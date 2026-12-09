@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { getAiStatus, listAiTasks, retryAiTask } from '../api/ai.js'
+import { getAiStatus, listAiTasks, reprocessAiTask, retryAiTask, sendAiTaskToReview } from '../api/ai.js'
 import EmptyState from '../components/ui/EmptyState.jsx'
 import Skeleton from '../components/ui/Skeleton.jsx'
 import { useToast } from '../context/ToastContext.jsx'
@@ -60,7 +60,7 @@ export function describe(task) {
       return { text: `Added${money || who ? ': ' : ''}${money}${who ? ` at ${who}` : ''}`, tone: 'ok' }
     }
     case 'review':
-      return { text: 'In Review', tone: 'attention' }
+      return { text: task.reason ? `In Review: ${task.reason}` : 'In Review', tone: 'attention' }
     case 'merged':
       return { text: 'Matched an existing transaction', tone: 'ok' }
     case 'needs_password':
@@ -70,9 +70,9 @@ export function describe(task) {
     case 'receipts':
       return { text: 'Attachments sent as receipts', tone: 'plain' }
     case 'dismissed':
-      return { text: 'Dismissed in Review', tone: 'plain' }
+      return { text: task.reason || 'Dismissed in Review', tone: 'plain' }
     case 'none':
-      return { text: 'No transaction found', tone: 'plain' }
+      return { text: task.reason ? `No transaction: ${task.reason}` : 'No transaction found', tone: 'plain' }
     case 'failed':
       return { text: `Failed: ${task.reason || 'Could not read it.'}`, tone: 'error', details: task.error_message }
     default:
@@ -89,10 +89,67 @@ function linkFor(task) {
   return null
 }
 
-function Row({ task, onRetry, busy }) {
+const DETAIL_LABELS = [
+  ['amount', 'Amount'],
+  ['type', 'Type'],
+  ['last_four', 'Last four'],
+  ['merchant', 'Merchant'],
+  ['date', 'Date'],
+  ['source', 'Read by'],
+  ['confidence', 'Confidence'],
+]
+
+const SOURCE_NAMES = { regex: 'Rule', llm: 'Model', rule: 'Rule' }
+
+function detailValue(key, value, details) {
+  if (key === 'amount') return formatMoney(value, details.currency || 'INR')
+  if (key === 'source') return SOURCE_NAMES[value] || value
+  if (key === 'confidence') return `${Math.round(Number(value) * 100)}%`
+  return String(value)
+}
+
+// What was read from a finished item. Parsed fields only: the server never sends the message itself.
+function Details({ task, id, shownText }) {
+  const details = task.details || {}
+  const rows = DETAIL_LABELS.filter(([key]) => details[key] != null && details[key] !== '')
+  // The collapsed row already says the reason: repeat it only when it is not there.
+  const why = details.reason && !shownText.includes(details.reason) ? details.reason : null
+  return (
+    <div id={id} className="processing-row__read">
+      {why && <p className="processing-row__why">{why}</p>}
+      {rows.length > 0 ? (
+        <dl className="processing-row__fields">
+          {rows.map(([key, label]) => (
+            <div key={key}>
+              <dt>{label}</dt>
+              <dd>{detailValue(key, details[key], details)}</dd>
+            </div>
+          ))}
+        </dl>
+      ) : (
+        <p className="processing-row__why">Nothing could be read from it.</p>
+      )}
+    </div>
+  )
+}
+
+function Row({ task, onRetry, onAction, busy }) {
+  const [open, setOpen] = useState(false)
   const state = describe(task)
   const to = linkFor(task)
-  const body = (
+  const canExpand = Boolean(task.details)
+  const detailsId = `processing-details-${task.id}`
+  const actions = task.actions || []
+  const retry =
+    task.outcome === 'failed' ? (
+      <button type="button" className="btn btn-ghost" disabled={busy}
+        aria-label={`Retry ${task.summary}`}
+        onClick={() => onRetry(task.id)}
+      >
+        Retry
+      </button>
+    ) : null
+  const inner = (
     <>
       <TypeIcon type={task.type} />
       <div className="processing-row__body">
@@ -108,29 +165,59 @@ function Row({ task, onRetry, busy }) {
       </div>
     </>
   )
-  const retry =
-    task.outcome === 'failed' ? (
-      <button type="button" className="btn btn-ghost" disabled={busy}
-        aria-label={`Retry ${task.summary}`}
-        onClick={() => onRetry(task.id)}
-      >
-        Retry
-      </button>
-    ) : null
-  // A retry button must not sit inside a link.
-  if (to && !retry) {
-    return (
-      <li>
-        <Link to={to} className="processing-row glass">
-          {body}
-        </Link>
-      </li>
+  // The summary is the one-tap link when there is somewhere to go; buttons are siblings, never inside it.
+  const head =
+    to && !state.details ? (
+      <Link to={to} className="processing-row__link">
+        {inner}
+      </Link>
+    ) : (
+      <div className="processing-row__link">{inner}</div>
     )
-  }
   return (
-    <li className="processing-row glass">
-      {body}
-      {retry}
+    <li className="processing-row processing-row--stack glass">
+      <div className="processing-row__top">
+        {head}
+        {retry}
+      </div>
+      {canExpand && (
+        <button
+          type="button"
+          className="btn btn-ghost processing-row__toggle"
+          aria-expanded={open}
+          aria-controls={detailsId}
+          aria-label={`${open ? 'Hide' : 'Show'} what was read from ${task.summary}`}
+          onClick={() => setOpen((v) => !v)}
+        >
+          {open ? 'Hide what was read' : 'What was read'}
+        </button>
+      )}
+      {open && <Details task={task} id={detailsId} shownText={state.text} />}
+      {open && actions.length > 0 && (
+        <div className="processing-row__actions">
+          {actions.includes('to_review') && (
+            <button type="button" className="btn btn-ghost" disabled={busy}
+              aria-label={`Send ${task.summary} to Review`}
+              onClick={() => onAction('to_review', task)}
+            >
+              Send to Review
+            </button>
+          )}
+          {actions.includes('reprocess') && (
+            <button type="button" className="btn btn-ghost" disabled={busy}
+              aria-label={`Process ${task.summary} again`}
+              onClick={() => onAction('reprocess', task)}
+            >
+              Process again
+            </button>
+          )}
+          {actions.includes('add_account') && task.add_account_last_four && (
+            <Link className="btn btn-ghost" to={`/accounts?last_four=${encodeURIComponent(task.add_account_last_four)}`}>
+              Add account ending {task.add_account_last_four}
+            </Link>
+          )}
+        </div>
+      )}
     </li>
   )
 }
@@ -211,6 +298,20 @@ export default function Processing() {
     }
   }, [working, load])
 
+  async function handleAction(kind, task) {
+    setRetrying(task.id)
+    try {
+      const next = kind === 'to_review' ? await sendAiTaskToReview(task.id) : await reprocessAiTask(task.id)
+      setTasks((list) => list.map((t) => (t.id === task.id ? next : t)))
+      getAiStatus().then(setStatus).catch(() => {})
+      toast.success(kind === 'to_review' ? 'Sent to Review' : 'Queued again')
+    } catch (err) {
+      toast.fromError(err, 'Could not do that.')
+    } finally {
+      setRetrying(null)
+    }
+  }
+
   async function handleRetry(id) {
     setRetrying(id)
     try {
@@ -268,7 +369,7 @@ export default function Processing() {
       {shown.length > 0 && (
         <ul className="processing-list">
           {shown.map((t) => (
-            <Row key={t.id} task={t} onRetry={handleRetry} busy={retrying === t.id} />
+            <Row key={t.id} task={t} onRetry={handleRetry} onAction={handleAction} busy={retrying === t.id} />
           ))}
         </ul>
       )}

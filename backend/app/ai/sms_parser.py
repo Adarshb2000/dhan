@@ -65,6 +65,12 @@ PATTERNS: list[tuple[str, str, re.Pattern]] = [
     ("icici", "credit", _p(
         rf"ICICI Bank\s+(?:Acct|Account|a/c)\s*{_ACC}\s+credited\s+(?:for|with)\s+{_CUR}\s*{_AMT}"
         rf"\s+on\s+{_DATE}(?:[;.]?\s*Info:\s*(?P<merchant>.+?)(?=\.(?:\s|$)|\s*$)|\s+from\s+(?P<merchant2>.+?)(?=\.(?:\s|$)|\s*$))?")),
+    # ICICI credit card: "INR 1,250.00 spent using ICICI Bank Card XX3005 on 08-Dec-26 on AMAZON. Avl Limit: ..."
+    # and "Rs 25,219.00 spent on ICICI Bank Card XX3005 on 08-Dec-26 at MERCHANT. Avl Lmt: ...". The merchant
+    # stops at the sentence end, so "SMS BLOCK 3005" in the footer is never read as a card number.
+    ("icici", "debit", _p(
+        rf"{_CUR}\s*{_AMT}\s+spent\s+(?:using|on)\s+ICICI Bank\s+(?:Credit\s+)?Card\s*{_ACC}\s+on\s+{_DATE}"
+        rf"(?:\s+(?:at|on)\s+(?P<merchant>.+?)(?=\.(?:\s|$)|\s+Avl|\s*$))?")),
     # Axis
     ("axis", "debit", _p(
         rf"{_CUR}\s*{_AMT}\s+debited\s+from\s+a/c\s*(?:no\.?\s*)?{_ACC}\s+on\s+{_DATE}(?:{_TIME})?"

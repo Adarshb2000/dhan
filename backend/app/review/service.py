@@ -730,7 +730,8 @@ async def unmerge_task(session: AsyncSession, user_id: uuid.UUID, task_id: uuid.
         parsed = dict(task.parsed_result or {})
         if task.linked_transaction_id is None:  # a reverse merge restored the receipt's own transaction instead
             parsed["unlinked_reason"] = "unmerged"
-        parsed.pop("dismissed", None)
+        for key in ("dismissed", "dismissed_by", "dismiss_reason"):
+            parsed.pop(key, None)
         task.parsed_result = parsed
         await session.commit()
     except BaseException:
@@ -755,6 +756,8 @@ async def dismiss_task(session: AsyncSession, user_id: uuid.UUID, task_id: uuid.
             return schemas.ActionResult(task_id=task_id, transaction=None)
         parsed["dismissed"] = True
         parsed["dismissed_at"] = _iso_now()
+        parsed["dismissed_by"] = "user"
+        parsed["dismiss_reason"] = "user"
         task.parsed_result = parsed
         await session.commit()
     except BaseException:

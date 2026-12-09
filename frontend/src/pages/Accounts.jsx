@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { deleteAccount, listAccounts } from '../api/accounts.js'
 import AccountCard from '../components/accounts/AccountCard.jsx'
 import AccountForm from '../components/accounts/AccountForm.jsx'
@@ -16,7 +17,10 @@ export default function Accounts() {
   const defaultCurrency = user?.default_currency || 'INR'
   const [accounts, setAccounts] = useState(null)
   const [error, setError] = useState('')
-  const [showForm, setShowForm] = useState(false)
+  // Processing links here with ?last_four=NNNN to add the account a message was meant for.
+  const [searchParams, setSearchParams] = useSearchParams()
+  const prefill = /^\d{4}$/.test(searchParams.get('last_four') || '') ? searchParams.get('last_four') : ''
+  const [showForm, setShowForm] = useState(Boolean(prefill))
   const [editing, setEditing] = useState(null)
 
   const toast = useToast()
@@ -111,14 +115,17 @@ export default function Accounts() {
       {(showForm || editing) && (
         <AccountForm
           account={editing || undefined}
+          initialLastFour={editing ? '' : prefill}
           onClose={() => {
             setShowForm(false)
             setEditing(null)
+            if (prefill) setSearchParams({}, { replace: true })
           }}
           onSaved={() => {
             toast.success(editing ? 'Account saved' : 'Account added')
             setShowForm(false)
             setEditing(null)
+            if (prefill) setSearchParams({}, { replace: true })
             load()
           }}
         />

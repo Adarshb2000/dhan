@@ -14,9 +14,9 @@ const EMPTY_FORM = {
   icon: '',
 }
 
-export default function AccountForm({ account, onClose, onSaved }) {
+export default function AccountForm({ account, initialLastFour = '', onClose, onSaved }) {
   const isEdit = Boolean(account)
-  const [form, setForm] = useState(EMPTY_FORM)
+  const [form, setForm] = useState({ ...EMPTY_FORM, last_four_digits: initialLastFour })
   const [error, setError] = useState('')
   const [submitting, setSubmitting] = useState(false)
 

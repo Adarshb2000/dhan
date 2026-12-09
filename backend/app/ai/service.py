@@ -745,11 +745,19 @@ def is_otp_message(text: str) -> bool:
     )
 
 
-def _dismiss(result: dict) -> None:
-    """Auto-dismiss: the task completes as not_transaction and never reaches Review."""
+def moved_money(text: str) -> bool:
+    """A currency amount AND a word saying money moved. Such a message is never dismissed automatically."""
+    return _AMOUNT.search(text) is not None and _MONEY_MOVED.search(text) is not None
+
+
+def _dismiss(result: dict, reason: str) -> None:
+    """Auto-dismiss: the task completes as not_transaction and never reaches Review.
+    ``reason`` (otp | not_transaction) and ``dismissed_by`` tell the Processing page who and why."""
     result["unlinked_reason"] = "not_transaction"
     result["dismissed"] = True
     result["dismissed_at"] = datetime.now(timezone.utc).isoformat()
+    result["dismissed_by"] = "auto"
+    result["dismiss_reason"] = reason
 
 
 async def _process_message(
@@ -783,7 +791,7 @@ async def _process_message(
             parsed.attachments = attachments
             parsed.has_receipt_attachment = any(is_receipt_attachment(a) for a in attachments)
         result = parsed.to_dict()
-        _dismiss(result)
+        _dismiss(result, "otp")
         return result, 0.0, None
 
     if task.type == "sms":
@@ -799,10 +807,15 @@ async def _process_message(
 
     def unlinked(reason: str) -> tuple[dict, float, None]:
         if model_says_no and reason in ("missing_amount", "no_account_match", "ambiguous_account_match"):
-            # Fail safe: the model's "not a transaction" only dismisses when there is nothing
-            # to book (no amount, or no account to book it on). Otherwise the user decides.
-            _dismiss(result)
-            return result, confidence, None
+            # Fail safe: the model's "not a transaction" only dismisses when there is nothing to book AND the
+            # text does not say money moved against a card or account (an amount, a word like "spent" AND a
+            # last four digits). A promo ("Rs 500 cashback credited") has no card reference. Such a message goes to
+            # Review with its real reason, so the user decides; the model's doubt is recorded.
+            if not (moved_money(raw_description) and parsed.last_four):
+                _dismiss(result, "not_transaction")
+                return result, confidence, None
+        if model_says_no:
+            result["model_said_not_transaction"] = True
         result["unlinked_reason"] = reason
         return result, confidence, None
 

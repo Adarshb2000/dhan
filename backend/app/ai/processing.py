@@ -5,12 +5,13 @@ receipt: filename; typed email: subject). Mail from the Inbox is sealed, so it s
 """
 
 import asyncio
+import logging
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
 
 import httpx
-from sqlalchemy import func, select, update
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.dialects.postgresql import array, insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,16 +19,19 @@ from app.ai import service
 from app.ai.wake_retry import is_local_server
 from app.config import settings
 from app.mail import service as mail_service
-from app.models import AITask, InboxMessage, JobRun, Receipt, StatementImport, Transaction
-from app.review.service import task_outcome
+from app.models import Account, AITask, InboxMessage, JobRun, Receipt, StatementImport, Transaction
+from app.review.service import REASON_TEXT, task_outcome
 
 SMS_PREVIEW = 80
 RETRY_LIMIT = 30
 RETRY_WINDOW = timedelta(hours=1)
+RECHECK_CAP = 200
+RECHECK_DAYS = 90
 HEALTH_TTL = 15.0
 HEALTH_TIMEOUT = httpx.Timeout(2.0, connect=1.0)
 HEALTH_OVERALL = 3.0
 _health_lock = asyncio.Lock()
+logger = logging.getLogger(__name__)
 
 
 class RetryError(Exception):
@@ -40,6 +44,10 @@ class NotRetryable(RetryError):
 
 class RetryLimited(RetryError):
     """Too many retries this hour (429)."""
+
+
+class NotOverridable(RetryError):
+    """The task cannot be sent to Review or processed again (409)."""
 
 
 def failure_reason(raw: str | None) -> str:
@@ -55,6 +63,145 @@ def failure_reason(raw: str | None) -> str:
     if any("timeout" in n.lower() or n == "TimeoutError" for n in names) or "timed out" in text:
         return "The model took too long."
     return "Could not read it."
+
+
+# ------------------------------------------------------------------ what was read, and what the user may do
+
+# Parsed fields shown in the details view. Never the message body, a mail's sealed content or OCR text.
+_DETAIL_FIELDS = ("amount", "type", "last_four", "merchant", "date", "currency", "source")
+_RECEIPT_DETAIL_FIELDS = {"total_amount": "amount", "store_name": "merchant", "date": "date", "currency": "currency"}
+
+
+def _account_added(parsed: dict, accounts: frozenset) -> bool:
+    """The message waits for an account ending in its last four, and one exists now."""
+    if parsed.get("last_four") not in accounts:
+        return False
+    if parsed.get("dismissed") is True:
+        return parsed.get("dismissed_by") == "auto" and parsed.get("dismiss_reason") == "not_transaction"
+    return parsed.get("unlinked_reason") == "no_account_match"
+
+
+def _tx_deleted(task: AITask, outcome: str | None) -> bool:
+    """A read amount, nothing unlinked, no transaction: the user deleted the transaction this made (FK SET NULL)."""
+    parsed = task.parsed_result or {}
+    return (
+        outcome == "none"
+        and task.type in ("sms", "email")
+        and parsed.get("amount") is not None
+        and not parsed.get("unlinked_reason")
+        and parsed.get("dismissed") is not True
+    )
+
+
+def outcome_reason(task: AITask, outcome: str | None, accounts: frozenset = frozenset()) -> str | None:
+    """Why a finished message ended where it did, in plain words. None for failures (see failure_reason),
+    statement pages and anything still waiting."""
+    if task.status != "completed" or task.type == "statement_page" or outcome is None:
+        return None
+    parsed = task.parsed_result or {}
+    if outcome in ("dismissed", "review") and _account_added(parsed, accounts):
+        return (
+            f"An account ending {parsed['last_four']} was added later. Process again, or create it in Review."
+        )
+    if _tx_deleted(task, outcome):
+        return "Its transaction was deleted"
+    if outcome == "dismissed":
+        if parsed.get("dismissed_by") == "user":
+            return "Dismissed by you"
+        if parsed.get("dismiss_reason") == "otp":
+            return "OTP message, no money moved"
+        if parsed.get("dismissed_by") == "auto":
+            return "The model judged it not a transaction"
+        return "Dismissed in Review"  # a row from before who/why was recorded
+    last_four = parsed.get("last_four")
+    reason = parsed.get("unlinked_reason")
+    if outcome == "review" and reason:
+        if reason == "no_account_match":
+            text = f"No account ends in {last_four}" if last_four else "No account number was found in the message"
+        elif reason == "ambiguous_account_match":
+            text = f"More than one account ends in {last_four}" if last_four else REASON_TEXT[reason].rstrip(".")
+        else:
+            text = REASON_TEXT.get(reason, "Needs a look in Review").rstrip(".")
+        return text + ("; the model doubted it was a transaction" if parsed.get("model_said_not_transaction") else "")
+    if parsed.get("model_said_not_transaction") and outcome in ("transaction", "review"):
+        return "The model doubted it was a transaction, so it waits for your check"
+    return None
+
+
+def _details(task: AITask, reason: str | None) -> dict | None:
+    """Parsed fields only. A whitelist, so no body, subject, attachment name, path or OCR text can leak."""
+    if task.status != "completed" or task.type == "statement_page":
+        return None
+    parsed = task.parsed_result or {}
+    out: dict = {}
+    if task.type == "receipt":
+        for key, name in _RECEIPT_DETAIL_FIELDS.items():
+            if parsed.get(key) is not None:
+                out[name] = parsed[key]
+    else:
+        for key in _DETAIL_FIELDS:
+            if parsed.get(key) is not None:
+                out[key] = parsed[key]
+    if task.confidence is not None and parsed.get("dismiss_reason") != "otp":
+        out["confidence"] = float(task.confidence)
+    if parsed.get("dismissed_by"):
+        out["dismissed_by"] = parsed["dismissed_by"]
+    out["reason"] = reason
+    return out
+
+
+_CHAINED_KEYS = ("receipt_task_ids", "investment_document", "holdings_statement")
+
+
+def _has_chained_work(parsed: dict) -> bool:
+    return any(parsed.get(k) for k in _CHAINED_KEYS)
+
+
+def can_to_review(task: AITask, outcome: str | None) -> bool:
+    return (
+        task.type in ("sms", "email")
+        and (task.parsed_result or {}).get("dismiss_reason") != "otp"
+        and task.status == "completed"
+        and task.linked_transaction_id is None
+        and task.matched_transaction_id is None
+        and outcome in ("dismissed", "none")
+    )
+
+
+def can_reprocess(task: AITask, outcome: str | None) -> bool:
+    return (
+        task.type in ("sms", "email")
+        and (task.parsed_result or {}).get("dismiss_reason") != "otp"
+        and not _tx_deleted(task, outcome)
+        and task.status == "completed"
+        and task.linked_transaction_id is None
+        and task.matched_transaction_id is None
+        and task.raw_input is not None
+        and outcome in ("dismissed", "none", "review")
+        and not _has_chained_work(task.parsed_result or {})
+    )
+
+
+def _actions(task: AITask, outcome: str | None, accounts: frozenset = frozenset()) -> list[str]:
+    actions = []
+    if can_to_review(task, outcome):
+        actions.append("to_review")
+    if can_reprocess(task, outcome):
+        actions.append("reprocess")
+    parsed = task.parsed_result or {}
+    if (
+        task.type in ("sms", "email")
+        and task.status == "completed"
+        and task.linked_transaction_id is None
+        and parsed.get("last_four")
+        and parsed["last_four"] not in accounts
+        and (
+            parsed.get("unlinked_reason") == "no_account_match"
+            or (parsed.get("dismissed_by") == "auto" and parsed.get("dismiss_reason") == "not_transaction")
+        )
+    ):
+        actions.append("add_account")
+    return actions
 
 
 def _short(text: str, limit: int = SMS_PREVIEW) -> str:
@@ -159,6 +306,18 @@ async def decorate(session: AsyncSession, user_id: uuid.UUID, tasks: list[AITask
         tx_status = {i: s for i, s in rows}
     done = [t for t in tasks if t.status == "completed"]
     locked = await mail_service.locked_receipt_task_ids(session, user_id, done)
+    accounts = frozenset(
+        (
+            await session.execute(
+                select(Account.last_four_digits).where(
+                    Account.user_id == user_id,
+                    Account.type != "splits",
+                    Account.is_active.is_(True),
+                    Account.last_four_digits.is_not(None),
+                )
+            )
+        ).scalars()
+    )
     out = []
     for t in tasks:
         receipt = receipts.get(t.id)
@@ -166,6 +325,8 @@ async def decorate(session: AsyncSession, user_id: uuid.UUID, tasks: list[AITask
         outcome = task_outcome(
             t, needs_password=needs_pw, tx_confirmed=tx_status.get(t.linked_transaction_id, "confirmed") == "confirmed"
         )
+        reason = outcome_reason(t, outcome, accounts)
+        actions = _actions(t, outcome, accounts)
         out.append(
             {
                 "id": t.id,
@@ -184,7 +345,10 @@ async def decorate(session: AsyncSession, user_id: uuid.UUID, tasks: list[AITask
                     t.id in inbox,
                     str(t.id) in chained,
                 ),
-                "reason": failure_reason(t.error_message) if t.status == "failed" else None,
+                "reason": failure_reason(t.error_message) if t.status == "failed" else reason,
+                "details": _details(t, reason or ("Nothing in it looked like a transaction" if outcome == "none" else None)),
+                "actions": actions,
+                "add_account_last_four": (t.parsed_result or {}).get("last_four") if "add_account" in actions else None,
                 "outcome": outcome,
                 "stage": _stage(t),
                 "transaction_id": t.linked_transaction_id or t.matched_transaction_id,
@@ -266,6 +430,117 @@ async def retry_task(session: AsyncSession, user_id: uuid.UUID, task_id: uuid.UU
         )
     await session.commit()
     return (await decorate(session, user_id, [task]))[0]
+
+
+# ------------------------------------------------------------------ overrides
+
+
+async def _lock_overridable(session: AsyncSession, user_id: uuid.UUID, task_id: uuid.UUID) -> AITask:
+    task = (
+        await session.execute(select(AITask).where(AITask.id == task_id, AITask.user_id == user_id).with_for_update())
+    ).scalar_one_or_none()
+    if task is None:
+        raise service.AITaskNotFound("Task not found")
+    return task
+
+
+async def _outcome_of(session: AsyncSession, user_id: uuid.UUID, task: AITask) -> str | None:
+    return (await decorate(session, user_id, [task]))[0]["outcome"]
+
+
+_DISMISS_KEYS = ("dismissed", "dismissed_at", "dismissed_by", "dismiss_reason")
+
+
+async def send_to_review(session: AsyncSession, user_id: uuid.UUID, task_id: uuid.UUID) -> dict:
+    """Undo a dismissal (or surface a 'no transaction found' message): it appears in Review as unlinked, where
+    the user picks the account. Only the task row changes."""
+    task = await _lock_overridable(session, user_id, task_id)
+    if not can_to_review(task, await _outcome_of(session, user_id, task)):
+        await session.rollback()
+        raise NotOverridable("This item cannot be sent to Review")
+    parsed = {k: v for k, v in (task.parsed_result or {}).items() if k not in _DISMISS_KEYS}
+    parsed.setdefault("unlinked_reason", "not_transaction")
+    if parsed.get("last_four"):  # Review should say what is really missing, and recheck can pick it up
+        _, why = await service._match_account(session, user_id, parsed["last_four"])
+        if why is not None:
+            parsed["unlinked_reason"] = why
+    task.parsed_result = parsed
+    await session.commit()
+    return (await decorate(session, user_id, [task]))[0]
+
+
+_REQUEUE = dict(
+    status="queued", model="text", parsed_result=None, confidence=None, error_message=None, claimed_by=None,
+    processed_at=None, ocr_text=None,
+)
+
+
+async def reprocess_task(session: AsyncSession, user_id: uuid.UUID, task_id: uuid.UUID) -> dict:
+    """Run a finished SMS/email through the pipeline again from its stored input. Priority stays as it was.
+    Same hourly limit as retry. Refused when it already has a transaction, or the input was erased."""
+    task = await _lock_overridable(session, user_id, task_id)
+    if not can_reprocess(task, await _outcome_of(session, user_id, task)):
+        await session.rollback()
+        raise NotOverridable("This item cannot be processed again")
+    if not await _claim_retry_slot(session, user_id, datetime.now(timezone.utc)):
+        await session.rollback()
+        raise RetryLimited("Too many retries. Try again later.")
+    for key, value in _REQUEUE.items():
+        setattr(task, key, value)
+    task.queued_at = datetime.now(timezone.utc)
+    await session.commit()
+    return (await decorate(session, user_id, [task]))[0]
+
+
+async def recheck_unmatched(session: AsyncSession, user_id: uuid.UUID, last_four: str | None) -> int:
+    """An account now ends in ``last_four``: requeue the user's SMS/email from the last 90 days that found no
+    account for it (including ones dismissed automatically because of that). Bounded, idempotent (a requeued
+    task is no longer completed), priority 1 so live work goes first. Never raises: the account save already
+    committed and must not fail because of this."""
+    if not last_four:
+        return 0
+    try:
+        parsed = AITask.parsed_result
+        dismissed = parsed["dismissed"].as_boolean().is_(True)
+        not_dismissed = parsed["dismissed"].as_boolean().is_not(True)
+        eligible = or_(
+            and_(not_dismissed, parsed["unlinked_reason"].astext == "no_account_match"),
+            and_(dismissed, parsed["dismissed_by"].astext == "auto", parsed["dismiss_reason"].astext == "not_transaction"),
+            and_(dismissed, parsed["dismissed_by"].astext.is_(None), parsed["unlinked_reason"].astext == "not_transaction"),
+        )
+        since = datetime.now(timezone.utc) - timedelta(days=RECHECK_DAYS)
+        ids = (
+            await session.execute(
+                select(AITask.id)
+                .where(
+                    AITask.user_id == user_id,
+                    AITask.type.in_(("sms", "email")),
+                    AITask.status == "completed",
+                    AITask.linked_transaction_id.is_(None),
+                    AITask.matched_transaction_id.is_(None),
+                    AITask.raw_input.is_not(None),
+                    ~or_(*(parsed.has_key(k) for k in _CHAINED_KEYS)),
+                    AITask.created_at >= since,
+                    parsed["last_four"].astext == last_four,
+                    eligible,
+                )
+                .order_by(AITask.created_at.desc())
+                .limit(RECHECK_CAP)
+                .with_for_update(skip_locked=True)
+            )
+        ).scalars().all()
+        if ids:
+            await session.execute(
+                update(AITask)
+                .where(AITask.id.in_(ids), AITask.user_id == user_id, AITask.status == "completed")
+                .values(**_REQUEUE, priority=1, queued_at=func.now())
+            )
+        await session.commit()
+        return len(ids)
+    except Exception:  # noqa: BLE001 - a recheck is a convenience; the account save already committed
+        logger.warning("recheck of unmatched messages failed", exc_info=True)
+        await session.rollback()
+        return 0
 
 
 # ------------------------------------------------------------------ status

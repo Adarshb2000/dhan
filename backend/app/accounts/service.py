@@ -158,6 +158,14 @@ async def list_accounts(
     return list(result.scalars().all())
 
 
+async def _recheck_messages(session: AsyncSession, user_id: uuid.UUID, account_type: str, last_four: str | None) -> None:
+    """Messages that found no account ending in these digits get another go. Never fails the account save."""
+    if last_four and account_type != "splits":
+        from app.ai.processing import recheck_unmatched  # noqa: PLC0415 - ai.processing imports review, which imports accounts
+
+        await recheck_unmatched(session, user_id, last_four)
+
+
 async def create_account(session: AsyncSession, user_id: uuid.UUID, data: AccountCreate) -> Account:
     account = Account(
         user_id=user_id,
@@ -171,6 +179,7 @@ async def create_account(session: AsyncSession, user_id: uuid.UUID, data: Accoun
     )
     session.add(account)
     await session.commit()
+    await _recheck_messages(session, user_id, account.type, account.last_four_digits)
     await session.refresh(account)
     return account
 
@@ -210,9 +219,12 @@ async def update_account(
         ).scalar_one()
         if held:
             raise AccountValidationError("A brokerage account with holdings cannot change type")
+    previous_last_four = account.last_four_digits
     for field, value in updates.items():
         setattr(account, field, value)
     await session.commit()
+    if account.last_four_digits != previous_last_four:
+        await _recheck_messages(session, user_id, account.type, account.last_four_digits)
     await session.refresh(account)
     return account
 

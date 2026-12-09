@@ -56,7 +56,10 @@ class AITaskItem(AITaskOut):
     outcome: Literal["transaction", "review", "merged", "receipts", "needs_password", "dismissed", "failed", "statement", "none"] | None
     transaction_id: uuid.UUID | None
     stage: Literal["ocr", "text"] | None = None  # a queued receipt: waiting to be read / read, waiting for the text model
-    reason: str | None = None  # plain-words cause of a failure; error_message keeps the raw text
+    reason: str | None = None  # plain-words cause of a failure or of where a finished message ended up
+    details: dict | None = None  # parsed fields only; never a body, sealed mail content or OCR text
+    actions: list[Literal["to_review", "reprocess", "add_account"]] = Field(default_factory=list)
+    add_account_last_four: str | None = None
 
 
 class AIStatusOut(BaseModel):

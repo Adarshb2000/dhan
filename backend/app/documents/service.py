@@ -293,6 +293,8 @@ async def discard_receipt(session: AsyncSession, user_id: uuid.UUID, task_id: uu
         **(task.parsed_result or {}),
         "dismissed": True,
         "dismissed_at": datetime.now(timezone.utc).isoformat(),
+        "dismissed_by": "user",
+        "dismiss_reason": "user",
     }
     await session.commit()
     if stored:
