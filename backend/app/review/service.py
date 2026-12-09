@@ -13,7 +13,7 @@ import uuid
 from datetime import date as Date, datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
-from sqlalchemy import DateTime, and_, cast, exists, func, or_, select
+from sqlalchemy import DateTime, and_, cast, delete, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai import transaction_matcher as matcher
@@ -82,12 +82,26 @@ def _reason(task: AITask) -> str | None:
     return None
 
 
+def _reverse_potential(task: AITask) -> bool:
+    """A receipt that made its own transaction and was then flagged as a possible match for a LATER
+    bank transaction (Phase 17.3). It keeps its own link until the user merges or dismisses. Only the
+    explicit ``merge.reverse`` marker (written by ``reverse_link``) says so; ``create_from_task`` clears it."""
+    merge = (task.parsed_result or {}).get("merge") or {}
+    return (
+        task.type == "receipt"
+        and task.linked_transaction_id is not None
+        and task.matched_transaction_id is not None
+        and merge.get("reverse") is True
+        and merge.get("merged") is False
+    )
+
+
 def _classify(task: AITask) -> str | None:
     """'potential' | 'unlinked' | 'merged' | None (not a review item)."""
     if task.status != "completed":
         return None
     parsed = task.parsed_result or {}
-    if parsed.get("dismissed") is True or task.linked_transaction_id is not None:
+    if parsed.get("dismissed") is True or (task.linked_transaction_id is not None and not _reverse_potential(task)):
         return None
     merge = parsed.get("merge") or {}
     if _reason(task):
@@ -114,6 +128,8 @@ def task_outcome(task: AITask, *, needs_password: bool = False, tx_confirmed: bo
     if (task.parsed_result or {}).get("dismissed") is True:
         return "dismissed"
     if task.linked_transaction_id is not None:
+        if _classify(task) == "potential":  # a receipt waiting to be merged into a later bank transaction
+            return "review"
         return "transaction" if tx_confirmed else "review"
     if task.type == "email" and (task.parsed_result or {}).get("receipt_task_ids"):
         return "receipts"
@@ -125,11 +141,24 @@ def task_outcome(task: AITask, *, needs_password: bool = False, tx_confirmed: bo
     return "none"
 
 
-def _task_conditions(user_id: uuid.UUID) -> list:
+def _task_conditions(user_id: uuid.UUID, *, linked_ok: bool = False) -> list:
     return [
         AITask.user_id == user_id,
         AITask.status == "completed",
-        AITask.linked_transaction_id.is_(None),
+        # linked_ok: a receipt whose own transaction is flagged as a possible match for a later one
+        or_(
+            AITask.linked_transaction_id.is_(None),
+            and_(
+                AITask.parsed_result["merge"]["reverse"].as_boolean().is_(True),
+                exists().where(
+                    Transaction.id == AITask.linked_transaction_id,
+                    Transaction.ai_source == "receipt",
+                    Transaction.ai_task_id == AITask.id,
+                ),
+            ),
+        )
+        if linked_ok
+        else AITask.linked_transaction_id.is_(None),
         AITask.parsed_result["dismissed"].as_boolean().is_not(True),
         # a locked receipt waits in "Needs a password", not here
         ~exists().where(Receipt.ai_task_id == AITask.id, Receipt.needs_password.is_(True)),
@@ -144,7 +173,7 @@ def _task_conditions(user_id: uuid.UUID) -> list:
 
 def _potential_where(user_id: uuid.UUID) -> list:
     return [
-        *_task_conditions(user_id),
+        *_task_conditions(user_id, linked_ok=True),
         AITask.type == "receipt",
         AITask.matched_transaction_id.is_not(None),
         AITask.parsed_result["merge"]["merged"].as_boolean().is_(False),
@@ -171,7 +200,18 @@ def _unlinked_where(user_id: uuid.UUID) -> list:
 
 
 def _pending_tx_where(user_id: uuid.UUID) -> list:
-    return [Transaction.user_id == user_id, Transaction.status == "pending_review"]
+    # A receipt's own transaction that waits as a reverse possible match is acted on from that card only.
+    reverse_waiting = exists().where(
+        AITask.linked_transaction_id == Transaction.id,
+        AITask.user_id == Transaction.user_id,
+        AITask.status == "completed",
+        AITask.type == "receipt",
+        AITask.matched_transaction_id.is_not(None),
+        AITask.parsed_result["merge"]["reverse"].as_boolean().is_(True),
+        AITask.parsed_result["merge"]["merged"].as_boolean().is_(False),
+        AITask.parsed_result["dismissed"].as_boolean().is_not(True),
+    )
+    return [Transaction.user_id == user_id, Transaction.status == "pending_review", ~reverse_waiting]
 
 
 # ------------------------------------------------------------------ read side
@@ -607,10 +647,70 @@ async def merge_task(session: AsyncSession, user_id: uuid.UUID, task_id: uuid.UU
         currency = (task.parsed_result or {}).get("currency")
         if currency and currency != target.currency:
             raise ReviewConflict("Receipt currency differs from the transaction")
+        own = None
+        if _reverse_potential(task):
+            own = (
+                await session.execute(
+                    select(Transaction)
+                    .where(
+                        Transaction.id == task.linked_transaction_id,
+                        Transaction.user_id == user_id,
+                        Transaction.ai_source == "receipt",
+                        Transaction.ai_task_id == task.id,
+                    )
+                    .with_for_update()
+                    .execution_options(populate_existing=True)
+                )
+            ).scalar_one_or_none()
+            if own is None or own.id == target.id:
+                raise ReviewConflict("The receipt's own transaction is missing")
+        items = None
+        if own is not None:
+            if (await session.execute(select(exists().where(Split.transaction_id == own.id)))).scalar_one():
+                raise ReviewConflict("The receipt's transaction has splits")  # deleting it would drop them
+            # The user's current version of the receipt transaction wins over the parsed items.
+            items = [
+                {"category_id": str(c.category_id), "amount": str(c.amount), "description": c.description}
+                for c in await tx_service._components_for(session, own.id)
+                if c.category_id is not None
+            ]
         try:
-            await matcher.merge_receipt_into(session, task, target, auto=False)
+            await matcher.merge_receipt_into(session, task, target, auto=False, items=items)
         except matcher.MergeConflict as exc:
             raise ReviewConflict(str(exc)) from exc
+        if own is not None:
+            own_id = own.id
+            parsed = dict(task.parsed_result or {})
+            record = {
+                **parsed["merge"],
+                "reverse": True,
+                "replaced_transaction_id": str(own_id),
+                "own_snapshot": await matcher.snapshot_transaction(session, own),
+            }
+            # Carry what the user added to the receipt transaction onto the bank transaction.
+            have = set(
+                (await session.execute(select(TransactionTag.tag_id).where(TransactionTag.transaction_id == target.id))).scalars()
+            )
+            carried = [
+                t
+                for t in (await session.execute(select(TransactionTag.tag_id).where(TransactionTag.transaction_id == own_id))).scalars()
+                if t not in have
+            ]
+            for tag_id in carried:
+                session.add(TransactionTag(transaction_id=target.id, tag_id=tag_id))
+            if carried:
+                record["carried_tag_ids"] = [str(t) for t in carried]
+            if own.notes:
+                record["previous_notes"] = target.notes
+                target.notes = f"{target.notes}\n{own.notes}" if target.notes else own.notes
+                record["notes_after"] = target.notes
+            parsed["merge"] = record
+            task.parsed_result = parsed
+            # The bank transaction is the one kept: the receipt's own copy goes in the same commit.
+            task.linked_transaction_id = None
+            await session.flush()
+            await session.execute(delete(Transaction).where(Transaction.id == own_id, Transaction.user_id == user_id))
+            session.expunge(own)
         await session.commit()
     except BaseException:
         await session.rollback()
@@ -628,7 +728,8 @@ async def unmerge_task(session: AsyncSession, user_id: uuid.UUID, task_id: uuid.
         except matcher.MergeConflict as exc:
             raise ReviewConflict(str(exc)) from exc
         parsed = dict(task.parsed_result or {})
-        parsed["unlinked_reason"] = "unmerged"
+        if task.linked_transaction_id is None:  # a reverse merge restored the receipt's own transaction instead
+            parsed["unlinked_reason"] = "unmerged"
         parsed.pop("dismissed", None)
         task.parsed_result = parsed
         await session.commit()
@@ -645,6 +746,13 @@ async def dismiss_task(session: AsyncSession, user_id: uuid.UUID, task_id: uuid.
         if _classify(task) not in ("potential", "unlinked"):
             raise ReviewConflict("Task is not awaiting review")
         parsed = dict(task.parsed_result or {})
+        if _reverse_potential(task):
+            # It still has its own transaction: forget the possible match and go back to a plain linked receipt.
+            parsed.pop("merge", None)
+            task.parsed_result = parsed
+            task.matched_transaction_id = None
+            await session.commit()
+            return schemas.ActionResult(task_id=task_id, transaction=None)
         parsed["dismissed"] = True
         parsed["dismissed_at"] = _iso_now()
         task.parsed_result = parsed
@@ -730,6 +838,8 @@ async def create_from_task(
         await _refuse_locked(session, task)
         if _classify(task) not in ("potential", "unlinked"):
             raise ReviewConflict("Task is not awaiting review")
+        if task.linked_transaction_id is not None:
+            raise ReviewConflict("This receipt already has its own transaction")
         account = (
             await session.execute(select(Account).where(Account.id == data.account_id, Account.user_id == user.id))
         ).scalar_one_or_none()
@@ -783,6 +893,9 @@ async def create_from_task(
             commit=False,
         )
         task.linked_transaction_id = tx.id
+        merge = (task.parsed_result or {}).get("merge")
+        if merge and merge.get("reverse"):  # a reverse possible match without its own transaction: now it has one
+            task.parsed_result = {**task.parsed_result, "merge": {k: v for k, v in merge.items() if k != "reverse"}}
         await session.commit()
     except tx_service.TransactionError as exc:  # includes TransactionValidationError
         await session.rollback()

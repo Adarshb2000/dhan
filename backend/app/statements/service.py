@@ -19,11 +19,12 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, inspect as sa_inspect, select, update
 from sqlalchemy.orm import undefer
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.ai import reverse_link
 from app.ai import service as ai_service
 from app.ai.categorizer import load_leaf_paths
 from app.ai.receipt_processor import password_candidates
@@ -803,6 +804,13 @@ async def apply_import(session: AsyncSession, user: User, import_id: uuid.UUID) 
         session.add_all(transactions)
         await session.flush()  # parents first: components reference them
         session.add_all(components)
+        await session.flush()
+        for row, tx in zip(fresh, transactions):
+            if row["direction"] == "debit":
+                if sa_inspect(tx).expired_attributes:  # an earlier failed lookup rolled its savepoint back
+                    await session.refresh(tx)
+                # A receipt that was read before this statement links to the row now (same DB transaction).
+                await reverse_link.link_receipts(session, tx)
     imp.status = "applied"
     imp.cells = []
     stored, imp.file_path = imp.file_path, None

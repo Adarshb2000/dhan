@@ -32,6 +32,7 @@ from app.ai.email_parser import is_receipt_attachment, parse_email
 from app.ai.merchant_rules import CLEARING, account_matches_broker, broker_for_message
 from app.ai.llm.base import LLMProvider
 from app.ai.ocr.base import OCRProvider
+from app.ai import reverse_link
 from app.ai.parsing import ParsedTxn
 from app.ai.receipt_processor import detect_file_type, password_candidates, process_receipt
 from app.ai.schemas import EmailIn, SmsIn
@@ -866,4 +867,10 @@ async def _process_message(
         commit=False,
     )
     result["account_id"] = str(account.id)
-    return result, confidence, tx.id
+    tx_id = tx.id  # read before the lookup: a failed attempt expires loaded objects
+    if is_debit:
+        # A receipt that arrived before this message links to it now, in this same DB transaction.
+        merged = await reverse_link.link_receipts(session, tx)
+        if merged is not None:
+            result["receipt_merged_task_id"] = str(merged)
+    return result, confidence, tx_id

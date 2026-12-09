@@ -508,6 +508,7 @@ async def update_transaction(
             continue
         setattr(tx, field, value)
     tx.exchange_rate = exchange_rate
+    tx.updated_at = func.now()  # components / tags live in other tables: bump explicitly so "edited" is detectable
 
     if components_supplied:
         for row in await _components_for(session, tx.id):

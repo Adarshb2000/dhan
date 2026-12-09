@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.categorizer import DEFAULT_CATEGORY_PATH
 from app.categories.kinds import category_kind
-from app.models import AITask, Category, Split, Transaction, TransactionComponent
+from app.models import Account, AITask, Category, Split, Tag, Transaction, TransactionComponent, TransactionTag
 
 TWO_DP = Decimal("0.01")
 AMOUNT_TOLERANCE = Decimal("0.05")
@@ -191,6 +191,7 @@ async def merge_receipt_into(
     auto: bool = False,
     score: Decimal | None = None,
     fallback_category_id: uuid.UUID | None = None,
+    items: list[dict] | None = None,
 ) -> dict:
     """Replace ``target``'s components with the receipt's categorized items.
 
@@ -229,7 +230,8 @@ async def merge_receipt_into(
             )
         ).scalar_one()
     parsed = dict(task.parsed_result or {})
-    raw_items = parsed.get("items", [])
+    # ``items`` overrides the parsed items (Phase 17.3: the receipt's own, possibly edited, components).
+    raw_items = items if items is not None else parsed.get("items", [])
     wanted = set()
     for i in raw_items:
         try:
@@ -296,6 +298,101 @@ async def merge_receipt_into(
     return record
 
 
+async def snapshot_transaction(session: AsyncSession, tx: Transaction) -> dict:
+    """Everything needed to make a receipt's own transaction exist again (Phase 17.3 undo of a reverse merge)."""
+    comps = (
+        await session.execute(
+            select(TransactionComponent).where(TransactionComponent.transaction_id == tx.id).order_by(TransactionComponent.id)
+        )
+    ).scalars().all()
+    tags = (await session.execute(select(TransactionTag.tag_id).where(TransactionTag.transaction_id == tx.id))).scalars().all()
+    return {
+        "components": [
+            {"category_id": None if c.category_id is None else str(c.category_id), "amount": str(c.amount), "description": c.description}
+            for c in comps
+        ],
+        "tag_ids": [str(t) for t in tags],
+        "notes": tx.notes,
+        "status": tx.status,
+        "date": tx.date.isoformat(),
+        "description": tx.description,
+        "total_amount": str(tx.total_amount),
+        "currency": tx.currency,
+        "exchange_rate": str(tx.exchange_rate),
+        "type": tx.type,
+        "source_account_id": None if tx.source_account_id is None else str(tx.source_account_id),
+        "ai_confidence": None if tx.ai_confidence is None else str(tx.ai_confidence),
+    }
+
+
+async def _restore_own_transaction(session: AsyncSession, task: AITask, snap: dict) -> Transaction | None:
+    """Recreate the receipt's own transaction from ``snap`` (new id). None when its account is gone,
+    inactive or in another currency: create_transaction would refuse those too."""
+    account_id = uuid.UUID(snap["source_account_id"]) if snap.get("source_account_id") else None
+    if account_id is None or (
+        await session.execute(select(Account.id).where(
+            Account.id == account_id, Account.user_id == task.user_id, Account.is_active.is_(True),
+            Account.currency == snap["currency"],
+        ))
+    ).first() is None:
+        return None
+    fallback = (
+        await session.execute(
+            select(Category.id).where(
+                Category.user_id == task.user_id, Category.path == DEFAULT_CATEGORY_PATH, Category.is_leaf.is_(True)
+            )
+        )
+    ).scalar_one_or_none()
+    wanted = {uuid.UUID(c["category_id"]) for c in snap["components"] if c["category_id"]}
+    valid = {
+        cid
+        for cid, path in (
+            await session.execute(
+                select(Category.id, Category.path).where(
+                    Category.id.in_(wanted), Category.user_id == task.user_id, Category.is_leaf.is_(True)
+                )
+            )
+        ).all()
+        if category_kind(path) == "expense"
+    }
+    tx = Transaction(
+        user_id=task.user_id,
+        date=datetime.fromisoformat(snap["date"]),
+        description=snap["description"],
+        total_amount=Decimal(snap["total_amount"]),
+        currency=snap["currency"],
+        exchange_rate=Decimal(snap["exchange_rate"]),
+        type=snap["type"],
+        source_account_id=account_id,
+        notes=snap.get("notes"),
+        status=snap["status"],
+        ai_source="receipt",
+        ai_confidence=None if snap.get("ai_confidence") is None else Decimal(snap["ai_confidence"]),
+        ai_task_id=task.id,
+    )
+    session.add(tx)
+    await session.flush()
+    for c in snap["components"]:
+        cid = uuid.UUID(c["category_id"]) if c["category_id"] else None
+        session.add(
+            TransactionComponent(
+                transaction_id=tx.id,
+                category_id=cid if cid in valid else fallback,  # a leaf deleted since: the same fallback a merge uses
+                amount=Decimal(c["amount"]),
+                description=c["description"],
+            )
+        )
+    wanted_tags = {uuid.UUID(t) for t in snap.get("tag_ids", [])}
+    if wanted_tags:
+        live = (
+            await session.execute(select(Tag.id).where(Tag.id.in_(wanted_tags), Tag.user_id == task.user_id))
+        ).scalars().all()
+        for tag_id in live:  # tags deleted since are skipped
+            session.add(TransactionTag(transaction_id=tx.id, tag_id=tag_id))
+    await session.flush()
+    return tx
+
+
 async def unmerge_receipt(session: AsyncSession, task: AITask) -> Transaction:
     """Undo ``merge_receipt_into`` exactly: previous components and status are
     restored (component ids are new; the content is identical). Flushes only.
@@ -329,6 +426,14 @@ async def unmerge_receipt(session: AsyncSession, task: AITask) -> Transaction:
     }
     if current != set(record.get("added_component_ids", [])):
         raise MergeConflict("Transaction components changed after the merge")
+    # A reverse manual merge carried the receipt transaction's notes and tags over; take them back off.
+    carried = [uuid.UUID(t) for t in record.get("carried_tag_ids", [])]
+    if carried:
+        await session.execute(
+            delete(TransactionTag).where(TransactionTag.transaction_id == target.id, TransactionTag.tag_id.in_(carried))
+        )
+    if "previous_notes" in record and target.notes == record.get("notes_after"):
+        target.notes = record["previous_notes"]
 
     await session.execute(delete(TransactionComponent).where(TransactionComponent.transaction_id == target.id))
     for c in record["previous_components"]:
@@ -341,7 +446,16 @@ async def unmerge_receipt(session: AsyncSession, task: AITask) -> Transaction:
             )
         )
     target.status = record["previous_status"]
-    parsed["merge"] = {"merged": False, "auto": record.get("auto"), "unmerged_at": _iso_now()}
+    restored = None
+    if record.get("reverse") and record.get("own_snapshot"):
+        restored = await _restore_own_transaction(session, task, record["own_snapshot"])
+    if restored is not None:
+        # A true undo: the receipt is its own pending/confirmed transaction again, with no match.
+        parsed.pop("merge", None)
+        task.linked_transaction_id = restored.id
+        task.matched_transaction_id = None
+    else:
+        parsed["merge"] = {"merged": False, "auto": record.get("auto"), "unmerged_at": _iso_now()}
     task.parsed_result = parsed
     await session.flush()
     return target
