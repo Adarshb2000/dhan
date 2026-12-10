@@ -26,7 +26,7 @@ export default function Inbox() {
       <div className="inbox-header">
         <h1 className="section-title">Inbox</h1>
         <div className="inbox-actions">
-          <Link to="/inbox/import" className="btn btn-ghost">
+          <Link to="/sync#mail" className="btn btn-ghost">
             Import old mail
           </Link>
           <Link to="/inbox/connect" className="btn btn-ghost">

@@ -8,8 +8,8 @@ async def test_get_categories_returns_flat_tree_ordered_by_path(client, user_aut
     assert resp.status_code == 200
     cats = resp.json()
 
-    # Registration seeds 1 root + 10 parents + 38 leaves (see auth/seed.py).
-    assert len(cats) == 55
+    # Registration seeds 1 root + 11 parents + 53 leaves + 5 income (see auth/seed.py; Phase 20 added a group and 15 leaves).
+    assert len(cats) == 71
 
     paths = [c["path"] for c in cats]
     assert paths == sorted(paths)
@@ -42,7 +42,7 @@ async def test_get_tags_returns_seeded_tags(client, user_auth):
     resp = await client.get("/tags", headers=user_auth["headers"])
     assert resp.status_code == 200
     tags = resp.json()
-    assert len(tags) == 7
+    assert len(tags) == 17
     assert {t["name"] for t in tags} == {
         "vacation",
         "work",
@@ -51,6 +51,8 @@ async def test_get_tags_returns_seeded_tags(client, user_auth):
         "recurring",
         "reimbursable",
         "impulse",
+        "family", "friends", "office", "festival", "medical",
+        "online", "cash", "trip", "subscription", "weekend",
     }
     for tag in tags:
         assert set(tag.keys()) == {"id", "name", "color"}
@@ -74,7 +76,7 @@ async def test_categories_and_tags_are_scoped_per_user(client, user_auth):
     ids_a = {c["id"] for c in categories_a}
     ids_b = {c["id"] for c in categories_b}
     assert not ids_a & ids_b
-    assert len(ids_a) == len(ids_b) == 55
+    assert len(ids_a) == len(ids_b) == 71
 
     tag_ids_a = {t["id"] for t in (await client.get("/tags", headers=user_auth["headers"])).json()}
     tag_ids_b = {t["id"] for t in tags_b}

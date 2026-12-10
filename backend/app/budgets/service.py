@@ -8,8 +8,8 @@ aggregation query per distinct window (usually one).
 
 import calendar
 import uuid
-from datetime import date, datetime, timedelta
-from decimal import Decimal
+from datetime import date, datetime, timedelta, timezone
+from decimal import ROUND_CEILING, Decimal
 
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,7 +18,7 @@ from sqlalchemy.orm import selectinload
 from app.budgets.schemas import BudgetCreate, BudgetUpdate
 from app.categories.kinds import category_kind
 from app.categories.service import aggregate_net_by_category, limit_band
-from app.models import Budget, BudgetCategory, Category
+from app.models import Budget, BudgetCategory, Category, User
 from app.timeutil import IST, today_ist
 
 ZERO = Decimal("0.00")
@@ -311,3 +311,126 @@ async def delete_budget(
     budget = await _owned_budget(session, user_id, budget_id)
     await session.delete(budget)
     await session.commit()
+
+
+# --------------------------------------------------------------------------- starter budgets (Phase 20.3)
+
+SUGGEST_MONTHS = 3
+SUGGEST_STEP = Decimal("500")
+
+
+def _round_up(amount: Decimal) -> Decimal:
+    """Up to the next multiple of 500 (an exact multiple stays)."""
+    return (amount / SUGGEST_STEP).to_integral_value(rounding=ROUND_CEILING) * SUGGEST_STEP
+
+
+def _last_full_months(today: date) -> list[tuple[date, date]]:
+    """The SUGGEST_MONTHS full calendar months before this one, as inclusive (first, last) days, oldest first."""
+    first_this = today.replace(day=1)
+    months = []
+    for back in range(SUGGEST_MONTHS, 0, -1):
+        first = _add_months(first_this, -back)
+        months.append((first, _add_months(first, 1) - timedelta(days=1)))
+    return months
+
+
+async def suggest(session: AsyncSession, user_id: uuid.UUID, today: date | None = None) -> dict:
+    """Starter budgets from the user's own spending: for each level-1 expense group, the average per month over
+    the last 3 FULL Indian calendar months (a month with no spend counts as 0), rounded UP to the next 500.
+
+    Reads aggregate_net_by_category, so it is exactly what the budgets and the dashboard count: confirmed
+    expenses only, net of what others owe (the user's own share), converted at the transaction's rate. Transfers
+    and casino bets are not expenses, so they never appear. A group with no spend gets no suggestion.
+    ``ready`` is False until there is any spend in those months. A group is ``has_budget`` when an existing
+    budget already covers one of its categories."""
+    months = _last_full_months(today or today_ist())
+    totals: dict[uuid.UUID, Decimal] = {}
+    for first, last in months:
+        for category_id, amount in (await aggregate_net_by_category(session, user_id, first, last)).items():
+            totals[category_id] = totals.get(category_id, ZERO) + amount
+
+    categories = list(
+        (await session.execute(select(Category).where(Category.user_id == user_id, Category.path.like("expenses/%")))).scalars()
+    )
+    groups = {c.path: c for c in categories if c.level == 1}
+    leaves_by_group: dict[str, list[Category]] = {}
+    for c in categories:
+        if c.is_leaf:
+            leaves_by_group.setdefault("/".join(c.path.split("/")[:2]), []).append(c)
+
+    covered = set(
+        (await session.execute(select(BudgetCategory.category_id).join(Budget).where(Budget.user_id == user_id))).scalars()
+    )
+    out = []
+    for path, group in sorted(groups.items(), key=lambda kv: kv[1].sort_order):
+        leaves = leaves_by_group.get(path, [])
+        spent = sum((totals.get(leaf.id, ZERO) for leaf in leaves), ZERO)
+        if spent <= 0:
+            continue
+        average = (spent / SUGGEST_MONTHS).quantize(Decimal("0.01"))
+        out.append(
+            {
+                "group_path": path,
+                "group_name": group.name,
+                "category_ids": [leaf.id for leaf in leaves],
+                "monthly_average": average,
+                "suggested": _round_up(average),
+                "has_budget": any(leaf.id in covered for leaf in leaves),
+            }
+        )
+    return {
+        "months": [first.strftime("%b %Y") for first, _ in months],
+        "ready": any(v > 0 for v in totals.values()),
+        "suggestions": out,
+    }
+
+
+async def create_from_suggestions(
+    session: AsyncSession, user_id: uuid.UUID, picks: list[tuple[str, Decimal | None]], today: date | None = None
+) -> list[dict]:
+    """One monthly budget per picked group (``(group_path, amount or None for the suggestion)``). Groups that
+    already have a budget, or have no suggestion, are skipped; an existing budget is never changed. Commits."""
+    today = today or today_ist()
+    # Lock the user row first: two taps (or two tabs) then go one after the other, and the second sees the first's
+    # budgets as "already has a budget" instead of making a second set.
+    await session.execute(select(User.id).where(User.id == user_id).with_for_update())
+    current = {s["group_path"]: s for s in (await suggest(session, user_id, today))["suggestions"]}
+    created = []
+    for group_path, amount in picks:
+        found = current.get(group_path)
+        if found is None or found["has_budget"]:
+            continue
+        value = amount if amount is not None else found["suggested"]
+        if value <= 0:
+            continue
+        budget = Budget(
+            user_id=user_id, name=found["group_name"], amount=value, period_type="monthly",
+            start_date=today.replace(day=1),
+        )
+        session.add(budget)
+        await session.flush()
+        for category_id in found["category_ids"]:
+            session.add(BudgetCategory(budget_id=budget.id, category_id=category_id))
+        created.append(_budget_dict(budget, list(found["category_ids"])))
+        found["has_budget"] = True
+    await session.commit()
+    return created
+
+
+async def auto_setup(session: AsyncSession, user_id: uuid.UUID, today: date | None = None) -> list[dict]:
+    """Once per user, on the first open of the Budgets page: make a budget for every group with spending, but only
+    when the user has no budget at all. The marker is set whatever happens, so this never runs twice (the user row
+    is locked, so two first opens cannot both create). Returns the budgets made."""
+    user = (await session.execute(select(User).where(User.id == user_id).with_for_update().execution_options(populate_existing=True))).scalar_one()
+    if user.budgets_auto_at is not None:
+        await session.rollback()
+        return []
+    user.budgets_auto_at = datetime.now(timezone.utc)
+    has_any = (await session.execute(select(Budget.id).where(Budget.user_id == user_id).limit(1))).first() is not None
+    if has_any:
+        await session.commit()
+        return []
+    found = await suggest(session, user_id, today)
+    return await create_from_suggestions(
+        session, user_id, [(s["group_path"], None) for s in found["suggestions"]], today
+    )

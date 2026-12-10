@@ -63,7 +63,9 @@ function Counters({ imp }) {
   )
 }
 
-export default function ImportMail() {
+// The old-mail import as a section of the Sync data page (its old route redirects to /sync#mail).
+// onChange: called when an import starts, stops or is cancelled, so the page's Recent imports can refresh.
+export default function ImportMail({ onChange }) {
   const toast = useToast()
   const [imports, setImports] = useState(null)
   const [loadError, setLoadError] = useState('')
@@ -101,6 +103,11 @@ export default function ImportMail() {
   }, [load])
 
   const working = imports ? imports.some(isActive) : false
+  const seen = useRef(null)
+  useEffect(() => {
+    if (seen.current !== null && seen.current !== working) onChange?.()
+    seen.current = working
+  }, [working, onChange])
 
   // Poll every 5 s while an import is waiting or running; never while the tab is hidden.
   useEffect(() => {
@@ -164,6 +171,7 @@ export default function ImportMail() {
       setFiles([])
       if (input.current) input.current.value = ''
       await load()
+      onChange?.()
     } catch (err) {
       setError(detail(err, 'Could not upload the files. Choose them again to carry on where it stopped.'))
       await load()
@@ -202,17 +210,12 @@ export default function ImportMail() {
   const blocked = working || uploading
   const problem = checkFiles(files)
 
-  return (
-    <div className="page-container">
-      <div className="inbox-header">
-        <h1 className="section-title">Import old mail</h1>
-        <Link to="/inbox" className="btn btn-ghost">
-          Inbox
-        </Link>
-      </div>
+  const open = (imports || []).filter((i) => isActive(i) || i.status === 'uploading') // finished ones are under Recent imports
 
-      <div className="glass inbox-card">
-        <h2 className="inbox-card__title">Gmail</h2>
+  return (
+    <>
+      <details className="sync-how">
+        <summary>How to export from Gmail</summary>
         <ol>
           <li>In Gmail, make a label, for example "Bank alerts".</li>
           <li>
@@ -235,10 +238,10 @@ export default function ImportMail() {
           </li>
           <li>Choose that file below.</li>
         </ol>
-      </div>
+      </details>
 
-      <div className="glass inbox-card">
-        <h2 className="inbox-card__title">Outlook</h2>
+      <details className="sync-how">
+        <summary>How to export from Outlook</summary>
         <ol>
           <li>
             Outlook for Mac and the new Outlook for Windows: select the mails and drag them to a folder on your
@@ -251,110 +254,104 @@ export default function ImportMail() {
           </li>
           <li>Choose up to 500 of the <code>.eml</code> files below.</li>
         </ol>
-      </div>
+      </details>
 
-      <div className="glass inbox-card">
-        <h2 className="inbox-card__title">Choose the files</h2>
+      <div className="sync-field">
+        <label htmlFor="sync-mail-files">Mail export files</label>
         <input
+          id="sync-mail-files"
           ref={input}
           type="file"
           multiple
           accept=".mbox,.eml"
           onChange={pick}
           disabled={blocked}
-          aria-label="Mail export files"
         />
         {files.length > 0 && !problem && (
-          <p>{files.length === 1 ? files[0].name : `${files.length} files chosen`}</p>
-        )}
-        <div className="inbox-actions">
-          <button type="button" className="btn btn-primary" onClick={send} disabled={blocked || files.length === 0 || !!problem || !!confirmResume}>
-            {uploading ? 'Uploading...' : 'Start import'}
-          </button>
-        </div>
-        {working && !uploading && <p>An import is already running. You can start another when it ends.</p>}
-        {confirmResume && (
-          <div role="alert" className="inbox-note">
-            <p>
-              Carrying on the unfinished upload of {confirmResume.file_sizes.length} file
-              {confirmResume.file_sizes.length === 1 ? '' : 's'} (
-              {(confirmResume.file_sizes.reduce((a, b) => a + b, 0) / (1024 * 1024)).toFixed(1)} MB).
-            </p>
-            <div className="inbox-actions">
-              <button type="button" className="btn btn-primary" onClick={() => go(confirmResume)}>
-                Continue
-              </button>
-              <button type="button" className="btn btn-ghost" onClick={() => startOver(confirmResume)}>
-                Start over
-              </button>
-            </div>
-          </div>
-        )}
-        {unfinished && !uploading && !confirmResume && (
-          <p>An upload did not finish. Choose the same files again to carry on from where it stopped, or cancel it below.</p>
-        )}
-        {uploading && (
-          <div className="upload-progress glass" role="progressbar" aria-valuenow={progress} aria-valuemin={0} aria-valuemax={100}>
-            <div className="upload-progress__bar" style={{ width: `${progress}%` }} />
-            <span className="upload-progress__label">Uploading {progress}%</span>
-          </div>
-        )}
-        {error && (
-          <p role="alert" className="upload-error">
-            {error}
-          </p>
+          <p className="sync-hint">{files.length === 1 ? files[0].name : `${files.length} files chosen`}</p>
         )}
       </div>
-
-      <ul className="inbox-note-list">
-        <li>The import can take a while. You can leave this page; it keeps going.</li>
-        <li>
-          Each mail goes through the same reading as forwarded mail, and shows up in{' '}
-          <Link to="/processing">Processing</Link>.
-        </li>
-        <li>Mail is stored sealed, like forwarded mail. Only your password can open it.</li>
-        <li>Only one import runs at a time, for every user of this server.</li>
-        <li>
-          Import old mail before importing bank statements for the same period. Statement import skips rows already
-          captured from mail, but mail import does not check statement rows.
-        </li>
-      </ul>
-
-      <h2 className="section-title">Your imports</h2>
+      <div className="sync-actions">
+        <button type="button" className="btn btn-primary" onClick={send} disabled={blocked || files.length === 0 || !!problem || !!confirmResume}>
+          {uploading ? 'Uploading...' : 'Start import'}
+        </button>
+      </div>
+      {working && !uploading && <p className="sync-hint">An import is already running. You can start another when it ends.</p>}
+      {confirmResume && (
+        <div role="alert" className="inbox-note">
+          <p>
+            Carrying on the unfinished upload of {confirmResume.file_sizes.length} file
+            {confirmResume.file_sizes.length === 1 ? '' : 's'} (
+            {(confirmResume.file_sizes.reduce((a, b) => a + b, 0) / (1024 * 1024)).toFixed(1)} MB).
+          </p>
+          <div className="sync-actions">
+            <button type="button" className="btn btn-primary" onClick={() => go(confirmResume)}>
+              Continue
+            </button>
+            <button type="button" className="btn btn-ghost" onClick={() => startOver(confirmResume)}>
+              Start over
+            </button>
+          </div>
+        </div>
+      )}
+      {unfinished && !uploading && !confirmResume && (
+        <p className="sync-hint">An upload did not finish. Choose the same files again to carry on from where it stopped, or cancel it below.</p>
+      )}
+      {uploading && (
+        <div className="upload-progress glass" role="progressbar" aria-valuenow={progress} aria-valuemin={0} aria-valuemax={100}>
+          <div className="upload-progress__bar" style={{ width: `${progress}%` }} />
+          <span className="upload-progress__label">Uploading {progress}%</span>
+        </div>
+      )}
+      {error && (
+        <p role="alert" className="upload-error">
+          {error}
+        </p>
+      )}
       {loadError && (
         <p role="alert" className="upload-error">
           {loadError}
         </p>
       )}
-      {imports === null && !loadError && <p className="inbox-note">Loading...</p>}
-      {imports !== null && imports.length === 0 && <p className="inbox-note">No imports yet.</p>}
-      {imports !== null && imports.length > 0 && (
-        <ul className="inbox-list">
-          {imports.map((imp) => (
-            <li key={imp.id} className="glass inbox-row">
-              <span className="inbox-row__from">{STATUS_TEXT[imp.status] || imp.status}</span>
-              <span className="inbox-row__meta">{formatWhen(imp.created_at)}</span>
-              <Counters imp={imp} />
-              {imp.error && <p className="inbox-note inbox-note--error">{imp.error}</p>}
-              {(isActive(imp) || imp.status === 'uploading') && (
-                <div className="inbox-row__foot">
-                  <span aria-live="polite" className="inbox-chip">
-                    {imp.status === 'running' ? 'Importing' : imp.status === 'uploading' ? 'Not finished' : 'Waiting'}
-                  </span>
-                  <button
-                    type="button"
-                    className="inbox-link-btn inbox-link-btn--danger"
-                    disabled={cancelling === imp.id}
-                    onClick={() => cancel(imp.id)}
-                  >
-                    Cancel import
-                  </button>
-                </div>
-              )}
+
+      {open.length > 0 && (
+        <ul className="sync-running">
+          {open.map((imp) => (
+            <li key={imp.id} className="sync-running__row">
+              <div>
+                <strong>{STATUS_TEXT[imp.status] || imp.status}</strong>
+                <span className="sync-hint"> · {formatWhen(imp.created_at)}</span>
+                <Counters imp={imp} />
+              </div>
+              <button
+                type="button"
+                className="inbox-link-btn inbox-link-btn--danger sync-cancel"
+                disabled={cancelling === imp.id}
+                onClick={() => cancel(imp.id)}
+              >
+                Cancel import
+              </button>
             </li>
           ))}
         </ul>
       )}
-    </div>
+
+      <details className="sync-how">
+        <summary>Good to know</summary>
+        <ul>
+          <li>The import can take a while. You can leave this page; it keeps going.</li>
+          <li>
+            Each mail goes through the same reading as forwarded mail, and shows up in{' '}
+            <Link to="/processing">Processing</Link>.
+          </li>
+          <li>Mail is stored sealed, like forwarded mail. Only your password can open it.</li>
+          <li>Only one import runs at a time, for every user of this server.</li>
+          <li>
+            Import old mail before importing bank statements for the same period. Statement import skips rows already
+            captured from mail, but mail import does not check statement rows.
+          </li>
+        </ul>
+      </details>
+    </>
   )
 }

@@ -83,6 +83,9 @@ async def run_once(
                 logger.info("task %s (%s) read by the %s model, queued for the %s model", task_id, task_type, task_model, outcome.model)
                 return True
             parsed_result, confidence, linked_id = outcome
+            # No lock here: every stage that writes rows takes lock_task itself, before its first write (booking,
+            # receipts, chained receipts, holdings imports). A stage that writes only its own task row (a statement
+            # page, a dismissed message) must not wait for a long import: the TaskLost guard in complete() covers it.
             await queue.complete(
                 session, task_id, worker_id, parsed_result, confidence, linked_id, task.matched_transaction_id
             )
@@ -94,6 +97,10 @@ async def run_once(
                     await cleanup_mail_attachments(session, task_id)
                 except Exception:  # noqa: BLE001 — the task is already committed; leftovers are harmless
                     logger.warning("task %s: could not clean up mail attachments", task_id)
+        except dup.TaskGone:
+            # The user reset their data while this task was in flight: its row is gone. Write nothing.
+            await session.rollback()
+            logger.info("task %s (%s) dropped: its row no longer exists or is not ours", task_id, task_type)
         except dup.LockBusy:
             # A long statement apply holds this user's duplicate lock: wait in the queue, do not fail.
             await session.rollback()

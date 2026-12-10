@@ -836,10 +836,12 @@ async def apply_import(session: AsyncSession, user: User, import_id: uuid.UUID) 
     """Create one pending_review transaction per new row, in one DB transaction. Calling it again returns the
     applied import unchanged."""
     await refresh_processing(session, user.id, import_id)  # a last page may have finished since the preview
+    # The user's duplicate lock FIRST, before the import row lock: a data reset takes the same lock and then deletes
+    # this import, so the other order could deadlock. It also serialises with the worker, which books messages too.
+    await dup.lock_user(session, user.id)
     imp = await get_import(session, user.id, import_id, lock=True)
     if imp.status == "applied":
         return imp
-    await dup.lock_user(session, user.id)  # the worker books messages for this user too: one at a time
     if imp.status == "processing":
         raise Conflict("Still reading the pages. Try again when it is done.")
     if imp.status == "needs_password":

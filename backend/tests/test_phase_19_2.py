@@ -905,3 +905,21 @@ async def test_migration_0012_round_trips(monkeypatch):
         assert release_prep._alembic(db_url, "downgrade", "base").returncode == 0
     finally:
         await release_prep._scratch_db(create=False)
+
+
+# ------------------------------------------------------------------ Phase 20 reset clears deposits
+
+
+async def test_reset_removes_fixed_deposits_and_their_accounts_but_keeps_a_hand_made_deposit_account(
+    client, maker, user_auth, bank, data_dir
+):
+    await advice(maker, user_auth, data_dir, REAL_OCR)
+    await deliver_sms(maker, user_auth, FD_SMS)
+    (fd,) = await fds(maker)
+    assert fd.status == "open"
+    manual = await make_account(client, H(user_auth), name="My RD", type="deposit")
+    resp = await client.post("/auth/reset-data", json={"password": "password123"}, headers=H(user_auth))
+    assert resp.status_code == 200, resp.text
+    assert await fds(maker) == [] and await all_txs(maker) == []
+    assert [a.id for a in await accounts_of(maker)] == [uuid.UUID(manual["id"])]  # the advice's account went with it
+    assert await balance(client, user_auth, bank["id"]) == D(str(bank["opening_balance"]))

@@ -643,7 +643,7 @@ async def process_receipt(
 
     # Everything below reads and writes duplicate evidence: take the user's duplicate lock FIRST (held until the
     # task's DB transaction ends), so two receipts or a receipt and a bank message booked at once go one by one.
-    await dup.lock_user(session, task.user_id, timeout=dup.WORKER_LOCK_TIMEOUT)
+    await dup.lock_task(session, task)  # also checks the task still exists: a reset may have removed it
     cand = receipt_evidence.candidate_from_result(
         task, result, account_id=account.id if account else None, currency=currency or "INR"
     )

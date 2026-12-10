@@ -14,6 +14,7 @@ function compact(n) {
 export default function TrendChart({ points, currency }) {
   // Display conversion only; the API did all the arithmetic.
   const data = points.map((p) => ({ month: p.month, label: monthLabel(p.month), spent: Number(p.spent) }))
+  const flat = data.every((d) => d.spent === 0) // all zero: a fixed scale instead of recharts' 0-4
   const summary = data.map((d) => `${d.label} ${formatMoney(d.spent, currency)}`).join(', ')
 
   return (
@@ -31,7 +32,7 @@ export default function TrendChart({ points, currency }) {
             </defs>
             <CartesianGrid stroke="var(--chart-grid)" vertical={false} />
             <XAxis dataKey="label" tick={{ fill: 'var(--text-secondary)', fontSize: 12 }} axisLine={false} tickLine={false} />
-            <YAxis width={44} tickFormatter={compact} tick={{ fill: 'var(--text-secondary)', fontSize: 11 }} axisLine={false} tickLine={false} />
+            <YAxis width={44} domain={flat ? [0, 1000] : [0, 'auto']} allowDecimals={false} tickFormatter={compact} tick={{ fill: 'var(--text-secondary)', fontSize: 11 }} axisLine={false} tickLine={false} />
             <Tooltip
               formatter={(v) => [formatMoney(v, currency), 'Spent']}
               contentStyle={{ background: 'var(--bg-elevated)', border: '1px solid var(--border-strong)', borderRadius: 8, color: 'var(--text-primary)' }}

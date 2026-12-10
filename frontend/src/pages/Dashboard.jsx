@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import {
   getAccountBalances,
   getBudgetProgress,
@@ -20,6 +20,7 @@ import PullToRefresh from '../components/ui/PullToRefresh.jsx'
 import Skeleton from '../components/ui/Skeleton.jsx'
 import { getPortfolio } from '../api/investments.js'
 import { useAuth } from '../context/AuthContext.jsx'
+import { useReviewCount } from '../context/ReviewCountContext.jsx'
 import '../components/dashboard/Dashboard.css'
 
 // Independent sections: one failing endpoint must not blank the whole page.
@@ -27,6 +28,7 @@ const SECTIONS = ['accounts', 'trend', 'categories', 'budgets', 'recent']
 
 export default function Dashboard() {
   const { user } = useAuth()
+  const { count: reviewCount } = useReviewCount()
   const navigate = useNavigate()
   const currency = user?.default_currency || 'INR'
   const [period, setPeriod] = useState('monthly')
@@ -85,12 +87,38 @@ export default function Dashboard() {
 
   const realAccounts = (data.accounts?.accounts || []).filter((a) => a.type !== 'splits')
   const brandNew = loaded && data.accounts && data.recent && realAccounts.length === 0 && data.recent.length === 0
+  // Accounts but no transactions (after a reset, or before the first import). A brand-new user has the welcome card.
+  const noActivity = loaded && !brandNew && data.recent?.length === 0
 
   return (
     <div className="page-container">
       <h1 className="section-title">Dashboard</h1>
       <PullToRefresh onRefresh={refresh}>
         {!loaded && !summary && <Skeleton count={4} height={120} />}
+
+        {noActivity && (
+          <section className="dash-card glass dash-empty" aria-label="Nothing here yet">
+            <h2 className="dash__title">Nothing here yet</h2>
+            <p className="dash__aside">
+              {reviewCount > 0
+                ? `You have ${reviewCount} item${reviewCount === 1 ? '' : 's'} waiting in Review.`
+                : 'Add a receipt or bring in old data from Sync data.'}
+            </p>
+            <div className="dash-empty__links">
+              {reviewCount > 0 && (
+                <Link to="/review" className="btn btn-primary">
+                  Open Review
+                </Link>
+              )}
+              <Link to="/upload" className={reviewCount > 0 ? 'btn btn-ghost' : 'btn btn-primary'}>
+                Add a receipt
+              </Link>
+              <Link to="/sync" className="btn btn-ghost">
+                Sync data
+              </Link>
+            </div>
+          </section>
+        )}
 
         {brandNew ? (
           <EmptyState
@@ -108,10 +136,10 @@ export default function Dashboard() {
             )}
             {data.accounts && <AccountStrip data={data.accounts} />}
             {portfolio && <InvestmentsTile portfolio={portfolio} />}
-            {data.trend && <TrendChart points={data.trend} currency={currency} />}
-            {data.categories && <CategoryDonut data={data.categories} />}
+            {data.trend && !noActivity && <TrendChart points={data.trend} currency={currency} />}
+            {data.categories && !noActivity && <CategoryDonut data={data.categories} />}
             {data.budgets && <BudgetBars budgets={data.budgets} currency={currency} />}
-            {data.recent && <RecentList items={data.recent} defaultCurrency={currency} />}
+            {data.recent && !noActivity && <RecentList items={data.recent} defaultCurrency={currency} />}
             {loaded && Object.values(failed).some(Boolean) && summary && (
               <p className="dash-error">Some sections could not load. Pull down to retry.</p>
             )}

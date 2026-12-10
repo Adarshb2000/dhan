@@ -46,11 +46,18 @@ _RULE_GROUPS: tuple[tuple[tuple[str, ...], str], ...] = (
     (("bigbasket", "blinkit", "zepto", "dmart", "more retail", "reliance fresh", "jiomart",
       "natures basket", "spencer"), "expenses/essentials/groceries"),
     (("swiggy", "zomato"), "expenses/food-and-dining/order-in-delivery"),
-    (("uber", "ola", "rapido", "namma metro", "bmtc", "irctc"), "expenses/essentials/transportation"),
+    (("uber", "ola", "rapido", "namma yatri"), "expenses/travel/cabs-and-auto"),
+    (("namma metro", "bmtc", "irctc"), "expenses/essentials/transportation"),
+    (("starbucks", "third wave", "blue tokai", "chaayos", "ccd", "cafe coffee day"), "expenses/food-and-dining/cafes-and-coffee"),
+    (("hp petrol", "hpcl", "hindustan petroleum", "indian oil", "iocl", "bharat petroleum", "bpcl", "shell"), "expenses/essentials/fuel"),
+    (("fastag",), "expenses/travel/parking-and-tolls"),
     (("netflix", "spotify", "hotstar", "prime video", "amazon prime", "youtube premium", "apple com bill"),
      "expenses/lifestyle/subscriptions"),
-    (("bescom", "tata power", "airtel", "jio", "act fibernet", "vodafone", "vi recharge", "bwssb",
-      "electricity"), "expenses/essentials/utilities"),
+    (("jio mart",), "expenses/essentials/groceries"),  # two tokens beat "jio"
+    (("jio bp",), "expenses/essentials/fuel"),  # "JIO-BP" is a fuel pump brand; normalised, the hyphen is a space
+    (("jio", "airtel", "vodafone", "vodafone idea", "vi recharge", "vi prepaid", "vi postpaid", "act fibernet",
+      "act broadband", "bsnl"), "expenses/essentials/mobile-and-internet"),
+    (("bescom", "tata power", "bwssb", "electricity"), "expenses/essentials/utilities"),
     (("apollo", "pharmeasy", "1mg", "netmeds", "pharmacy", "hospital"), "expenses/essentials/healthcare"),
     (("bookmyshow", "pvr", "inox"), "expenses/entertainment/movies-and-shows"),
     (("makemytrip", "indigo", "air india", "vistara", "goibibo"), "expenses/travel/flights"),
@@ -58,6 +65,16 @@ _RULE_GROUPS: tuple[tuple[tuple[str, ...], str], ...] = (
     (("myntra", "ajio", "nykaa fashion"), "expenses/lifestyle/clothing-and-accessories"),
     (("nykaa",), "expenses/lifestyle/personal-care"),  # after "nykaa fashion": first match wins
 )
+# Names that contain a rule keyword but are NOT that business: no built-in rule applies (the model decides).
+# Checked before RULES, on token boundaries like the rules.
+EXCLUDED: tuple[str, ...] = tuple(_light(k) for k in ("airtel payments", "ola electric"))
+
+# A rule whose new leaf the user does not have (deleted it, or never got it) falls back to the leaf the merchant was
+# filed under before Phase 20, if they have that. Anything else stays None: the model decides.
+RULE_FALLBACKS: dict[str, str] = {
+    "expenses/travel/cabs-and-auto": "expenses/essentials/transportation",
+    "expenses/essentials/mobile-and-internet": "expenses/essentials/utilities",
+}
 # Most specific (most tokens) first: "nykaa fashion" before "nykaa", "amazon prime" before any "amazon".
 RULES: tuple[tuple[str, str], ...] = tuple(
     sorted(
@@ -72,10 +89,15 @@ def rule_category(leaf_paths: dict, *texts: str | None) -> str | None:
     text. If the user lacks that rule's leaf the answer is None: a less specific keyword
     must not take over ("nykaa fashion" never becomes personal-care)."""
     haystacks = [f" {_light(t)} " for t in texts if t]
+    if any(f" {word} " in h for word in EXCLUDED for h in haystacks):
+        return None
     for keyword, path in RULES:
         needle = f" {keyword} "
         if any(needle in h for h in haystacks):
-            return path if path in leaf_paths else None
+            if path in leaf_paths:
+                return path
+            fallback = RULE_FALLBACKS.get(path)
+            return fallback if fallback in leaf_paths else None
     return None
 
 

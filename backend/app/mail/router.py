@@ -33,6 +33,16 @@ async def address(user: User = Depends(get_active_user), session: AsyncSession =
     return _address_out(await service.get_or_create_alias(session, user.id))
 
 
+@router.get("/address/current", response_model=AddressOut)
+async def current_address(user: User = Depends(get_active_user), session: AsyncSession = Depends(get_db)) -> AddressOut:
+    """Read only: the active address, or ``address: null`` when there is none yet. Unlike GET /address it never
+    creates one, so a page that only shows the status (Sync data) does not make an address by being opened."""
+    if not service.mail_enabled():
+        return AddressOut(enabled=False)
+    alias = await service._active_alias(session, user.id)
+    return _address_out(alias) if alias is not None else AddressOut(enabled=True)
+
+
 @router.post("/address/rotate", response_model=AddressOut)
 async def rotate_address(
     user: User = Depends(get_active_user), session: AsyncSession = Depends(get_db)

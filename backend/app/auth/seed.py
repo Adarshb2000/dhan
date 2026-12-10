@@ -5,6 +5,8 @@ Materialized paths are lowercase-slugified: "Expenses" -> "expenses",
 "Food & Dining" -> "food-and-dining".
 """
 
+from datetime import datetime, timezone
+
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.categories.kinds import INCOME_LEAVES, INCOME_ROOT_PATH
@@ -22,7 +24,12 @@ DEFAULT_PARENTS = [
     ("Gifts & Donations", "gifts-and-donations"),
     ("Travel", "travel"),
     ("Miscellaneous", "miscellaneous"),
+    ("Family", "family"),  # Phase 20
 ]
+
+# Bump when defaults are added. New users get everything and are stamped with this; existing users were stamped 0 by
+# migration 0013, which added the Phase 20 additions once and set 1. Nothing ever re-adds a default after that.
+DEFAULTS_VERSION = 1
 
 # (parent_slug, name, slug) — leaves
 DEFAULT_LEAVES = [
@@ -64,6 +71,22 @@ DEFAULT_LEAVES = [
     ("miscellaneous", "Electronics & Gadgets", "electronics-and-gadgets"),
     ("miscellaneous", "Pet Care", "pet-care"),
     ("miscellaneous", "Other", "other"),
+    # Phase 20
+    ("essentials", "Fuel", "fuel"),
+    ("essentials", "Mobile & Internet", "mobile-and-internet"),
+    ("essentials", "Household Help", "household-help"),
+    ("essentials", "Society Maintenance", "society-maintenance"),
+    ("food-and-dining", "Cafes & Coffee", "cafes-and-coffee"),
+    ("food-and-dining", "Office Meals", "office-meals"),
+    ("lifestyle", "Online Shopping", "online-shopping"),
+    ("lifestyle", "Salon & Spa", "salon-and-spa"),
+    ("travel", "Cabs & Auto", "cabs-and-auto"),
+    ("travel", "Parking & Tolls", "parking-and-tolls"),
+    ("financial", "Credit Card Fees", "credit-card-fees"),
+    ("financial", "Interest Paid", "interest-paid"),
+    ("family", "Kids & School", "kids-and-school"),
+    ("family", "Parents", "parents"),
+    ("family", "Gifts for Family", "gifts-for-family"),
 ]
 
 # (name, hex color)
@@ -75,6 +98,17 @@ DEFAULT_TAGS = [
     ("recurring", "#9B59B6"),
     ("reimbursable", "#2ECC71"),
     ("impulse", "#E67E22"),
+    # Phase 20
+    ("family", "#E91E63"),
+    ("friends", "#3498DB"),
+    ("office", "#7F8C8D"),
+    ("festival", "#F39C12"),
+    ("medical", "#C0392B"),
+    ("online", "#1ABC9C"),
+    ("cash", "#27AE60"),
+    ("trip", "#00B894"),
+    ("subscription", "#8E44AD"),
+    ("weekend", "#FD79A8"),
 ]
 
 
@@ -84,6 +118,9 @@ async def seed_defaults(session: AsyncSession, user: User) -> None:
     Call inside the same transaction as user creation.
     """
     # --- Category tree ---
+    user.defaults_version = DEFAULTS_VERSION
+    # A new account has no spending to build budgets from: nothing to do on the first Budgets visit.
+    user.budgets_auto_at = datetime.now(timezone.utc)
     root = Category(
         user_id=user.id,
         name="Expenses",

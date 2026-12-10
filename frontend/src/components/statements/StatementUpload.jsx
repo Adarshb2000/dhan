@@ -16,17 +16,22 @@ function errorMessage(err) {
   return typeof detail === 'string' ? detail : 'Upload failed. Please try again.'
 }
 
-// Upload page, "Bank statement" option: pick the account, choose the file, then the preview screen.
-export default function StatementUpload() {
+// Sync data page, "Bank and card statements": pick the account, choose the file, then the preview screen.
+// accounts: the user's accounts when the page already has them (else this loads them).
+export default function StatementUpload({ accounts: given }) {
   const navigate = useNavigate()
   const inputRef = useRef(null)
-  const [accounts, setAccounts] = useState(null)
+  const [accounts, setAccounts] = useState(given ? given.filter((a) => ACCOUNT_TYPES.includes(a.type)) : null)
   const [accountId, setAccountId] = useState('')
   const [progress, setProgress] = useState(null)
   const [error, setError] = useState('')
   const busy = progress !== null
 
   useEffect(() => {
+    if (accounts !== null) {
+      setAccountId((current) => current || accounts[0]?.id || '')
+      return
+    }
     listAccounts()
       .then((all) => {
         const usable = all.filter((a) => ACCOUNT_TYPES.includes(a.type))
@@ -34,6 +39,7 @@ export default function StatementUpload() {
         setAccountId((current) => current || usable[0]?.id || '')
       })
       .catch(() => setAccounts([]))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   async function handleFile(file) {
@@ -56,42 +62,39 @@ export default function StatementUpload() {
   if (accounts === null) return null
   if (accounts.length === 0) {
     return (
-      <p className="upload-status__detail">
+      <p className="sync-hint">
         Add a bank, credit card or wallet account first, then import its statement here.
       </p>
     )
   }
 
   return (
-    <div className="upload-options">
-      <div className="upload-drop glass statement-pick">
-        <p className="upload-drop__title">Bank statement</p>
-        <p className="upload-drop__hint">CSV, Excel (.xlsx) or PDF, up to 10 MB and 5000 rows. Download it from your bank&apos;s net banking.</p>
-        <p className="upload-drop__hint">PDF statements are read page by page; pages without a clear table are read by the model and marked for checking.</p>
-        <div className="form-field statement-pick__account">
-          <label htmlFor="statement-account">Account</label>
-          <select id="statement-account" value={accountId} onChange={(e) => setAccountId(e.target.value)} disabled={busy}>
-            {accounts.map((a) => (
-              <option key={a.id} value={a.id}>
-                {a.name}
-              </option>
-            ))}
-          </select>
-        </div>
+    <>
+      <div className="sync-field">
+        <label htmlFor="statement-account">Account</label>
+        <select id="statement-account" value={accountId} onChange={(e) => setAccountId(e.target.value)} disabled={busy}>
+          {accounts.map((a) => (
+            <option key={a.id} value={a.id}>
+              {a.name}
+            </option>
+          ))}
+        </select>
+      </div>
+      <div className="sync-actions">
         <button type="button" className="btn btn-primary" disabled={busy || !accountId} onClick={() => inputRef.current?.click()}>
           Choose the file
         </button>
-        <input
-          ref={inputRef}
-          type="file"
-          accept=".csv,.xlsx,.pdf,text/csv,application/pdf,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-          hidden
-          onChange={(e) => {
-            handleFile(e.target.files?.[0])
-            e.target.value = ''
-          }}
-        />
       </div>
+      <input
+        ref={inputRef}
+        type="file"
+        accept=".csv,.xlsx,.pdf,text/csv,application/pdf,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        hidden
+        onChange={(e) => {
+          handleFile(e.target.files?.[0])
+          e.target.value = ''
+        }}
+      />
       {busy && (
         <div className="upload-progress glass" role="progressbar" aria-valuenow={progress} aria-valuemin={0} aria-valuemax={100}>
           <div className="upload-progress__bar" style={{ width: `${progress}%` }} />
@@ -103,6 +106,9 @@ export default function StatementUpload() {
           {error}
         </p>
       )}
-    </div>
+      <p className="sync-hint">
+        PDF statements are read page by page. Pages without a clear table are read by the model and marked for checking.
+      </p>
+    </>
   )
 }

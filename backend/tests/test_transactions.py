@@ -70,6 +70,7 @@ async def setup_leaf_category_ids(client, headers, count=3):
     # tests assume the essentials ones (groceries first).
     leaves = [
         c for c in cats if c["is_leaf"] and c["path"].startswith("expenses/essentials/")
+        and not c["path"].endswith(("/fuel", "/household-help", "/mobile-and-internet", "/society-maintenance"))  # Phase 20 additions
     ]
     return [c["id"] for c in leaves[:count]]
 

@@ -421,6 +421,9 @@ async def _chain_receipts(session: AsyncSession, task: AITask, attachments: list
         receipt_task, receipt = new_receipt_rows(
             task.user_id, path, file_type, att.get("filename") or src.name, priority=task.priority
         )
+        # The only stage that adds rows without the user's lock: take it (and re-check the task row, which a reset of
+        # the user's data may have removed) before the first row is added. Re-entrant after the duplicate check.
+        await dup.lock_task(session, task)
         session.add(receipt_task)
         await session.flush()
         session.add(receipt)
@@ -577,7 +580,7 @@ async def _broker_transfer(
 async def _settle_duplicate(session: AsyncSession, task: AITask, cand: dup.Candidate) -> dup.Hit | None:
     """The authoritative duplicate check: under the user's duplicate lock, which is held until the task's DB
     transaction ends, so a copy booked at the same moment by an API import cannot slip between check and insert."""
-    await dup.lock_user(session, task.user_id, timeout=dup.WORKER_LOCK_TIMEOUT)
+    await dup.lock_task(session, task)
     return await dup.find(session, cand)
 
 
@@ -694,6 +697,7 @@ async def _import_statements(session, task, payload, pdfs, base, received_at) ->
     task_root = (_receipts_root() / str(task.id)).resolve()
     fallback_as_of = min(received_at.date(), inv_service.today_ist())
     sender = _sender_label(payload.get("from"))
+    await dup.lock_task(session, task)  # a reset of the user's data may have removed this task: write nothing then
     import_ids: list[str] = []
     delete_after_commit: list[str] = []  # removed by the worker only once the task row is committed
     locked = 0

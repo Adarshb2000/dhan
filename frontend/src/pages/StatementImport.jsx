@@ -130,7 +130,7 @@ export default function StatementImport() {
     return (
       <div className="page-container">
         <div className="form-error">{loadError}</div>
-        <Link to="/upload">Back to Upload</Link>
+        <Link to="/sync">Back to Sync data</Link>
       </div>
     )
   }
@@ -175,7 +175,7 @@ export default function StatementImport() {
     run(async () => {
       await api.discardStatement(imp.id)
       toast.info('Statement discarded')
-      navigate('/upload')
+      navigate('/sync')
     })
 
   if (applied) {
@@ -190,7 +190,7 @@ export default function StatementImport() {
           <Link to="/review" className="btn btn-primary">
             Go to Review
           </Link>
-          <Link to="/upload" className="statement-result__again">
+          <Link to="/sync" className="statement-result__again">
             Import another statement
           </Link>
         </div>

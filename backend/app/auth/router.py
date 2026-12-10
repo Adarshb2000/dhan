@@ -5,13 +5,15 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth import ratelimit, service
+from app.auth import ratelimit, reset, service
 from app.auth.schemas import (
     AuthConfig,
     ChangeCredentialsRequest,
     LoginRequest,
     ProfileUpdate,
     RegisterRequest,
+    ResetDataOut,
+    ResetDataRequest,
     MailKeyOut,
     TokenOut,
     UserOut,
@@ -124,3 +126,28 @@ async def change_credentials(
     except service.CredentialsError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     return _token_out(user)
+
+
+@router.post("/reset-data", response_model=ResetDataOut)
+async def reset_data(
+    data: ResetDataRequest,
+    request: Request,
+    current_user: User = Depends(get_active_user),
+    session: AsyncSession = Depends(get_db),
+) -> ResetDataOut:
+    """Clear this user's data (not the account). The password is checked and rate-limited like a login."""
+    ip = request.client.host if request.client else "unknown"
+    limited = ratelimit.should_limit(ip)
+    wait = ratelimit.retry_after(ip, current_user.username) if limited else 0
+    if wait:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many failed attempts. Try again later.",
+            headers={"Retry-After": str(wait)},
+        )
+    if not service.verify_password(data.password, current_user.password_hash):
+        if limited:
+            ratelimit.record_failure(ip, current_user.username)
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Password is incorrect")
+    ratelimit.reset(ip, current_user.username)
+    return ResetDataOut(deleted=await reset.reset_data(session, current_user))

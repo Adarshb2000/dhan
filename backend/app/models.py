@@ -88,6 +88,11 @@ class User(Base):
     mail_key_wrapped: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
     mail_key_salt: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
     mail_key_iterations: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Phase 20. Which version of the default categories and tags this user has been given (seed.DEFAULTS_VERSION).
+    # Set once, never moved back: a default the user deleted or renamed after that is never added again.
+    defaults_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
+    # Set when the Budgets page first tried to make starter budgets for this user (done once, never again).
+    budgets_auto_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     @property
     def setup_completed(self) -> bool:

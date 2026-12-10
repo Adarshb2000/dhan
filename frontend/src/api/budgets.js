@@ -25,3 +25,20 @@ export async function updateBudget(budgetId, payload) {
 export async function deleteBudget(budgetId) {
   await api.delete(`/budgets/${budgetId}`)
 }
+
+// Starter budgets: the last 3 full months of the user's own spending, per group, rounded up to 500.
+export async function getBudgetSuggestions() {
+  const { data } = await api.get('/budgets/suggestions')
+  return data
+}
+
+export async function applyBudgetSuggestions(picks) {
+  const { data } = await api.post('/budgets/suggestions', { picks })
+  return data
+}
+
+// Once per user, on the first open of the Budgets page. Returns the budgets it made (usually none).
+export async function autoSetupBudgets() {
+  const { data } = await api.post('/budgets/auto-setup')
+  return data
+}

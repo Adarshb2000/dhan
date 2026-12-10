@@ -20,6 +20,7 @@ from pathlib import Path
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.ai import duplicates as dup
 from app.ai.service import InvalidAttachment, StorageFull
 from app.config import settings
 from app.mail import service
@@ -322,7 +323,8 @@ async def _flush(session: AsyncSession, import_id: uuid.UUID, c: dict, position:
         values["total"] = total
     await session.execute(update(MailImport).where(MailImport.id == import_id, MailImport.status == "running").values(**values))
     await session.commit()
-    return (await session.execute(select(MailImport.status).where(MailImport.id == import_id))).scalar_one()
+    # A row that is gone (the user reset their data) reads as cancelled: the job stops and drops its files.
+    return (await session.execute(select(MailImport.status).where(MailImport.id == import_id))).scalar_one_or_none() or "cancelled"
 
 
 async def _finish(session_maker, imp_id: uuid.UUID, user_id: uuid.UUID, status: str, error: str | None = None) -> None:
@@ -363,7 +365,8 @@ async def _advance(session: AsyncSession, import_id: uuid.UUID, position: int) -
     await session.commit()
     if status is not None:
         return status
-    return (await session.execute(select(MailImport.status).where(MailImport.id == import_id))).scalar_one()
+    # A row that is gone (the user reset their data) reads as cancelled: the job stops and drops its files.
+    return (await session.execute(select(MailImport.status).where(MailImport.id == import_id))).scalar_one_or_none() or "cancelled"
 
 
 async def _wait_for_worker(session: AsyncSession, import_id: uuid.UUID, user_id: uuid.UUID) -> bool:
@@ -435,6 +438,13 @@ async def process_import(session_maker: async_sessionmaker[AsyncSession], imp_id
                     elif not await _wait_for_worker(session, imp_id, user_id):
                         break
                     else:
+                        # The user's duplicate lock, then a check that this job still exists and runs: a reset of the
+                        # user's data deletes the job (and the Inbox) under the same lock, so nothing is stored after it.
+                        await dup.lock_user(session, user_id)
+                        state = (await session.execute(select(MailImport.status).where(MailImport.id == imp_id))).scalar_one_or_none()
+                        if state != "running":
+                            await session.rollback()
+                            break
                         try:
                             result = await service.store_raw(
                                 session, recipient, raw, source="import", use_message_date=True

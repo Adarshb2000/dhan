@@ -2,8 +2,10 @@ import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { changeCredentials, countTransactions, updateProfile } from '../api/auth.js'
 import DocumentPasswords from '../components/settings/DocumentPasswords.jsx'
+import ResetDataModal from '../components/settings/ResetDataModal.jsx'
 import CurrencyPicker from '../components/ui/CurrencyPicker.jsx'
 import { useAuth } from '../context/AuthContext.jsx'
+import { useReviewCount } from '../context/ReviewCountContext.jsx'
 import { usePwa } from '../context/PwaContext.jsx'
 import { useTheme } from '../context/ThemeContext.jsx'
 import { useToast } from '../context/ToastContext.jsx'
@@ -24,6 +26,8 @@ export default function Settings() {
   const { canInstall, promptInstall, showIosHint, dismissIosHint } = usePwa()
   const toast = useToast()
   const navigate = useNavigate()
+  const { refresh: refreshReviewCount } = useReviewCount()
+  const [showReset, setShowReset] = useState(false)
 
   const [name, setName] = useState(user?.name || '')
   const [dob, setDob] = useState(user?.date_of_birth || '')
@@ -204,9 +208,32 @@ export default function Settings() {
         </div>
       </Section>
 
+      <section className="settings-card settings-danger glass animate-fade-in">
+        <h2 className="settings-card__title">Danger zone</h2>
+        <p className="settings-hint">
+          Reset data clears your transactions, receipts, imports, holdings and budgets and starts you over. Your login,
+          accounts, categories and tags stay.
+        </p>
+        <button type="button" className="btn btn-danger btn-block" onClick={() => setShowReset(true)}>
+          Reset data
+        </button>
+      </section>
+
       <button type="button" className="btn btn-ghost btn-block" onClick={handleLogout}>
         Log out
       </button>
+
+      {showReset && (
+        <ResetDataModal
+          onClose={() => setShowReset(false)}
+          onDone={() => {
+            setShowReset(false)
+            refreshReviewCount()
+            toast.success('Your data was cleared. You are starting fresh.')
+            navigate('/')
+          }}
+        />
+      )}
     </div>
   )
 }

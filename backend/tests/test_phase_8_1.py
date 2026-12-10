@@ -1165,7 +1165,7 @@ async def test_atm_goes_straight_to_fallback_without_llm(maker, user_auth, acct)
     assert await comp_path(maker, tx) == "expenses/miscellaneous/other"
 
 
-@pytest.mark.parametrize("merchant", ["BURGER KING", "Pizza Hut", "INDIAN OIL", "CHAI POINT", "Third Wave Coffee", "DOMINOS PIZZA"])
+@pytest.mark.parametrize("merchant", ["BURGER KING", "Pizza Hut", "KRISPY KREME", "CHAI POINT", "Blue Bottle Coffee", "DOMINOS PIZZA"])
 async def test_brand_named_like_a_person_reaches_the_llm_stage(maker, user_auth, acct, merchant):
     llm = MockProvider({"Message:": {"amount": "500", "type": "debit", "last_four_digits": "1234",
                                      "merchant": merchant, "date": "2025-12-05"},

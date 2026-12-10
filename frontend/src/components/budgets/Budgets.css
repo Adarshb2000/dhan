@@ -243,3 +243,79 @@
   width: auto;
   accent-color: var(--accent-purple);
 }
+
+.budgets-suggest {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-bottom: var(--space-4);
+}
+
+.budgets-suggest .btn {
+  min-height: 44px;
+}
+
+/* ---------- Starter budget sheet ---------- */
+
+.suggest-list {
+  list-style: none;
+  margin: var(--space-3) 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.suggest-list li + li {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.suggest-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 96px;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) 0;
+}
+
+.suggest-row__pick {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 44px;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.suggest-row__pick input {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  accent-color: var(--accent-purple);
+}
+
+.suggest-row__text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.suggest-row__name {
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+}
+
+.suggest-row__meta {
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+}
+
+.suggest-row__amount {
+  min-height: 44px;
+  width: 100%;
+  text-align: right;
+}
+
+.budgets-hint {
+  font-size: var(--font-size-xs);
+  color: var(--text-secondary);
+}

@@ -1,8 +1,17 @@
-import { useCallback, useEffect, useState } from 'react'
-import { listBudgets, createBudget, updateBudget, deleteBudget } from '../api/budgets.js'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import {
+  listBudgets,
+  createBudget,
+  updateBudget,
+  deleteBudget,
+  getBudgetSuggestions,
+  applyBudgetSuggestions,
+  autoSetupBudgets,
+} from '../api/budgets.js'
 import { listCategories } from '../api/categories.js'
 import BudgetCard from '../components/budgets/BudgetCard.jsx'
 import BudgetForm from '../components/budgets/BudgetForm.jsx'
+import SuggestionsSheet from '../components/budgets/SuggestionsSheet.jsx'
 import SwipeActions from '../components/ui/SwipeActions.jsx'
 import PullToRefresh from '../components/ui/PullToRefresh.jsx'
 import { useAuth } from '../context/AuthContext.jsx'
@@ -20,6 +29,31 @@ export default function Budgets() {
   const [error, setError] = useState('')
   const [form, setForm] = useState(null) // { budget } | null
   const [reloadKey, setReloadKey] = useState(0)
+  const [autoDone, setAutoDone] = useState(false) // starter budgets are tried once, before the list is drawn
+  const [suggest, setSuggest] = useState(null) // the suggestions, for the button and the sheet
+  const [sheet, setSheet] = useState(false)
+  const autoStarted = useRef(false)
+
+  useEffect(() => {
+    if (autoStarted.current) return
+    autoStarted.current = true
+    autoSetupBudgets()
+      .then((made) => {
+        if (made.length > 0) toast.success('Budgets set from your last 3 months. Edit any of them.')
+      })
+      .catch(() => {})
+      .finally(() => setAutoDone(true))
+  }, [toast])
+
+  const loadSuggestions = useCallback(() => {
+    getBudgetSuggestions()
+      .then(setSuggest)
+      .catch(() => setSuggest(null))
+  }, [])
+
+  useEffect(() => {
+    if (autoDone) loadSuggestions()
+  }, [autoDone, loadSuggestions])
 
   useEffect(() => {
     listCategories().then(setCategories).catch(() => {})
@@ -36,8 +70,16 @@ export default function Budgets() {
   }, [includeInactive])
 
   useEffect(() => {
-    load()
-  }, [load, reloadKey])
+    if (autoDone) load()
+  }, [load, reloadKey, autoDone])
+
+  async function handleSuggestions(picks) {
+    const made = await applyBudgetSuggestions(picks)
+    setSheet(false)
+    await load()
+    loadSuggestions()
+    toast.success(made.length === 1 ? 'Budget created' : `${made.length} budgets created`)
+  }
 
   async function handleSave(payload) {
     const editing = Boolean(form?.budget)
@@ -83,6 +125,14 @@ export default function Budgets() {
           + New budget
         </button>
       </div>
+      <div className="budgets-suggest">
+        <button type="button" className="btn btn-ghost btn-block" disabled={!suggest?.ready} onClick={() => setSheet(true)}>
+          Set budgets from my spending
+        </button>
+        {suggest && !suggest.ready && (
+          <p className="budgets-hint">Available once you have a full month of spending to go on.</p>
+        )}
+      </div>
 
       {error && <div className="form-error">{error}</div>}
 
@@ -119,6 +169,15 @@ export default function Budgets() {
           </div>
         )}
       </PullToRefresh>
+
+      {sheet && suggest && (
+        <SuggestionsSheet
+          data={suggest}
+          currency={user?.default_currency || 'INR'}
+          onClose={() => setSheet(false)}
+          onCreate={handleSuggestions}
+        />
+      )}
 
       {form && (
         <BudgetForm

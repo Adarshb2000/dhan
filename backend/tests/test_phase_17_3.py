@@ -430,7 +430,7 @@ async def test_edited_or_tagged_or_noted_receipt_transaction_is_never_auto_merge
 
 async def test_manual_merge_of_reverse_potential_keeps_user_edits_and_undo_restores(client, user_auth, acct, maker, data_dir):
     h = user_auth["headers"]
-    tag = (await client.post("/tags", json={"name": "trip", "color": "#1ABC9C"}, headers=h)).json()
+    tag = (await client.post("/tags", json={"name": "team-outing", "color": "#1ABC9C"}, headers=h)).json()
     dining = await leaf_id(client, user_auth, "expenses/food-and-dining/dining-out")
     rid = await receipt(maker, user_auth, data_dir)
     own = (await task_of(maker, rid)).linked_transaction_id

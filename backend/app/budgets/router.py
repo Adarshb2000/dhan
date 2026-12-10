@@ -11,7 +11,9 @@ from app.budgets.schemas import (
     BudgetDetailOut,
     BudgetOut,
     BudgetProgressOut,
+    BudgetSuggestions,
     BudgetUpdate,
+    SuggestionsApply,
 )
 from app.database import get_db
 from app.dependencies import get_active_user
@@ -43,6 +45,34 @@ async def list_budgets(
     session: AsyncSession = Depends(get_db),
 ) -> list[dict]:
     return await service.list_budgets(session, current_user.id, include_inactive)
+
+
+@router.get("/suggestions", response_model=BudgetSuggestions)
+async def suggestions(
+    current_user: User = Depends(get_active_user),
+    session: AsyncSession = Depends(get_db),
+) -> dict:
+    return await service.suggest(session, current_user.id)
+
+
+@router.post("/suggestions", status_code=http_status.HTTP_201_CREATED, response_model=list[BudgetOut])
+async def apply_suggestions(
+    data: SuggestionsApply,
+    current_user: User = Depends(get_active_user),
+    session: AsyncSession = Depends(get_db),
+) -> list[dict]:
+    return await service.create_from_suggestions(
+        session, current_user.id, [(p.group_path, p.amount) for p in data.picks]
+    )
+
+
+@router.post("/auto-setup", response_model=list[BudgetOut])
+async def auto_setup(
+    current_user: User = Depends(get_active_user),
+    session: AsyncSession = Depends(get_db),
+) -> list[dict]:
+    """First open of the Budgets page: starter budgets from the last 3 months, once, only if there are none."""
+    return await service.auto_setup(session, current_user.id)
 
 
 @router.get("/{budget_id}", response_model=BudgetDetailOut)

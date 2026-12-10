@@ -59,3 +59,27 @@ class BudgetCategoryBreakdown(BaseModel):
 
 class BudgetDetailOut(BudgetProgressOut):
     categories: list[BudgetCategoryBreakdown]
+
+
+class BudgetSuggestion(BaseModel):
+    group_path: str
+    group_name: str
+    category_ids: list[uuid.UUID]
+    monthly_average: Decimal
+    suggested: Decimal
+    has_budget: bool
+
+
+class BudgetSuggestions(BaseModel):
+    months: list[str]
+    ready: bool
+    suggestions: list[BudgetSuggestion]
+
+
+class SuggestionPick(BaseModel):
+    group_path: str
+    amount: Decimal | None = Field(default=None, gt=0, le=Decimal("10000000000"))
+
+
+class SuggestionsApply(BaseModel):
+    picks: list[SuggestionPick] = Field(min_length=1, max_length=50)

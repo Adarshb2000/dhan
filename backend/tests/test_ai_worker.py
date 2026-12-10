@@ -480,10 +480,14 @@ async def test_stolen_task_cannot_commit_a_second_transaction(maker, user_auth, 
         async with maker() as s:
             assert await queue.recover_stale_tasks(s, "worker-A", single_instance=True) == 1
         assert await run_once(maker, "worker-A", llm) is True
-        # B wakes up, books its own transaction, and tries to complete: must raise, leave nothing
-        parsed_b = await ai_service.process_task(s_b, task_b, llm)
-        with pytest.raises(queue.TaskLost):
-            await queue.complete(s_b, task_id, "worker-B", *parsed_b)
+        # B wakes up and tries to book its own transaction: the lock check sees the task is no longer B's and
+        # writes nothing (Phase 20: the same check protects a task whose row a data reset removed)
+        from app.ai import duplicates as dup
+
+        with pytest.raises(dup.TaskGone):
+            await ai_service.process_task(s_b, task_b, llm)
+        with pytest.raises(queue.TaskLost):  # and the old guard still holds for a worker that got past it
+            await queue.complete(s_b, task_id, "worker-B", {}, 0.5, None)
     finally:
         await s_b.close()
     task = await reload_task(maker, task_id)

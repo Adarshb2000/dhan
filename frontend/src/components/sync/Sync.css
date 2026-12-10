@@ -1,0 +1,185 @@
+/* Sync data page. Tokens only. One card per source: title, one line on what it brings in, how far back, the action. */
+
+.sync-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.sync-page .section-title {
+  margin-bottom: 0;
+}
+
+.sync-intro {
+  color: var(--text-secondary);
+  font-size: var(--font-size-sm);
+  margin-top: calc(var(--space-2) * -1);
+}
+
+.sync-card {
+  padding: var(--space-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  overflow-wrap: anywhere;
+  scroll-margin-top: var(--space-4);
+}
+
+.sync-card__title {
+  font-size: var(--font-size-lg);
+}
+
+.sync-card__lead {
+  color: var(--text-secondary);
+  font-size: var(--font-size-sm);
+  line-height: 1.5;
+}
+
+.sync-card__reach {
+  color: var(--text-muted);
+  font-size: var(--font-size-xs);
+  line-height: 1.5;
+  margin-top: calc(var(--space-2) * -1);
+}
+
+.sync-hint {
+  color: var(--text-muted);
+  font-size: var(--font-size-xs);
+  line-height: 1.5;
+}
+
+.sync-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.sync-field label {
+  font-size: var(--font-size-sm);
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.sync-field select,
+.sync-field input[type='file'] {
+  min-height: 44px;
+  max-width: 100%;
+}
+
+.sync-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.sync-actions .btn {
+  min-height: 44px;
+}
+
+/* How-to-export steps stay folded until asked for. */
+.sync-how {
+  border-top: 1px solid var(--border-subtle);
+  padding-top: var(--space-2);
+}
+
+.sync-how summary {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.sync-how ol,
+.sync-how ul {
+  margin: 0 0 var(--space-3);
+  padding-left: var(--space-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  color: var(--text-secondary);
+  font-size: var(--font-size-sm);
+  line-height: 1.5;
+}
+
+.sync-running {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.sync-running__row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  font-size: var(--font-size-sm);
+}
+
+.sync-cancel {
+  min-height: 44px;
+  min-width: 44px;
+  flex-shrink: 0;
+}
+
+.sync-recent {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.sync-recent li + li {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.sync-recent__row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 44px;
+  padding: var(--space-3) 0;
+  color: var(--text-primary);
+}
+
+.sync-recent__main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.sync-recent__name {
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sync-recent__status {
+  font-size: var(--font-size-xs);
+  color: var(--text-secondary);
+  text-align: right;
+}
+
+.sync-kind {
+  min-width: 68px;
+  padding: 2px var(--space-2);
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border-strong);
+  font-size: var(--font-size-xs);
+  color: var(--text-secondary);
+  text-align: center;
+}

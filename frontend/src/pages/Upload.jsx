@@ -4,9 +4,7 @@ import { getAiStatus, uploadReceipt } from '../api/ai.js'
 import CameraCapture from '../components/upload/CameraCapture.jsx'
 import FileUpload from '../components/upload/FileUpload.jsx'
 import UploadStatus from '../components/upload/UploadStatus.jsx'
-import StatementUpload from '../components/statements/StatementUpload.jsx'
 import '../components/upload/Upload.css'
-import '../components/statements/Statements.css'
 
 function uploadErrorMessage(err) {
   const status = err.response?.status
@@ -22,7 +20,6 @@ export default function Upload() {
   const busy = progress !== null
   const inFlight = useRef(false)
   const [working, setWorking] = useState(0)
-  const [mode, setMode] = useState('receipt') // 'receipt' | 'statement'
 
   const refreshWorking = useCallback(() => {
     getAiStatus()
@@ -58,25 +55,7 @@ export default function Upload() {
 
   return (
     <div className="page-container">
-      <h1 className="section-title">{mode === 'receipt' ? 'Upload receipt' : 'Import bank statement'}</h1>
-
-      <div className="upload-mode" role="tablist">
-        {[
-          ['receipt', 'Receipt'],
-          ['statement', 'Bank statement'],
-        ].map(([key, label]) => (
-          <button
-            key={key}
-            type="button"
-            role="tab"
-            aria-selected={mode === key}
-            className={`upload-mode__tab${mode === key ? ' upload-mode__tab--active' : ''}`}
-            onClick={() => setMode(key)}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+      <h1 className="section-title">Upload receipt</h1>
 
       {working > 0 && (
         <Link to="/processing" className="upload-processing-chip">
@@ -84,9 +63,7 @@ export default function Upload() {
         </Link>
       )}
 
-      {mode === 'statement' ? (
-        <StatementUpload />
-      ) : taskId ? (
+      {taskId ? (
         <>
           <p className="upload-status__detail">
             Sent. <Link to="/processing">Track it in Processing</Link>
@@ -110,6 +87,10 @@ export default function Upload() {
           )}
         </div>
       )}
+
+      <p className="upload-sync-note">
+        Bank statements, old mail and holdings: <Link to="/sync">Sync data</Link>
+      </p>
     </div>
   )
 }

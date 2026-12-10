@@ -14,6 +14,11 @@ export async function uploadStatement({ accountId, file, onProgress }) {
   return data
 }
 
+export async function listStatementImports() {
+  const { data } = await api.get('/statements/imports')
+  return data
+}
+
 export async function getStatementImport(id) {
   const { data } = await api.get(`/statements/imports/${id}`)
   return data

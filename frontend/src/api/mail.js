@@ -5,6 +5,12 @@ export async function getMailAddress() {
   return data
 }
 
+// Read only: address is null when none exists yet (GET /mail/address would create one).
+export async function getCurrentMailAddress() {
+  const { data } = await api.get('/mail/address/current')
+  return data
+}
+
 export async function rotateMailAddress() {
   const { data } = await api.post('/mail/address/rotate')
   return data

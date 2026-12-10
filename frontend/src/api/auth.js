@@ -36,3 +36,9 @@ export async function completeSetup() {
   const { data } = await api.post('/auth/me/setup-complete')
   return data
 }
+
+// Deletes this user's data (not the account). The server checks the password and rate-limits wrong guesses.
+export async function resetData(password) {
+  const { data } = await api.post('/auth/reset-data', { password })
+  return data
+}

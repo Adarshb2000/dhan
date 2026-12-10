@@ -304,6 +304,24 @@ async def lock_user(session: AsyncSession, user_id: uuid.UUID, *, timeout: str |
     await session.execute(text("SET LOCAL lock_timeout = 0"))
 
 
+class TaskGone(Exception):
+    """The task row is gone (the user reset their data) or no longer this worker's: nothing may be written for it."""
+
+
+async def lock_task(session: AsyncSession, task: AITask) -> None:
+    """The worker's lock: ``lock_user`` with the worker's timeout, then a check, under the lock, that the task row
+    still exists and is still claimed by this worker. A reset of the user's data deletes the task row under the same
+    lock, so after this returns nothing the worker writes can point at deleted data. Raises TaskGone otherwise."""
+    await lock_user(session, task.user_id, timeout=WORKER_LOCK_TIMEOUT)
+    alive = (
+        await session.execute(
+            select(AITask.id).where(AITask.id == task.id, AITask.status == "processing", AITask.claimed_by == task.claimed_by)
+        )
+    ).scalar_one_or_none()
+    if alive is None:
+        raise TaskGone()
+
+
 # --------------------------------------------------------------------------- writing evidence
 
 

@@ -36,6 +36,9 @@ export default function More() {
           <Link to="/processing" className="btn btn-ghost btn-block">
             Processing
           </Link>
+          <Link to="/sync" className="btn btn-ghost btn-block">
+            Sync data
+          </Link>
           <Link to="/inbox" className="btn btn-ghost btn-block">
             Inbox
           </Link>

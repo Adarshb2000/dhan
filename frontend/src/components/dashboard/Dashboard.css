@@ -361,3 +361,20 @@
 .recent__amount--out {
   color: var(--text-primary);
 }
+
+.dash-empty {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
+}
+
+.dash-empty__links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.dash-empty__links .btn {
+  min-height: 44px;
+}
