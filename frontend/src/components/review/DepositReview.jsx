@@ -183,8 +183,9 @@ function RenewalForm({ item, run, busy }) {
       <div className="review-card__target">
         <strong>The advice says</strong>
         <span>
-          {formatMoney(f.principal, item.currency || 'INR')} renewed until {f.maturity_date ? formatDate(f.maturity_date) : '?'} for{' '}
-          {f.maturity_amount ? formatMoney(f.maturity_amount, item.currency || 'INR') : '?'} at {f.rate}%
+          {target
+            ? `${formatMoney(f.principal, item.currency || 'INR')} renewed until ${f.maturity_date ? formatDate(f.maturity_date) : '?'} for ${f.maturity_amount ? formatMoney(f.maturity_amount, item.currency || 'INR') : '?'} at ${Number(f.rate)}%`
+            : `${formatMoney(f.principal, item.currency || 'INR')} from ${f.start_date ? formatDate(f.start_date) : '?'} to ${f.maturity_date ? formatDate(f.maturity_date) : '?'}, maturing at ${f.maturity_amount ? formatMoney(f.maturity_amount, item.currency || 'INR') : '?'} at ${Number(f.rate)}%`}
         </span>
       </div>
       {target ? (
@@ -221,11 +222,12 @@ function RenewalForm({ item, run, busy }) {
           type="button"
           className="btn btn-secondary"
           disabled={busy}
-          onClick={() => run((api) => api.depositDismiss(item.id), { optimistic: true, message: 'Dismissed. Nothing was booked.' })}
+          onClick={() => run((api) => api.depositDismiss(item.id), { optimistic: true, message: 'Added as a new deposit.' })}
         >
-          Not a renewal
+          It&apos;s a new deposit
         </button>
       </div>
+      {!target && <p className="review-card__notice">A new deposit account is made from this advice, and the debit that paid for it is looked for.</p>}
     </div>
   )
 }

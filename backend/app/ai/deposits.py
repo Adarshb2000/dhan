@@ -99,9 +99,26 @@ async def read_advice(llm: LLMProvider | None, text: str, *, not_renewal: bool =
         model = advice_rules.llm_fields(raw, text)
         if model is not None:
             advice = advice_rules.merge_model(advice, model)
-    if not_renewal:  # the user said "Not a renewal": it is read as the new deposit it is
-        advice.is_renewal = False
+    if not_renewal:  # the user said "It's a new deposit": no renewal rule (heading or deposit number) applies
+        advice.is_renewal, advice.force_new = False, True
     return advice, advice_rules.validate(advice, text)
+
+
+def number_hash(number: str | None) -> str | None:
+    """A keyed hash of the whole printed deposit number: the number itself is never stored."""
+    return dup.keyed_hash("fdnum", number) if number else None
+
+
+def same_deposit_number(fd: FixedDeposit, advice: advice_rules.Advice) -> bool:
+    """The advice prints this deposit's number. The whole number's keyed hash decides when both sides have one;
+    otherwise the last four digits AND the bank (a bank known on both sides must be the same one)."""
+    if not advice.number_printed or not advice.number_last4 or fd.number_last4 != advice.number_last4:
+        return False
+    if fd.number_hash and advice.number_full:
+        return fd.number_hash == number_hash(advice.number_full)
+    if fd.bank_name and advice.bank_name and fd.bank_name != advice.bank_name:
+        return False
+    return True
 
 
 def text_hash(text: str) -> str:
@@ -466,6 +483,7 @@ def _apply_fields(fd: FixedDeposit, advice: advice_rules.Advice) -> None:
     fd.maturity_amount, fd.rate = advice.maturity_amount, advice.rate
     fd.period_text = (advice.period_text or "")[:60] or None
     fd.number_last4, fd.bank_name = advice.number_last4, advice.bank_name
+    fd.number_hash = number_hash(advice.number_full) if advice.number_printed else None
     fd.maturity_instruction = (advice.instruction or "")[:120] or None
     fd.renew = advice.renew
     fd.interest_payout = advice.interest_paid_out
@@ -488,6 +506,8 @@ async def _find_copy(session: AsyncSession, user_id: uuid.UUID, advice: advice_r
         if fd.number_last4 and advice.number_last4:
             if fd.number_last4 != advice.number_last4:
                 continue  # two printed numbers that differ: two deposits
+            if fd.number_hash and advice.number_full and fd.number_hash != number_hash(advice.number_full):
+                continue  # the same last four of two different whole numbers
             if advice.number_printed:  # the same deposit number, read from a deposit label of the text: the same deposit
                 return fd, "exact"
         return fd, "possible"
@@ -514,9 +534,15 @@ async def book(
         else:
             old.advice_task_id = None
     await session.flush()
-    if advice.is_renewal:
-        return await _book_renewal(session, task, advice, problems, source_hash, fields, result, removed)
     copy_of, how = await _find_copy(session, task.user_id, advice, source_hash) if advice.complete() else (None, None)
+    if not (copy_of is not None and how == "exact") and not advice.force_new:
+        # The deposit number printed on the advice is a deposit the user already has: it renews that deposit, with or
+        # without a heading that says so. A number nobody has is a new deposit, unless the heading says renewal.
+        target = await _number_target(session, task.user_id, advice)
+        if target is not None:
+            advice.is_renewal = True
+        if advice.is_renewal:
+            return await _book_renewal(session, task, advice, problems, source_hash, fields, result, removed, target)
     if copy_of is not None and how == "exact":
         result["deposit"] = {**fd_record(copy_of), "state": "duplicate", "duplicate_of": str(copy_of.id), "fields": fields,
                              "reason": "The same fixed deposit as one already added: the same file, or the same number, amount and dates.",
@@ -545,6 +571,15 @@ async def book(
         result["deposit"] = {**fd_record(fd), "fields": fields, **({"removed_expense": removed} if removed else {})}
         return Booked(result, 0.5, None)
     fd.status, fd.validated_by = "awaiting_source", "advice"
+    # A renewal heading AND a new-deposit marker, and no number of the user's own: the marker decided, not the user. The
+    # deposit is made but no existing debit is taken as its funding (a renewal moves no money; an equal debit to somebody
+    # else must not become a transfer): Review asks which debit paid for it.
+    unsure = advice.renewal_cue and advice.new_marker and not advice.force_new
+    if unsure:
+        fd.validated_by = "unsure"
+        fd.review_reason = (
+            "This advice says both renewal and new deposit. It is added as a new deposit: choose the debit that paid for it."
+        )
     await create_account(session, fd)
     await session.flush()
     result["deposit"] = {**fd_record(fd), "fields": fields, **({"removed_expense": removed} if removed else {})}
@@ -552,7 +587,7 @@ async def book(
     linked = None
     try:
         async with session.begin_nested():
-            linked = await try_fund_existing_debit(session, fd)
+            linked = None if unsure else await try_fund_existing_debit(session, fd)
     except DepositRefused:
         linked = None
     await session.refresh(fd)
@@ -563,13 +598,24 @@ async def book(
     return Booked(result, 0.99, linked[0].id if linked else None)
 
 
+async def _number_target(session: AsyncSession, user_id: uuid.UUID, advice: advice_rules.Advice) -> FixedDeposit | None:
+    """The one open deposit whose number the advice prints."""
+    if not advice.number_printed or not advice.number_last4:
+        return None
+    rows = (await session.execute(select(FixedDeposit).where(
+        FixedDeposit.user_id == user_id, FixedDeposit.status == "open", FixedDeposit.is_renewal.is_(False),
+        FixedDeposit.number_last4 == advice.number_last4))).scalars().all()
+    found = [f for f in rows if same_deposit_number(f, advice)]
+    return found[0] if len(found) == 1 else None
+
+
 async def _renewal_target(session: AsyncSession, user_id: uuid.UUID, advice: advice_rules.Advice) -> FixedDeposit | None:
     """The open deposit a renewal advice renews: the same deposit number, else exactly one whose maturity amount is the
     new principal on about the old maturity date. None when not exactly one."""
     open_fds = (await session.execute(select(FixedDeposit).where(
         FixedDeposit.user_id == user_id, FixedDeposit.status == "open", FixedDeposit.is_renewal.is_(False)))).scalars().all()
     if advice.number_printed and advice.number_last4:
-        found = [f for f in open_fds if f.number_last4 == advice.number_last4]
+        found = [f for f in open_fds if same_deposit_number(f, advice)]
         if len(found) == 1:
             return found[0]
     if advice.principal is None or advice.start_date is None:
@@ -577,14 +623,16 @@ async def _renewal_target(session: AsyncSession, user_id: uuid.UUID, advice: adv
     found = [
         f for f in open_fds
         if f.maturity_amount == advice.principal and f.maturity_date is not None and abs((advice.start_date - f.maturity_date).days) <= 5
+        and not (advice.number_printed and f.number_last4 and not same_deposit_number(f, advice))  # a number that is another deposit's
     ]
     return found[0] if len(found) == 1 else None
 
 
-async def _book_renewal(session, task, advice, problems, source_hash, fields, result, removed) -> Booked:
+async def _book_renewal(session, task, advice, problems, source_hash, fields, result, removed, target=None) -> Booked:
     """A renewal advice moves no money. It never makes a deposit that waits for a source and never a transfer: it goes
     to Review as "Renewal of <FD>?" (or, with no deposit found, asks which one), where the user applies it."""
-    target = await _renewal_target(session, task.user_id, advice)
+    if target is None:
+        target = await _renewal_target(session, task.user_id, advice)
     fd = FixedDeposit(
         user_id=task.user_id, status="review", advice_task_id=task.id, source_hash=source_hash, review_fields=fields,
         currency="INR", is_renewal=True, renewal_of=None if target is None else target.id,
@@ -597,7 +645,11 @@ async def _book_renewal(session, task, advice, problems, source_hash, fields, re
     fd.review_reason = (
         f"Renewal of {name or 'a fixed deposit'}? This advice renews a deposit: no money moves and no new deposit is made."
         if target is not None
-        else "This looks like a renewal advice, but no open deposit matches it. Say which deposit it renews. No money moves and no new deposit is made."
+        else (
+            "This looks like a renewal advice, but no open deposit of yours matches it. If it renews one of your deposits, say which. "
+            "If it is a new deposit, tap \u201cIt\u2019s a new deposit\u201d: a new deposit account is created and the debit that paid for it is looked for. "
+            "Nothing moves until you answer."
+        )
     )
     if problems:
         fd.review_reason += " Check the amounts: " + " ".join(problems)
@@ -668,6 +720,8 @@ async def link_debit(session: AsyncSession, tx: Transaction, text: str = "") -> 
     if len(fds) != 1:
         return None
     fd = fds[0]
+    if fd.validated_by == "unsure":  # the user chooses the debit
+        return None
     if fd.validated_by != "advice" and not FD_WORDS.search(text or ""):
         return None
     try:

@@ -449,6 +449,10 @@ async def undo_renew(session: AsyncSession, user_id: uuid.UUID, fd_id: uuid.UUID
         fd.principal, fd.maturity_amount, fd.rate = Decimal(old["principal"]), Decimal(old["maturity_amount"]), Decimal(old["rate"])
         fd.start_date, fd.maturity_date = _date.fromisoformat(old["start_date"]), _date.fromisoformat(old["maturity_date"])
         fd.renew = bool(old.get("renew"))
+        if old.get("hash_copied"):
+            fd.number_hash = None
+            if old.get("last4_copied"):
+                fd.number_last4 = None
         fd.renewals = len(stack)
         state["renews"] = stack
         if not stack:
@@ -480,6 +484,16 @@ async def apply_renewal(session: AsyncSession, user_id: uuid.UUID, fd_id: uuid.U
         if None in (row.principal, row.maturity_date, row.maturity_amount) or Decimal(row.principal) != Decimal(target.maturity_amount or 0):
             raise DepositConflict("The renewal's amount is not the deposit's maturity amount: renew it by hand from the account page")
         await _renew_core(session, user_id, target, row.maturity_date, Decimal(row.maturity_amount), row.rate)
+        if target.number_hash is None and row.number_hash and row.number_last4 and target.number_last4 in (None, row.number_last4):
+            # The advice printed the whole number of this deposit: later advices match it exactly. Undo takes it back.
+            last4_copied = target.number_last4 is None
+            target.number_hash = row.number_hash
+            target.number_last4 = row.number_last4
+            state = dict(target.undo_state or {})
+            top = dict(state["renews"][-1])
+            top["hash_copied"], top["last4_copied"] = True, last4_copied
+            state["renews"] = [*state["renews"][:-1], top]
+            target.undo_state = state
         task_id = row.advice_task_id
         await session.delete(row)
         await session.flush()

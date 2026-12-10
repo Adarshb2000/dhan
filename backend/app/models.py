@@ -812,6 +812,7 @@ class FixedDeposit(Base):
     currency: Mapped[str] = mapped_column(String(3), nullable=False, default="INR", server_default=text("'INR'"))
     bank_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
     number_last4: Mapped[str | None] = mapped_column(String(4), nullable=True)
+    number_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)  # keyed hash of the whole number, never the number
     principal: Mapped[Decimal | None] = mapped_column(Numeric(15, 2), nullable=True)
     start_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     maturity_date: Mapped[date | None] = mapped_column(Date, nullable=True)

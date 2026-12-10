@@ -103,6 +103,8 @@ _RENEWAL = re.compile(
 )
 # A maturity instruction ("Auto renewal of principal and interest", "will be renewed on maturity") is not a renewal advice.
 _INSTRUCTION_LINE = re.compile(r"instruction|on\s*maturity|at\s*maturity|will\s*be|auto(?:matic)?[\s-]*renew|renewal\s*of\s*principal|if\s*any|note", re.IGNORECASE)
+# "Booking/Renewal Advice" is one template for both: it says nothing either way (neither a renewal cue nor a marker).
+_AMBIGUOUS_HEADING = re.compile(r"booking\s*(?:/|or|and|&)\s*renewal|renewal\s*(?:/|or|and|&)\s*booking", re.IGNORECASE)
 HEADING_LINES = 6
 
 
@@ -110,7 +112,44 @@ def renewal_in_heading(text: str) -> bool:
     """The document says it is a renewal: a document-type phrase in its heading or opening lines, never in a maturity
     instruction or a footer."""
     lines = [ln for ln in normalise(text).replace("|", " ").splitlines() if ln.strip()][:HEADING_LINES]
-    return any(_RENEWAL.search(ln) and not _INSTRUCTION_LINE.search(ln) for ln in lines)
+    return any(_RENEWAL.search(ln) and not _INSTRUCTION_LINE.search(ln) and not _AMBIGUOUS_HEADING.search(ln) for ln in lines)
+
+
+# The document itself says it opens a deposit: a WHOLE cell or line whose value is exactly "New Deposit", "Initial
+# Deposit", "Fresh Deposit" (or FD / Fixed / Term variants), optionally behind a "Deposit Type" label. Never a word inside
+# a longer cell: "New Deposit No. ...", "Booking Date", "Booking of new deposit is subject to T&C" are labels and terms
+# that renewal advices carry too.
+_NEW_MARKER = re.compile(
+    r"^(?:(?:deposit\s*type|type\s*of\s*deposit|type)\s*:?\s*)?(?:new|fresh|initial)\s+(?:(?:fixed|term)\s+)?(?:deposit|fd)$",
+    re.IGNORECASE,
+)
+
+
+def new_deposit_marker(text: str | None) -> bool:
+    """The document says, as a whole value, that this is a new deposit. It beats a renewal heading."""
+    for line in normalise(text or "").splitlines():
+        for cell in re.split(r"\||\s{3,}", line):
+            cell = cell.strip().rstrip(".:")
+            if cell and _NEW_MARKER.match(cell):
+                return True
+    return False
+
+
+_DATE_LIKE = re.compile(r"\b\d{1,2}\s*[-/.]\s*\d{1,2}\s*[-/.]\s*\d{2,4}\b")
+
+
+def full_number_of(value: str | None) -> str | None:
+    """The whole printed deposit number when it is plain unmasked digits (8 to 20 of them), else None: a masked or partly
+    masked number, a date and a number that does not end in the last four read are never hashed."""
+    if not value:
+        return None
+    text = str(value)
+    if re.search(r"[Xx*\u2022]", text) or _DATE_LIKE.search(text):
+        return None
+    m = re.search(NUM_TOKEN, text)
+    digits = re.sub(r"\D", "", m.group(0)) if m else ""
+    last4 = last_four_of(text)
+    return digits if 8 <= len(digits) <= 20 and last4 is not None and digits.endswith(last4) else None
 _PAYOUT_WORDS = re.compile(r"monthly|quarterly|half[\s-]*yearly|semi[\s-]*annual|yearly|annual|payout|pay\s*out|non[\s-]*cumulative", re.IGNORECASE)
 _NOT_PAYOUT = re.compile(r"on\s*maturity|at\s*maturity|cumulative(?!\s*\w*non)|reinvest|compound", re.IGNORECASE)
 _NUMBER_NEAR_DEPOSIT = _DETECT["number"]
@@ -301,14 +340,21 @@ def parse_rate(value: str | None) -> Decimal | None:
         return None
 
 
+# A printed number: either printed in groups from its first group ("5030 0012 1234", "5030-1428-7051-17": groups of four,
+# then at most one shorter group, then a boundary), or one unbroken run ("50301428705117", "XXXXXXXX1234"). An unbroken
+# run never takes the next token ("503000121234 2026", a customer ID, a date) into the number.
+NUM_TOKEN = r"[\dXx*\u2022]{4}(?:[ -][\dXx*\u2022]{4})+(?:[ -][\dXx*\u2022]{1,3})?(?![\dXx*\u2022])|[\dXx*\u2022]{4,}"
+
+
 def last_four_of(value: str | None) -> str | None:
-    """The last four digits of a printed deposit number ('XXXX1234', '50300123451234'), None when fewer than four are visible."""
+    """The last four digits of a printed deposit number ('XXXX1234', '5030 0012 1234', '50300123451234'), None when fewer than
+    four are visible."""
     if not value:
         return None
-    m = re.search(r"([\dXx*•]{4,})", str(value))
+    m = re.search(NUM_TOKEN, str(value))
     if m is None:
         return None
-    tail = m.group(1)[-4:]
+    tail = re.sub(r"[ -]", "", m.group(0))[-4:]
     return tail if tail.isdigit() else None
 
 
@@ -442,6 +488,10 @@ class Advice:
     via: str = "text"  # text | model
     labels: list[str] = field(default_factory=list)
     is_renewal: bool = False  # the document says it renews a deposit: it moves no money and is never a new deposit
+    number_full: str | None = None  # the whole number when printed unmasked: only ever hashed, never stored or shown
+    new_marker: bool = False  # the text says "New Deposit"/"Initial Deposit"/"Booking": never a renewal by heading
+    renewal_cue: bool = False  # a renewal heading was seen (whether or not a new-deposit marker overrode it)
+    force_new: bool = False  # the user said "it is a new deposit": no renewal rule applies
     number_printed: bool = False  # the number was read from a deposit-specific label of the text (never a model's word)
 
     @property
@@ -542,7 +592,7 @@ def _take(kind: str, text: str):
         if m and (r := parse_rate(m.group(1))) is not None:
             return r, t[m.end() :]
     elif kind == "number":
-        m = re.match(r"([\dXx*•\-]{4,})", t)
+        m = re.match(f"({NUM_TOKEN})", t)
         if m:
             return m.group(1), t[m.end() :]
     elif kind in ("words", "text"):
@@ -575,6 +625,7 @@ def _assign(advice: Advice, field_name: str, value) -> bool:
         advice.words_text = value
     elif field_name == "number" and advice.number_last4 is None:
         advice.number_last4 = last_four_of(value)
+        advice.number_full = full_number_of(value)
     elif field_name == "instruction" and advice.instruction is None:
         advice.instruction = value
     elif field_name == "payout" and advice.payout is None:
@@ -624,7 +675,7 @@ _PRINCIPAL_SENTENCE = re.compile(
     r"(?:fixed|term)\s*deposit[^\n]{0,100}?\b(?:for|of|amount(?:ing)?\s*(?:to)?|worth)\s*(?:rs\.?|inr|₹)\s*([\d,]+(?:\.\d{1,2})?)", re.IGNORECASE
 )
 _NUMBER_SENTENCE = re.compile(
-    r"(?:fixed|term)\s*deposit\s*(?:no\.?|number|a/?c(?:count)?|#)?\s*(?:no\.?|number)?\s*:?\s*([\dXx*•]{4,})", re.IGNORECASE
+    r"(?:fixed|term)\s*deposit\s*(?:no\.?|number|a/?c(?:count)?|#)?\s*(?:no\.?|number)?\s*:?\s*(" + NUM_TOKEN + ")", re.IGNORECASE
 )
 _RATE_SENTENCE = re.compile(r"(\d{1,2}(?:\.\d{1,4})?)\s*%\s*(?:p\.?\s*a\.?|per\s*annum)?", re.IGNORECASE)
 _OPENED_ON = re.compile(r"(?:opened|booked|created|placed|started|start\s*date|date\s*of\s*deposit|value\s*date)\s*(?:on|:)?\s*([^\n,;]{4,30})", re.IGNORECASE)
@@ -636,6 +687,7 @@ def _read_sentences(advice: Advice, flat: str) -> None:
         advice.principal = parse_amount(m.group(1))
     if advice.number_last4 is None and (m := _NUMBER_SENTENCE.search(flat)):
         advice.number_last4 = last_four_of(m.group(1))
+        advice.number_full = full_number_of(m.group(1))
     if advice.maturity_date is None and (m := re.search(r"maturity\s*date[^\d]{0,12}([^\n;]{5,30})", flat, re.IGNORECASE)):
         advice.maturity_date = parse_date(m.group(1))
     if advice.maturity_amount is None and (
@@ -676,7 +728,9 @@ def read(text: str | None) -> Advice | None:
         if advice.words_text is not None:
             advice.words_labelled = True
     advice.bank_name = _bank_of(flat)
-    advice.is_renewal = renewal_in_heading(text)
+    advice.new_marker = new_deposit_marker(text)
+    advice.renewal_cue = renewal_in_heading(text)
+    advice.is_renewal = advice.renewal_cue and not advice.new_marker
     advice.number_printed = advice.number_last4 is not None
     return advice
 
@@ -709,7 +763,9 @@ def llm_fields(raw, text: str) -> Advice | None:
             advice.period_text, advice.period = str(raw["period"])[:60], p
     advice.number_last4 = last_four_of(str(raw.get("deposit_number") or ""))
     advice.number_printed = False  # a model's word is never the key that says two advices are one deposit
-    advice.is_renewal = renewal_in_heading(text)
+    advice.new_marker = new_deposit_marker(text)
+    advice.renewal_cue = renewal_in_heading(text)
+    advice.is_renewal = advice.renewal_cue and not advice.new_marker
     if raw.get("interest_payout"):
         advice.payout = str(raw["interest_payout"])[:60]
     if raw.get("maturity_instruction"):
