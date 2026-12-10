@@ -769,7 +769,18 @@ async def test_dashboard_totals_drop_by_the_paired_amount_and_the_reward_is_inco
     after = await summary()
     assert D(after["spent"]) == D("0") and D(after["income"]) == D("15.00")  # both dropped by the paired amount; the reward stays income
     cats = (await client.get("/categories/tree/aggregated?from=2025-12-01&to=2025-12-31", headers=h)).json()
-    assert "9985" not in json.dumps(cats)
+    def amounts(node):  # every value except ids, which are random UUIDs and may contain "9985"
+        if isinstance(node, dict):
+            for k, v in node.items():
+                if k != "id" and not k.endswith("_id"):
+                    yield from amounts(v)
+        elif isinstance(node, list):
+            for v in node:
+                yield from amounts(v)
+        else:
+            yield str(node)
+
+    assert not any("9985" in v for v in amounts(cats))
     undone = await client.post(f"/review/transfers/{d}/undo", headers=H(user_auth))
     assert undone.status_code == 200
     restored = await summary()
