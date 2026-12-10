@@ -121,6 +121,9 @@ class Candidate:
     # The text carries something that tells two purchases apart (a reference, a time to the second, a balance or
     # limit figure). Without one, two identical texts could be two real purchases.
     distinguished: bool = False
+    # Phase 19.1: fixed-text facts for transfer pairing (see app.ai.transfers.read_markers).
+    pay_marker: str | None = None
+    named_last_four: str | None = None
     extra: dict = field(default_factory=dict)
 
 
@@ -326,6 +329,8 @@ def evidence_row(c: Candidate, tx_id: uuid.UUID, link: str) -> TransactionEviden
         content_hash=c.content_hash,
         file_sha256=c.file_sha256,
         method=c.method,
+        pay_marker=c.pay_marker,
+        named_last_four=c.named_last_four,
     )
 
 

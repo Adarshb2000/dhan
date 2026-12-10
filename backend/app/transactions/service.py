@@ -549,7 +549,12 @@ async def delete_transaction(session: AsyncSession, user_id: uuid.UUID, tx_id: u
     # leave the Splits balance permanently off — refuse (R2).
     if await _settled_split_count(session, tx.id):
         raise TransactionConflict("Transaction has settled splits and cannot be deleted")
+    reward_id = (tx.pair_snapshot or {}).get("reward_tx_id")  # a card payment's small reward income goes with its transfer
     await session.delete(tx)
+    if reward_id:
+        reward = await session.get(Transaction, uuid.UUID(reward_id))
+        if reward is not None and reward.user_id == user_id:
+            await session.delete(reward)
     await session.commit()
 
 

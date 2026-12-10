@@ -208,6 +208,9 @@ class Transaction(Base):
     time_precision: Mapped[str] = mapped_column(String(6), nullable=False, default="day", server_default=text("'day'"))
     time_source: Mapped[str | None] = mapped_column(String(16), nullable=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Phase 19.1: set on a transfer made by pairing two legs (or one leg and a card), holding what undo needs; set on a
+    # reward income made by a card payment ({"reward_of": id}); {"declined": true} once the user refused a pairing.
+    pair_snapshot: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
@@ -710,7 +713,7 @@ class TransactionEvidence(Base):
             postgresql_where=text("rrn IS NOT NULL AND link = 'primary' AND NOT separated AND kind <> 'receipt'"),
         ),
         CheckConstraint("kind IN ('sms', 'email', 'receipt', 'statement_row')", name="ck_transaction_evidence_kind"),
-        CheckConstraint("link IN ('primary', 'duplicate')", name="ck_transaction_evidence_link"),
+        CheckConstraint("link IN ('primary', 'duplicate', 'transfer_leg')", name="ck_transaction_evidence_link"),
         CheckConstraint("direction IN ('debit', 'credit')", name="ck_transaction_evidence_direction"),
         CheckConstraint("time_precision IN ('second', 'minute', 'day')", name="ck_transaction_evidence_precision"),
     )
@@ -719,7 +722,7 @@ class TransactionEvidence(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     transaction_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("transactions.id", ondelete="CASCADE"), nullable=False)
     kind: Mapped[str] = mapped_column(String(14), nullable=False)
-    link: Mapped[str] = mapped_column(String(9), nullable=False, default="primary", server_default=text("'primary'"))
+    link: Mapped[str] = mapped_column(String(16), nullable=False, default="primary", server_default=text("'primary'"))
     separated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
     task_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True), ForeignKey("ai_tasks.id", ondelete="SET NULL"), nullable=True)
     statement_import_id: Mapped[uuid.UUID | None] = mapped_column(
@@ -739,10 +742,37 @@ class TransactionEvidence(Base):
     content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     file_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)  # receipts (18.2)
     method: Mapped[str | None] = mapped_column(String(7), nullable=True)  # receipts (18.2): card | upi | cash | unknown
+    # Phase 19.1, from fixed text rules only: 'card' (a card-bill payment word), 'biller' (a generic bill-pay word:
+    # BillDesk, BBPS) or 'received' (a card statement's payment-received wording); and a card last four the text names.
+    pay_marker: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    named_last_four: Mapped[str | None] = mapped_column(String(4), nullable=True)
     # A possible duplicate (bank to bank): the other transaction and the reason, until the user decides.
     possible_of: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True), ForeignKey("transactions.id", ondelete="SET NULL"), nullable=True)
     possible_reason: Mapped[str | None] = mapped_column(String(300), nullable=True)
     merge: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class TransferSuggestion(Base):
+    """A possible internal transfer waiting for the user's answer (Phase 19.1): ``tx_id`` and ``other_id`` may be the
+    two legs of one move between the user's own accounts. ``other_id`` is NULL for "looks like a card bill payment,
+    which card?". Deleted when answered, and with either transaction."""
+
+    __tablename__ = "transfer_suggestions"
+    __table_args__ = (
+        Index("ix_transfer_suggestions_user", "user_id"),
+        Index("ix_transfer_suggestions_other", "other_id"),
+        Index("uq_transfer_suggestions_pair", "tx_id", "other_id", unique=True, postgresql_where=text("other_id IS NOT NULL")),
+        Index("uq_transfer_suggestions_pick", "tx_id", unique=True, postgresql_where=text("other_id IS NULL")),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=_uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    tx_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("transactions.id", ondelete="CASCADE"), nullable=False)
+    other_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True), ForeignKey("transactions.id", ondelete="CASCADE"), nullable=True)
+    rule: Mapped[str] = mapped_column(String(24), nullable=False)
+    reason: Mapped[str] = mapped_column(String(300), nullable=False)
+    reward_amount: Mapped[Decimal | None] = mapped_column(Numeric(15, 2), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 

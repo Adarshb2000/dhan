@@ -2,7 +2,7 @@ import { useToast } from '../context/ToastContext.jsx'
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { deleteTransaction, getTransaction } from '../api/transactions.js'
-import { listEvidence, undoDuplicate } from '../api/review.js'
+import { getPairInfo, listEvidence, undoDuplicate, undoTransfer } from '../api/review.js'
 import { listAccounts } from '../api/accounts.js'
 import { listCategories } from '../api/categories.js'
 import { listTags } from '../api/tags.js'
@@ -27,6 +27,8 @@ export default function TransactionDetail() {
   const [showForm, setShowForm] = useState(false)
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   const [sources, setSources] = useState([])
+  const [pair, setPair] = useState(null) // "Paired as a transfer with ..." (Phase 19.1)
+  const [confirmingUndo, setConfirmingUndo] = useState(false)
 
   async function load() {
     setError('')
@@ -43,7 +45,18 @@ export default function TransactionDetail() {
     listCategories().then(setCategories).catch(() => {})
     listTags().then(setTags).catch(() => {})
     listEvidence(id).then(setSources).catch(() => setSources([]))
+    getPairInfo(id).then(setPair).catch(() => setPair(null))
   }, [id])
+
+  async function handleUndoTransfer() {
+    try {
+      await undoTransfer(id)
+      toast.success('Separated again. Check both in Review or Transactions.')
+      navigate('/transactions')
+    } catch (err) {
+      toast.fromError(err, 'Could not undo that.')
+    }
+  }
 
   async function handleUndo(evidenceId) {
     try {
@@ -151,16 +164,50 @@ export default function TransactionDetail() {
         </>
       )}
 
-      {sources.length > 0 && (
+      {(sources.length > 0 || pair) && (
         <>
           <h2 className="section-title">Sources</h2>
           <div className="components-list glass">
+            {pair && (
+              <div className="component-row" style={{ flexWrap: 'wrap' }}>
+                <div className="component-row__body">
+                  <div className="component-row__name">
+                    {pair.one_sided && !pair.completed
+                      ? `Paid to ${pair.with_label}, as a transfer`
+                      : `Paired as a transfer with ${pair.with_label}`}
+                    {pair.auto ? ' (automatic)' : ''}
+                  </div>
+                  <div className="component-row__path" style={{ whiteSpace: 'normal', overflow: 'visible', textOverflow: 'clip' }}>
+                    {pair.reason.replace(/\.$/, '')}.
+                    {pair.reward ? ` The extra ${formatMoney(pair.reward, tx.currency)} the card received is booked as reward income.` : ''}
+                  </div>
+                </div>
+                {confirmingUndo ? (
+                  <div role="alertdialog" aria-label="Undo the transfer" style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)', width: '100%' }}>
+                    <span className="component-row__path" style={{ whiteSpace: 'normal', overflow: 'visible', textOverflow: 'clip' }}>
+                      Undo the transfer? Both entries come back and this pair won't be suggested again.
+                    </span>
+                    <button type="button" className="btn btn-primary" onClick={handleUndoTransfer}>
+                      Yes, undo
+                    </button>
+                    <button type="button" className="btn btn-ghost" onClick={() => setConfirmingUndo(false)}>
+                      Keep it
+                    </button>
+                  </div>
+                ) : (
+                  <button type="button" className="btn btn-ghost" onClick={() => setConfirmingUndo(true)}>
+                    Undo
+                  </button>
+                )}
+              </div>
+            )}
             {sources.map((source) => (
               <div key={source.id} className="component-row">
                 <div className="component-row__body">
                   <div className="component-row__name">
                     {{ sms: 'SMS', email: 'Email', statement_row: 'Statement row', receipt: 'Receipt' }[source.kind] || source.kind}
                     {source.link === 'duplicate' ? ' (a copy of the same purchase)' : ''}
+                    {source.link === 'transfer_leg' ? ' (the other side of this transfer)' : ''}
                   </div>
                   <div className="component-row__path">
                     {formatDate(source.occurred_at)}

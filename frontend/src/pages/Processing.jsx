@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { getAiStatus, listAiTasks, reprocessAiTask, retryAiTask, sendAiTaskToReview, undoDuplicateTask } from '../api/ai.js'
+import { getAiStatus, listAiTasks, reprocessAiTask, retryAiTask, sendAiTaskToReview, undoDuplicateTask, undoTransferTask } from '../api/ai.js'
 import EmptyState from '../components/ui/EmptyState.jsx'
 import Skeleton from '../components/ui/Skeleton.jsx'
 import { useToast } from '../context/ToastContext.jsx'
@@ -217,6 +217,14 @@ function Row({ task, onRetry, onAction, busy }) {
               Not the same, keep both
             </button>
           )}
+          {actions.includes('undo_transfer') && (
+            <button type="button" className="btn btn-ghost" disabled={busy}
+              aria-label={`Undo the transfer ${task.summary} was paired into`}
+              onClick={() => onAction('undo_transfer', task)}
+            >
+              Undo the transfer
+            </button>
+          )}
           {actions.includes('reprocess') && (
             <button type="button" className="btn btn-ghost" disabled={busy}
               aria-label={`Process ${task.summary} again`}
@@ -315,11 +323,15 @@ export default function Processing() {
   async function handleAction(kind, task) {
     setRetrying(task.id)
     try {
-      const call = { to_review: sendAiTaskToReview, undo_duplicate: undoDuplicateTask }[kind] || reprocessAiTask
+      const call = { to_review: sendAiTaskToReview, undo_duplicate: undoDuplicateTask, undo_transfer: undoTransferTask }[kind] || reprocessAiTask
       const next = await call(task.id)
       setTasks((list) => list.map((t) => (t.id === task.id ? next : t)))
       getAiStatus().then(setStatus).catch(() => {})
-      toast.success({ to_review: 'Sent to Review', undo_duplicate: 'Kept as its own transaction, check it in Review' }[kind] || 'Queued again')
+      toast.success({
+        to_review: 'Sent to Review',
+        undo_duplicate: 'Kept as its own transaction, check it in Review',
+        undo_transfer: 'Separated from the transfer, check it in Review',
+      }[kind] || 'Queued again')
     } catch (err) {
       toast.fromError(err, 'Could not do that.')
     } finally {

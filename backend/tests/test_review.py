@@ -243,7 +243,7 @@ async def test_count_query_bound(client, user_auth, acct, maker, test_engine):
     finally:
         event.remove(test_engine.sync_engine, "before_cursor_execute", count)
     assert resp.json() == {"pending": 6}
-    assert len(statements) <= 4  # auth lookup + one per kind
+    assert len(statements) <= 5  # auth lookup + one per kind (transactions, matches, unlinked, possible transfers)
 
 
 async def test_pending_receipt_transaction_carries_receipt_task(client, user_auth, acct, maker):

@@ -28,6 +28,9 @@ const ACTIONS = {
   duplicateSame: reviewApi.duplicateSame,
   duplicateDifferent: reviewApi.duplicateDifferent,
   duplicateNotAPurchase: reviewApi.duplicateNotAPurchase,
+  transferPair: reviewApi.transferPair,
+  transferNotATransfer: reviewApi.transferNotATransfer,
+  transferToCard: reviewApi.transferToCard,
 }
 
 function keyOf(item) {

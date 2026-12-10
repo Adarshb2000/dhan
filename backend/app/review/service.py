@@ -13,13 +13,14 @@ import uuid
 from datetime import date as Date, datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
-from sqlalchemy import DateTime, and_, cast, delete, exists, func, or_, select
+from sqlalchemy import DateTime, and_, cast, delete, exists, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai import transaction_matcher as matcher
 from app.ai.parsing import day_stamp
 from app.ai.service import _default_category_id
 from app.ai import duplicates as dup
+from app.ai import transfers as ai_transfers
 from app.categories.kinds import category_kind
 from app.models import (
     Account, AITask, Category, Receipt, Split, StatementImport, Transaction, TransactionComponent, TransactionEvidence,
@@ -225,7 +226,11 @@ def _pending_tx_where(user_id: uuid.UUID, *, with_duplicates: bool = False) -> l
         TransactionEvidence.possible_of.is_not(None),
         TransactionEvidence.link == "primary",
     )
-    where = [Transaction.user_id == user_id, Transaction.status == "pending_review", ~reverse_waiting]
+    # A possible transfer likewise has its own card.
+    where = [
+        Transaction.user_id == user_id, Transaction.status == "pending_review", ~reverse_waiting,
+        ~ai_transfers.open_suggestion_clause(),
+    ]
     return where if with_duplicates else [*where, ~possible_duplicate]
 
 
@@ -458,6 +463,36 @@ async def list_pending(session: AsyncSession, user_id: uuid.UUID) -> list[schema
                 ),
             )
         )
+    from app.review import transfers as review_transfers  # noqa: PLC0415 - it imports this module
+
+    for t, tinfo, s in await review_transfers.list_open(session, user_id):
+        items.append(
+            (
+                t.created_at,
+                schemas.ReviewItem(
+                    kind="possible_transfer",
+                    id=t.id,
+                    task_id=t.ai_task_id,
+                    receipt_task_id=None,
+                    source=t.ai_source if t.ai_source in ("sms", "email", "receipt", "statement") else None,
+                    confidence=t.ai_confidence,
+                    low_confidence=False,
+                    created_at=t.created_at,
+                    amount=t.total_amount,
+                    currency=t.currency,
+                    date=t.date.isoformat(),
+                    description=t.description,
+                    account_id=t.source_account_id or t.destination_account_id,
+                    account_name=s.account_name,
+                    categories=[c.category_name for c in s.components if c.category_name],
+                    reason="possible_transfer",
+                    reason_text=tinfo.reason,
+                    parsed=None,
+                    transaction=s,
+                    transfer=tinfo,
+                ),
+            )
+        )
     items.sort(key=lambda pair: pair[0], reverse=True)
     return [item for _, item in items]
 
@@ -470,7 +505,9 @@ async def count_pending(session: AsyncSession, user_id: uuid.UUID) -> int:
         (AITask, _unlinked_where(user_id)),
     ):
         total += (await session.execute(select(func.count()).select_from(model).where(*where))).scalar_one()
-    return total
+    from app.review import transfers as review_transfers  # noqa: PLC0415 - it imports this module
+
+    return total + await review_transfers.count_open(session, user_id)
 
 
 async def list_auto_merged(session: AsyncSession, user_id: uuid.UUID, days: int) -> list[schemas.AutoMergedItem]:
@@ -610,6 +647,7 @@ async def _summary_of(session: AsyncSession, tx: Transaction) -> schemas.Transac
 
 async def _change_status(session: AsyncSession, user_id: uuid.UUID, tx_id: uuid.UUID, new_status: str) -> schemas.ActionResult:
     try:
+        await dup.lock_user(session, user_id)  # first, before any row lock: an approval may suggest a transfer
         tx = await _lock_tx(session, user_id, tx_id)
         if tx.status != "pending_review":
             raise ReviewConflict("Transaction is not pending review")
@@ -617,7 +655,17 @@ async def _change_status(session: AsyncSession, user_id: uuid.UUID, tx_id: uuid.
             await session.execute(select(exists().where(Split.transaction_id == tx.id)))
         ).scalar_one():
             raise ReviewConflict("Transaction has splits; remove its splits before discarding")
+        if new_status == "discarded" and (tx.pair_snapshot or {}).get("original"):
+            # Discarding would take every entry the pairing absorbed with it.
+            raise ReviewConflict("This transfer pairs two entries. Undo the pairing first, then discard what you do not want")
         await _set_status(session, tx, new_status)
+        reward_id = (tx.pair_snapshot or {}).get("reward_tx_id")
+        if new_status == "confirmed" and reward_id:  # the card payment's reward is never left alone in Review
+            await session.execute(
+                update(Transaction).where(Transaction.id == uuid.UUID(reward_id), Transaction.user_id == user_id).values(status="confirmed")
+            )
+        if new_status == "confirmed":
+            await ai_transfers.settle(session, tx.id, allow_auto=False)  # a possible transfer only, never automatic
         await session.commit()
     except BaseException:
         await session.rollback()
@@ -659,12 +707,14 @@ async def edit_transaction(
 ) -> schemas.ActionResult:
     """update_transaction (all validation and split locks) + confirm, one commit."""
     try:
+        await dup.lock_user(session, user.id)  # first, before any row lock: an edit may suggest a transfer
         tx = await _lock_tx(session, user.id, tx_id)
         if tx.status != "pending_review":
             raise ReviewConflict("Transaction is not pending review")
         data = await _without_unchanged_components(session, tx, data)
         await tx_service.update_transaction(session, user.id, tx_id, data, user.default_currency, commit=False)
         await _set_status(session, tx, "confirmed")
+        await ai_transfers.settle(session, tx.id, allow_auto=False)  # a possible transfer only, never automatic
         await session.commit()
     except tx_service.TransactionConflict as exc:
         await session.rollback()
@@ -962,6 +1012,9 @@ async def create_from_task(
 
             await session.flush()
             await review_dup._compare_with_bank(session, user.id, tx)
+        if not receipt:
+            await session.flush()
+            await ai_transfers.settle(session, tx.id, allow_auto=False)  # a possible transfer only, never automatic
         merge = (task.parsed_result or {}).get("merge")
         if merge and merge.get("reverse"):  # a reverse possible match without its own transaction: now it has one
             task.parsed_result = {**task.parsed_result, "merge": {k: v for k, v in merge.items() if k != "reverse"}}

@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.ai import duplicates as dup
 from app.ai import reverse_link
 from app.ai import service as ai_service
+from app.ai import transfers
 from app.ai.categorizer import load_leaf_paths
 from app.ai.parsing import day_stamp, extract_rrn
 from app.ai.receipt_processor import password_candidates
@@ -245,6 +246,28 @@ async def find_duplicates(session: AsyncSession, user_id: uuid.UUID, account_id:
             pool[("debit", amount)].append(entry)
         if destination == account_id:
             pool[("credit", amount)].append(entry)
+
+    # A message already paired as a transfer lives on as evidence of it (an SMS "payment received" of 10,000 behind a
+    # transfer of 9,985): a statement row with that amount is the same movement, whatever the transfer's own amount.
+    for tx_id, direction, amount, when, description, notes in (
+        await session.execute(
+            select(
+                TransactionEvidence.transaction_id, TransactionEvidence.direction, TransactionEvidence.amount,
+                TransactionEvidence.occurred_at, Transaction.description, Transaction.notes,
+            )
+            .join(Transaction, Transaction.id == TransactionEvidence.transaction_id)
+            .where(
+                TransactionEvidence.user_id == user_id,
+                # the absorbed message, or the survivor's own (a card credit that became the transfer keeps its 10,000)
+                (TransactionEvidence.link == "transfer_leg") | ((TransactionEvidence.link == "primary") & (Transaction.type == "transfer")),
+                TransactionEvidence.account_id == account_id,
+                Transaction.status.in_(("confirmed", "pending_review")),
+                TransactionEvidence.occurred_at >= start,
+                TransactionEvidence.occurred_at < end,
+            )
+        )
+    ).all():
+        pool[(direction, Decimal(amount).quantize(Decimal("0.01")))].append((tx_id, _tx_day(when), "transfer", description, notes, None))
 
     # Every (row, transaction) pair that could match, scored once.
     by_reference, by_description, by_payment = [], [], []
@@ -798,6 +821,10 @@ async def _record_row(
         precision="day", time_source="statement", merchant=(row.get("description") or None), rrn=row_rrn(row),
         statement_import_id=import_id,
     )
+    cand.pay_marker, cand.named_last_four = transfers.read_markers(
+        f"{row.get('description') or ''} {row.get('reference') or ''}", row.get("description"), row["direction"],
+        account.last_four_digits, whole=True,
+    )
     if link == "primary":
         await dup.record_primary(session, tx_id, cand)
     else:
@@ -822,6 +849,7 @@ async def apply_import(session: AsyncSession, user: User, import_id: uuid.UUID) 
     account = await get_account(session, user.id, imp.account_id)
     duplicates = await find_duplicates(session, user.id, imp.account_id, imp.rows)
     fresh = [r for r in imp.rows if r["skip"] is None and r["line"] not in duplicates]
+    paired = 0
     if fresh:
         categories, income_default, _ = await _categories(session, user.id, fresh)
         if income_default is None and any(r["direction"] == "credit" for r in fresh):
@@ -863,7 +891,13 @@ async def apply_import(session: AsyncSession, user: User, import_id: uuid.UUID) 
         session.add_all(components)
         await session.flush()
         for row, tx in zip(fresh, transactions):
-            await _record_row(session, user.id, account, imp.id, row, tx.id, "primary")
+            tx_id = tx.id
+            await _record_row(session, user.id, account, imp.id, row, tx_id, "primary")
+            # Under the lock taken above: the other side of a move between the user's own accounts?
+            settled = await transfers.settle(session, tx_id, text=f"{row['description']} {row['reference'] or ''}")
+            if settled is not None and settled.record is not None:
+                paired += 1
+                continue  # absorbed into the transaction it was paired with: nothing of its own to link
             if row["direction"] == "debit":
                 if sa_inspect(tx).expired_attributes:  # an earlier failed lookup rolled its savepoint back
                     await session.refresh(tx)
@@ -878,7 +912,8 @@ async def apply_import(session: AsyncSession, user: User, import_id: uuid.UUID) 
     await _clear_page_text(session, imp.id)
     imp.applied_at = datetime.now(timezone.utc)
     imp.result = {
-        "created": len(fresh),
+        "created": len(fresh) - paired,
+        "paired": paired,
         "duplicates": len(duplicates),
         "skipped": sum(1 for r in imp.rows if r["skip"] is not None),
         "duplicate_of": {str(line): str(tx) for line, tx in duplicates.items()},

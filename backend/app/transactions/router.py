@@ -8,6 +8,8 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, status as http_status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.ai import duplicates as dup
+from app.ai import transfers as ai_transfers
 from app.database import get_db
 from app.dependencies import get_active_user
 from app.models import User
@@ -93,15 +95,26 @@ async def create_transaction(
     session: AsyncSession = Depends(get_db),
 ) -> TransactionDetailOut:
     try:
+        await dup.lock_user(session, current_user.id)  # first: the entry may be the other side of a transfer
         tx = await service.create_transaction(
-            session, current_user.id, data, current_user.default_currency
+            session, current_user.id, data, current_user.default_currency, commit=False
         )
+        if tx.type in ("expense", "income"):
+            # A possible transfer between the user's own accounts is only ever suggested for a manual entry.
+            await ai_transfers.settle(session, tx.id, allow_auto=False)
+        await session.commit()
+        await session.refresh(tx)
     except service.TransactionValidationError as exc:
+        await session.rollback()
         raise HTTPException(
             status_code=http_status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
         ) from exc
     except service.TransactionError as exc:
+        await session.rollback()
         raise HTTPException(status_code=http_status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except BaseException:
+        await session.rollback()
+        raise
     return await _detail_out(session, tx)
 
 

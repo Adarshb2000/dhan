@@ -61,3 +61,9 @@ export async function undoDuplicateTask(taskId) {
   const { data } = await api.post(`/ai/tasks/${taskId}/undo-duplicate`)
   return data
 }
+
+// A message paired with another account's message as one transfer: take it back out.
+export async function undoTransferTask(taskId) {
+  const { data } = await api.post(`/ai/tasks/${taskId}/undo-transfer`)
+  return data
+}

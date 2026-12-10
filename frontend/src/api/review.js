@@ -79,6 +79,33 @@ export async function undoDuplicate(evidenceId) {
   return data
 }
 
+// A possible transfer between the user's own accounts: pair, refuse, or (a card bill) say which card.
+export async function transferPair(txId) {
+  const { data } = await api.post(`/review/transfers/${txId}/pair`)
+  return data
+}
+
+export async function transferNotATransfer(txId) {
+  const { data } = await api.post(`/review/transfers/${txId}/not-a-transfer`)
+  return data
+}
+
+export async function transferToCard(txId, cardAccountId) {
+  const { data } = await api.post(`/review/transfers/${txId}/to-card`, { card_account_id: cardAccountId })
+  return data
+}
+
+// "Paired as a transfer with ..." for the transaction detail, and its undo.
+export async function getPairInfo(txId) {
+  const { data } = await api.get(`/review/transfers/${txId}`)
+  return data
+}
+
+export async function undoTransfer(txId) {
+  const { data } = await api.post(`/review/transfers/${txId}/undo`)
+  return data
+}
+
 // The file endpoint needs the auth header, so it goes through the axios client
 // as a blob (an <img src> / <iframe src> could not send it).
 export async function fetchReceiptBlob(taskId, { signal } = {}) {

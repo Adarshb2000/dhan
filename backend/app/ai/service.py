@@ -34,6 +34,7 @@ from app.ai.llm.base import LLMProvider
 from app.ai.ocr.base import OCRProvider
 from app.ai import duplicates as dup
 from app.ai import reverse_link
+from app.ai import transfers
 from app.ai.parsing import ParsedTxn, resolve_when
 from app.ai.receipt_processor import StageDone, detect_file_type, password_candidates, process_receipt
 from app.ai.schemas import EmailIn, SmsIn
@@ -917,6 +918,9 @@ async def _process_message(
             or _FIGURE.search(raw_description)
         ),
     )
+    cand.pay_marker, cand.named_last_four = transfers.read_markers(
+        raw_description, parsed.merchant, parsed.type, account.last_four_digits
+    )
     broker_account = await _broker_account(session, task.user_id, account, parsed.merchant, raw_description)
     if broker_account is not None and broker_account.currency == currency:
         return await _broker_transfer(
@@ -980,6 +984,17 @@ async def _process_message(
     result["account_id"] = str(account.id)
     tx_id = tx.id  # read before the lookup: a failed attempt expires loaded objects
     await dup.record_primary(session, tx_id, cand, hit)
+    if hit is None:
+        # Under the same lock: is this the other side of a move between the user's own accounts?
+        settled = await transfers.settle(session, tx_id, text=raw_description)
+        if settled is not None and settled.record is not None:
+            result["transfer_pair"] = settled.record
+            return result, confidence, settled.transaction_id  # the existing transaction, now a transfer
+        if settled is not None and settled.suggested is not None:
+            result["possible_transfer_of"] = (
+                str(settled.suggested.other.id) if settled.suggested.other is not None else None
+            )
+            result["possible_transfer_reason"] = settled.suggested.reason
     if is_debit:
         # A receipt that arrived before this message links to it now, in this same DB transaction.
         merged = await reverse_link.link_receipts(session, tx)

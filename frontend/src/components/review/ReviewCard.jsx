@@ -166,6 +166,7 @@ export default function ReviewCard({ item, accounts, categories, tags, error: se
   }, [mode]) // eslint-disable-line react-hooks/exhaustive-deps
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [cardId, setCardId] = useState('') // a card bill payment: which card the user picked
   const currency = item.currency || user?.default_currency || 'INR'
 
   async function run(fn, opts) {
@@ -237,6 +238,34 @@ export default function ReviewCard({ item, accounts, categories, tags, error: se
           )}
           <DuplicateSide title="This one" side={item.duplicate.this} />
           <DuplicateSide title="Already in your records" side={item.duplicate.other} />
+        </>
+      )}
+
+      {item.kind === 'possible_transfer' && item.transfer && (
+        <>
+          <div className="review-card__notice">{item.transfer.reason}</div>
+          <DuplicateSide title="This one" side={item.transfer.this} />
+          {item.transfer.other && <DuplicateSide title="Possibly the other side" side={item.transfer.other} />}
+          {item.transfer.other && item.transfer.reward_amount && (
+            <div className="review-card__notice">
+              If this is one card payment, the extra {formatMoney(item.transfer.reward_amount, currency)} the card received is
+              added as a small reward income.
+            </div>
+          )}
+          {!item.transfer.other && (
+            <div className="form-field">
+              <label htmlFor={`rc-card-${item.id}`}>Which card?</label>
+              <select id={`rc-card-${item.id}`} value={cardId} onChange={(e) => setCardId(e.target.value)}>
+                <option value="">Choose a card</option>
+                {item.transfer.cards.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                    {c.last_four ? ` ending ${c.last_four}` : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
         </>
       )}
 
@@ -327,6 +356,45 @@ export default function ReviewCard({ item, accounts, categories, tags, error: se
               </button>
             </>
           )}
+          {item.kind === 'possible_transfer' && (
+            <>
+              {item.transfer?.other ? (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={busy}
+                  onClick={() => run((api) => api.transferPair(item.id), {
+                    optimistic: true,
+                    haptic: true,
+                    message: 'Paired as a transfer. Undo it from the transaction.',
+                  })}
+                >
+                  Transfer between my accounts
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={busy || !cardId}
+                  onClick={() => run((api) => api.transferToCard(item.id, cardId), {
+                    optimistic: true,
+                    haptic: true,
+                    message: 'Booked as a payment to your card. Undo it from the transaction.',
+                  })}
+                >
+                  Paid to this card
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-ghost"
+                disabled={busy}
+                onClick={() => run((api) => api.transferNotATransfer(item.id), { optimistic: true })}
+              >
+                {item.transfer?.other ? 'Not a transfer' : 'Not a card bill'}
+              </button>
+            </>
+          )}
           {item.kind === 'potential_match' && (
             <>
               <button
@@ -352,7 +420,7 @@ export default function ReviewCard({ item, accounts, categories, tags, error: se
               {item.reason === 'possible_duplicate' ? 'Different, add it' : 'Create'}
             </button>
           )}
-          {item.kind !== 'transaction' && item.kind !== 'possible_duplicate' && (
+          {item.kind !== 'transaction' && item.kind !== 'possible_duplicate' && item.kind !== 'possible_transfer' && (
             <button
               type="button"
               className="btn btn-ghost"

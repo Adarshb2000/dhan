@@ -10,7 +10,8 @@ from app.dependencies import get_active_user
 from app.models import User
 from app.review import duplicates as duplicates_service
 from app.review import service
-from app.review.schemas import ActionResult, AutoMergedItem, EvidenceOut, CreateFromTask, ReviewCount, ReviewItem
+from app.review import transfers as transfers_service
+from app.review.schemas import ActionResult, AutoMergedItem, EvidenceOut, CreateFromTask, PairInfo, PickCard, ReviewCount, ReviewItem
 from app.transactions.schemas import TransactionUpdate
 
 router = APIRouter()
@@ -114,3 +115,30 @@ async def duplicate_not_a_purchase(tx_id: uuid.UUID, current_user: User = Depend
 @router.post("/duplicates/{evidence_id}/undo", response_model=ActionResult)
 async def duplicate_undo(evidence_id: uuid.UUID, current_user: User = Depends(get_active_user), session: AsyncSession = Depends(get_db)):
     return await _run(duplicates_service.undo(session, current_user.id, evidence_id))
+
+
+@router.get("/transfers/{tx_id}", response_model=PairInfo | None)
+async def transfer_info(tx_id: uuid.UUID, current_user: User = Depends(get_active_user), session: AsyncSession = Depends(get_db)):
+    return await transfers_service.pair_info(session, current_user.id, tx_id)
+
+
+@router.post("/transfers/{tx_id}/pair", response_model=ActionResult)
+async def transfer_pair(tx_id: uuid.UUID, current_user: User = Depends(get_active_user), session: AsyncSession = Depends(get_db)):
+    return await _run(transfers_service.accept(session, current_user.id, tx_id))
+
+
+@router.post("/transfers/{tx_id}/not-a-transfer", response_model=ActionResult)
+async def transfer_decline(tx_id: uuid.UUID, current_user: User = Depends(get_active_user), session: AsyncSession = Depends(get_db)):
+    return await _run(transfers_service.decline(session, current_user.id, tx_id))
+
+
+@router.post("/transfers/{tx_id}/to-card", response_model=ActionResult)
+async def transfer_to_card(
+    tx_id: uuid.UUID, data: PickCard, current_user: User = Depends(get_active_user), session: AsyncSession = Depends(get_db)
+):
+    return await _run(transfers_service.pick_card(session, current_user.id, tx_id, data.card_account_id))
+
+
+@router.post("/transfers/{tx_id}/undo", response_model=ActionResult)
+async def transfer_undo(tx_id: uuid.UUID, current_user: User = Depends(get_active_user), session: AsyncSession = Depends(get_db)):
+    return await _run(transfers_service.undo(session, current_user.id, tx_id))

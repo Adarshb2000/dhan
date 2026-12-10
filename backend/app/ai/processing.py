@@ -8,6 +8,7 @@ import asyncio
 import logging
 import time
 import uuid
+from decimal import Decimal
 from datetime import datetime, timedelta, timezone
 
 import httpx
@@ -102,6 +103,15 @@ def duplicate_text(record: dict) -> str:
     return f"Same as {what}{amount}: {record.get('reason') or 'the same purchase'}"
 
 
+def transfer_text(record: dict) -> str:
+    """"Paired as a transfer with X for ₹500.00: both sides carry the same reference 1234...012" (Phase 19.1)."""
+    from app.ai.transfers import _money  # noqa: PLC0415
+
+    with_ = record.get("with") or "another account"
+    amount = f" for {_money(Decimal(record['amount']), record.get('currency') or 'INR')}" if record.get("amount") else ""
+    return f"Paired as a transfer with {with_}{amount}: {(record.get('reason') or '').rstrip('.')}"
+
+
 def outcome_reason(task: AITask, outcome: str | None, accounts: frozenset = frozenset()) -> str | None:
     """Why a finished message ended where it did, in plain words. None for failures (see failure_reason),
     statement pages and anything still waiting."""
@@ -116,6 +126,10 @@ def outcome_reason(task: AITask, outcome: str | None, accounts: frozenset = froz
         return "Its transaction was deleted"
     if outcome == "duplicate":
         return duplicate_text(parsed["duplicate_of"])
+    if parsed.get("transfer_pair") and outcome in ("transaction", "review"):
+        return transfer_text(parsed["transfer_pair"])
+    if parsed.get("possible_transfer_reason") and outcome in ("transaction", "review"):
+        return f"Possibly a transfer between your own accounts; waiting in Review. {parsed.get('possible_transfer_reason') or ''}".strip()
     if outcome == "dismissed":
         if parsed.get("dismissed_by") == "user":
             return "Dismissed by you"
@@ -196,6 +210,8 @@ def _details(task: AITask, reason: str | None) -> dict | None:
         out["dismissed_by"] = parsed["dismissed_by"]
     if parsed.get("duplicate_of"):
         out["duplicate_of"] = parsed["duplicate_of"]
+    if parsed.get("transfer_pair"):
+        out["transfer_pair"] = parsed["transfer_pair"]
     if parsed.get("time_source"):
         out["time_source"] = parsed["time_source"]
     out["reason"] = reason
@@ -238,6 +254,8 @@ def _actions(task: AITask, outcome: str | None, accounts: frozenset = frozenset(
     actions = []
     if outcome == "duplicate":
         actions.append("undo_duplicate")
+    if (task.parsed_result or {}).get("transfer_pair") and task.linked_transaction_id is not None and not (task.parsed_result or {}).get("transfer_undone"):
+        actions.append("undo_transfer")
     if can_to_review(task, outcome):
         actions.append("to_review")
     if can_reprocess(task, outcome):
@@ -545,6 +563,23 @@ async def undo_duplicate(session: AsyncSession, user_id: uuid.UUID, task_id: uui
     except review_duplicates.ReviewNotFound as exc:
         raise NotOverridable(str(exc)) from exc
     except review_duplicates.ReviewConflict as exc:
+        raise NotOverridable(str(exc)) from exc
+    await session.refresh(task)
+    return (await decorate(session, user_id, [task]))[0]
+
+
+async def undo_transfer(session: AsyncSession, user_id: uuid.UUID, task_id: uuid.UUID) -> dict:
+    """Take a message back out of the transfer it was paired into: its own transaction exists again (Phase 19.1)."""
+    from app.review import transfers as review_transfers  # noqa: PLC0415
+
+    task = (await session.execute(select(AITask).where(AITask.id == task_id, AITask.user_id == user_id))).scalar_one_or_none()
+    if task is None:
+        raise service.AITaskNotFound("Task not found")
+    if not (task.parsed_result or {}).get("transfer_pair") or task.linked_transaction_id is None:
+        raise NotOverridable("This item is not paired as a transfer")
+    try:
+        await review_transfers.undo(session, user_id, task.linked_transaction_id)
+    except (review_transfers.ReviewNotFound, review_transfers.ReviewConflict) as exc:
         raise NotOverridable(str(exc)) from exc
     await session.refresh(task)
     return (await decorate(session, user_id, [task]))[0]

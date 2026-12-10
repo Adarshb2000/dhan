@@ -58,8 +58,41 @@ class DuplicateInfo(BaseModel):
     other: DuplicateSide
 
 
+class TransferCard(BaseModel):
+    id: uuid.UUID
+    name: str
+    last_four: str | None
+
+
+class TransferInfo(BaseModel):
+    """A possible transfer between the user's own accounts, as the Review card shows it."""
+
+    reason: str
+    rule: str  # equal_amount | card_band | card_payment | shared_ref | card_pick
+    reward_amount: Decimal | None  # a card pair: what the card was credited above the debit
+    this: DuplicateSide
+    other: DuplicateSide | None  # None: a card bill payment whose card is not known, pick one
+    cards: list[TransferCard]
+
+
+class PairInfo(BaseModel):
+    """"Paired as a transfer with ...": what the transaction detail shows, with Undo."""
+
+    rule: str
+    reason: str
+    auto: bool
+    with_label: str | None
+    reward: Decimal | None
+    one_sided: bool  # paid to a card whose own message has not arrived
+    completed: bool  # the card's own message was absorbed later
+
+
+class PickCard(BaseModel):
+    card_account_id: uuid.UUID
+
+
 class ReviewItem(BaseModel):
-    kind: Literal["transaction", "potential_match", "unlinked", "possible_duplicate"]
+    kind: Literal["transaction", "potential_match", "unlinked", "possible_duplicate", "possible_transfer"]
     id: uuid.UUID  # transaction id for kind=transaction, else the task id
     task_id: uuid.UUID | None
     receipt_task_id: uuid.UUID | None
@@ -81,6 +114,7 @@ class ReviewItem(BaseModel):
     statement_import_id: uuid.UUID | None = None  # set for rows created by a bank statement import
     statement_label: str | None = None  # "HDFC statement": the group heading
     duplicate: DuplicateInfo | None = None  # kind=possible_duplicate: both sides and why
+    transfer: TransferInfo | None = None  # kind=possible_transfer: both sides, why, the reward line, the card picker
 
 
 class AutoMergedItem(BaseModel):
