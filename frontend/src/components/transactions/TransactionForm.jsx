@@ -486,7 +486,7 @@ export default function TransactionForm({ accounts, categories, tags, transactio
 
         <div className="modal__actions">
           {step > 0 && (
-            <button type="button" className="btn btn-ghost" onClick={prevStep}>
+            <button type="button" className="btn btn-secondary" onClick={prevStep}>
               Back
             </button>
           )}

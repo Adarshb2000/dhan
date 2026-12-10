@@ -178,7 +178,7 @@ function Row({ task, onRetry, onAction, busy }) {
   const actions = task.actions || []
   const retry =
     task.outcome === 'failed' ? (
-      <button type="button" className="btn btn-ghost" disabled={busy}
+      <button type="button" className="btn btn-secondary" disabled={busy}
         aria-label={`Retry ${task.summary}`}
         onClick={() => onRetry(task.id)}
       >
@@ -211,7 +211,7 @@ function Row({ task, onRetry, onAction, busy }) {
       <div className="processing-row__link">{inner}</div>
     )
   return (
-    <li className="processing-row processing-row--stack glass">
+    <li className="processing-row processing-row--stack card">
       <div className="processing-row__top">
         {head}
         {retry}
@@ -219,7 +219,7 @@ function Row({ task, onRetry, onAction, busy }) {
       {canExpand && (
         <button
           type="button"
-          className="btn btn-ghost processing-row__toggle"
+          className="btn btn-secondary processing-row__toggle"
           aria-expanded={open}
           aria-controls={detailsId}
           aria-label={`${open ? 'Hide' : 'Show'} what was read from ${task.summary}`}
@@ -232,7 +232,7 @@ function Row({ task, onRetry, onAction, busy }) {
       {open && actions.length > 0 && (
         <div className="processing-row__actions">
           {actions.includes('to_review') && (
-            <button type="button" className="btn btn-ghost" disabled={busy}
+            <button type="button" className="btn btn-secondary" disabled={busy}
               aria-label={`Send ${task.summary} to Review`}
               onClick={() => onAction('to_review', task)}
             >
@@ -240,7 +240,7 @@ function Row({ task, onRetry, onAction, busy }) {
             </button>
           )}
           {actions.includes('undo_duplicate') && (
-            <button type="button" className="btn btn-ghost" disabled={busy}
+            <button type="button" className="btn btn-secondary" disabled={busy}
               aria-label={`Keep ${task.summary} as its own transaction`}
               onClick={() => onAction('undo_duplicate', task)}
             >
@@ -248,7 +248,7 @@ function Row({ task, onRetry, onAction, busy }) {
             </button>
           )}
           {actions.includes('undo_transfer') && (
-            <button type="button" className="btn btn-ghost" disabled={busy}
+            <button type="button" className="btn btn-secondary" disabled={busy}
               aria-label={`Undo the transfer ${task.summary} was paired into`}
               onClick={() => onAction('undo_transfer', task)}
             >
@@ -256,7 +256,7 @@ function Row({ task, onRetry, onAction, busy }) {
             </button>
           )}
           {actions.includes('restore_expense') && (
-            <button type="button" className="btn btn-ghost" disabled={busy}
+            <button type="button" className="btn btn-secondary" disabled={busy}
               aria-label={`Bring back the receipt expense that ${task.summary} was set aside from`}
               onClick={() => onAction('restore_expense', task)}
             >
@@ -264,7 +264,7 @@ function Row({ task, onRetry, onAction, busy }) {
             </button>
           )}
           {actions.includes('reprocess') && (
-            <button type="button" className="btn btn-ghost" disabled={busy}
+            <button type="button" className="btn btn-secondary" disabled={busy}
               aria-label={`Process ${task.summary} again`}
               onClick={() => onAction('reprocess', task)}
             >
@@ -272,7 +272,7 @@ function Row({ task, onRetry, onAction, busy }) {
             </button>
           )}
           {actions.includes('add_account') && task.add_account_last_four && (
-            <Link className="btn btn-ghost" to={`/accounts?last_four=${encodeURIComponent(task.add_account_last_four)}`}>
+            <Link className="btn btn-secondary" to={`/accounts?last_four=${encodeURIComponent(task.add_account_last_four)}`}>
               Add account ending {task.add_account_last_four}
             </Link>
           )}
@@ -397,8 +397,8 @@ export default function Processing() {
     status && status.oldest_queued_age_seconds > STALE_SECONDS && status.models_healthy === false
 
   return (
-    <div className="page-container">
-      <h1 className="section-title">Processing</h1>
+    <div className="page-container page-container--wide">
+      <h1 className="page-title">Processing</h1>
 
       {stuck && (
         <p className="processing-banner" role="status">
@@ -413,7 +413,8 @@ export default function Processing() {
             key={f.id}
             type="button"
             aria-pressed={filter === f.id}
-            className={`processing-chip${filter === f.id ? ' processing-chip--active' : ''}`}
+            className="chip"
+            title={f.label}
             onClick={() => setFilter(f.id)}
           >
             {f.label}

@@ -79,8 +79,19 @@ export default function Categories() {
   }
 
   return (
-    <div className="page-container">
-      <h1 className="section-title">Categories</h1>
+    <div className="page-container page-container--narrow">
+      <div className="page-header">
+        <h1 className="page-title">Categories</h1>
+        <div className="page-header__actions">
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={() => setForm({ mode: 'create', category: null, presetParentId: '' })}
+          >
+            + New root category
+          </button>
+        </div>
+      </div>
 
       <div className="cat-date-range">
         <div className="form-field">
@@ -107,7 +118,7 @@ export default function Categories() {
       )}
 
       {tree && tree.length > 0 && (
-        <div className="glass animate-fade-in" style={{ padding: 'var(--space-3)' }}>
+        <div className="card animate-fade-in cat-tree-card">
           <CategoryTree
             roots={tree}
             onReorder={handleReorder}
@@ -118,15 +129,6 @@ export default function Categories() {
           />
         </div>
       )}
-
-      <button
-        type="button"
-        className="btn btn-ghost btn-block"
-        style={{ marginTop: 'var(--space-4)' }}
-        onClick={() => setForm({ mode: 'create', category: null, presetParentId: '' })}
-      >
-        + New root category
-      </button>
 
       {form && (
         <CategoryForm

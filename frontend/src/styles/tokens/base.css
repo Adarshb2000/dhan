@@ -19,11 +19,15 @@
 
   /* Layout */
   --bottom-nav-height: 64px;
-  /* Global quick-actions toggle sits here; page-level FABs stack above it. */
+  /* The one floating button (quick actions) sits here on phones; on desktop it moves into the sidebar. */
   --fab-size: 56px;
   --fab-offset-bottom: calc(var(--bottom-nav-height) + env(safe-area-inset-bottom) + var(--space-4));
-  --fab-stack-bottom: calc(var(--fab-offset-bottom) + var(--fab-size) + var(--space-3));
-  --page-max-width: 480px;
+  /* Page content scrolls clear of the nav and the floating button on phones. */
+  --page-bottom-space: calc(var(--fab-offset-bottom) + var(--fab-size) + var(--space-4));
+  --page-max-width: 1120px;
+  --sidebar-width: 248px;
+  /* Columns in a .segmented control; SegmentedControl sets the real count inline. */
+  --segments: 3;
 
   /* Fixed surfaces: a rendered email or receipt is a white document and a camera preview is black,
      whatever the theme. */

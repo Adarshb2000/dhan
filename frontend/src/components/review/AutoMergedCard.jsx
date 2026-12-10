@@ -49,11 +49,11 @@ export default function AutoMergedCard({ item, onUndo, onViewReceipt }) {
         </div>
       )}
       <div className="review-card__actions">
-        <button type="button" className="btn btn-ghost" onClick={() => onViewReceipt(item.task_id, tx)}>
+        <button type="button" className="btn btn-secondary" onClick={() => onViewReceipt(item.task_id, tx)}>
           View receipt
         </button>
         {tx && (
-          <button type="button" className="btn btn-ghost" onClick={() => setConfirming(true)}>
+          <button type="button" className="btn btn-secondary" onClick={() => setConfirming(true)}>
             Undo merge
           </button>
         )}
@@ -66,7 +66,7 @@ export default function AutoMergedCard({ item, onUndo, onViewReceipt }) {
           </p>
           {error && <div className="form-error">{error}</div>}
           <div className="modal__actions">
-            <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => setConfirming(false)}>
+            <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => setConfirming(false)}>
               Keep merge
             </button>
             <button type="button" className="btn btn-primary" disabled={busy} onClick={undo}>

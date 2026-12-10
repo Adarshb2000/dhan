@@ -35,7 +35,7 @@ function Stat({ label, children, className = '' }) {
   return (
     <div className={`portfolio-stat ${className}`}>
       <span className="portfolio-stat__label">{label}</span>
-      <span className="portfolio-stat__value">{children}</span>
+      <span className="amount portfolio-stat__value">{children}</span>
     </div>
   )
 }
@@ -98,8 +98,18 @@ export default function Portfolio() {
 
   return (
     <div className="page-container portfolio-page">
-      <div className="portfolio-head">
-        <h1 className="section-title">Portfolio</h1>
+      <div className="page-header">
+        <h1 className="page-title">Portfolio</h1>
+        {brokers && brokers.length > 0 && data && (
+          <div className="page-header__actions">
+            <button type="button" className="btn btn-primary btn-sm" onClick={() => setShowImport(true)}>
+              Import holdings
+            </button>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={handleRefresh} disabled={refreshing}>
+              {refreshing ? 'Refreshing…' : 'Refresh prices'}
+            </button>
+          </div>
+        )}
       </div>
 
       {error && <div className="form-error">{error}</div>}
@@ -116,102 +126,104 @@ export default function Portfolio() {
 
         {brokers && brokers.length > 0 && data && (
           <>
-            <div className="portfolio-actions">
-              <button type="button" className="btn btn-primary" onClick={() => setShowImport(true)}>
-                Import holdings
-              </button>
-              <button type="button" className="btn btn-ghost" onClick={handleRefresh} disabled={refreshing}>
-                {refreshing ? 'Refreshing…' : 'Refresh prices'}
-              </button>
-            </div>
+            <div className={`portfolio-layout${hasHoldings ? '' : ' portfolio-layout--single'}`}>
+              {hasHoldings && (
+                <div className="portfolio-layout__side">
+                  <section className="portfolio-summary card" aria-label="Totals">
+                    <Stat label="Current value" className="portfolio-summary__main">
+                      {formatMoney(data.totals.value, data.currency)}
+                    </Stat>
+                    <Stat label="Invested">{formatMoney(data.totals.invested, data.currency)}</Stat>
+                    <Stat label={data.totals.unpriced > 0 ? 'Gain (priced holdings only)' : 'Gain'}>
+                      <span className={tone(data.totals.gain)}>
+                        {signed(data.totals.gain, data.currency)}
+                        {data.totals.gain_pct != null && ' '}
+                        {data.totals.gain_pct != null && (
+                          <span className="portfolio-stat__pct">
+                            ({Number(data.totals.gain_pct) > 0 ? '+' : ''}
+                            {data.totals.gain_pct}%)
+                          </span>
+                        )}
+                      </span>
+                    </Stat>
+                  </section>
 
-            <StatementsToReview imports={imports} lockedCount={lockedCount} accounts={brokers} onOpen={setOpened} />
-
-            {brokers.length > 1 && (
-              <select aria-label="Account filter" value={filter} onChange={(e) => setFilter(e.target.value)}>
-                <option value="">All brokerage accounts</option>
-                {brokers.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.name}
-                  </option>
-                ))}
-              </select>
-            )}
-
-            {!hasHoldings ? (
-              <EmptyState
-                title="No holdings yet"
-                hint="Zerodha: open Console, go to Portfolio, then Holdings, and use Download (XLSX). Groww: open Stocks or Mutual Funds, then Holdings, and download the report. Then tap Import holdings."
-              />
-            ) : (
-              <>
-                <section className="portfolio-summary glass" aria-label="Totals">
-                  <Stat label="Current value" className="portfolio-summary__main">
-                    {formatMoney(data.totals.value, data.currency)}
-                  </Stat>
-                  <Stat label="Invested">{formatMoney(data.totals.invested, data.currency)}</Stat>
-                  <Stat label={data.totals.unpriced > 0 ? 'Gain (priced holdings only)' : 'Gain'}>
-                    <span className={tone(data.totals.gain)}>
-                      {signed(data.totals.gain, data.currency)}
-                      {data.totals.gain_pct != null && ` (${Number(data.totals.gain_pct) > 0 ? '+' : ''}${data.totals.gain_pct}%)`}
-                    </span>
-                  </Stat>
-                </section>
-
-                {data.totals.unpriced > 0 && (
-                  <p className="portfolio-snapshot portfolio-snapshot--old">
-                    {data.totals.unpriced} {data.totals.unpriced === 1 ? 'holding has' : 'holdings have'} no price yet. Value
-                    and gain cover priced holdings only.
+                  {data.totals.unpriced > 0 && (
+                    <p className="portfolio-snapshot portfolio-snapshot--old">
+                      {data.totals.unpriced} {data.totals.unpriced === 1 ? 'holding has' : 'holdings have'} no price yet. Value
+                      and gain cover priced holdings only.
+                    </p>
+                  )}
+                  <p className="portfolio-snapshot">
+                    Prices are end of day from AMFI and NSE and may lag by a day. Holdings are shown in INR.
                   </p>
+                </div>
+              )}
+              <div className="portfolio-layout__main">
+                <StatementsToReview imports={imports} lockedCount={lockedCount} accounts={brokers} onOpen={setOpened} />
+
+                {brokers.length > 1 && (
+                  <select aria-label="Account filter" value={filter} onChange={(e) => setFilter(e.target.value)}>
+                    <option value="">All brokerage accounts</option>
+                    {brokers.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.name}
+                      </option>
+                    ))}
+                  </select>
                 )}
 
-                {data.accounts.map((acc) => {
-                  const old = acc.snapshot_as_of && daysSince(acc.snapshot_as_of) > OLD_SNAPSHOT_DAYS
-                  return (
-                    <section key={acc.account_id} aria-label={acc.account_name}>
-                      <div className="dash__head">
-                        <h2 className="dash__title">{acc.account_name}</h2>
-                        <span className={`portfolio-snapshot${old ? ' portfolio-snapshot--old' : ''}`}>
-                          {acc.holdings.length === 0 ? 'No holdings imported yet' : `Snapshot from ${formatDate(acc.snapshot_as_of) || 'unknown'}`}
-                        </span>
-                      </div>
-                      {old && (
-                        <p className="portfolio-snapshot portfolio-snapshot--old">
-                          This snapshot is over {OLD_SNAPSHOT_DAYS} days old. Import a fresh holdings file after your latest trades.
-                        </p>
-                      )}
-                      <div className="holdings">
-                        {acc.holdings.map((h) => (
-                          <div key={h.id} className="holding glass">
-                            <span className="holding__name">
-                              {h.name}
-                              {h.stale && <span className="badge-stale">{h.price == null ? 'no price' : 'stale'}</span>}
-                            </span>
-                            <span className="holding__value">
-                              {h.value == null ? '-' : formatMoney(h.value, data.holdings_currency)}
-                            </span>
-                            <span className="holding__meta">
-                              {Number(h.quantity)} × {h.price == null ? '-' : formatMoney(h.price, data.holdings_currency)}
-                              {h.price_date ? ` (${formatDate(h.price_date)})` : ''}
-                              {' · avg '}
-                              {h.avg_cost == null ? '-' : formatMoney(h.avg_cost, data.holdings_currency)}
-                            </span>
-                            <span className={`holding__gain ${tone(h.gain)}`}>
-                              {h.gain == null
-                                ? ''
-                                : `${signed(h.gain, data.holdings_currency)}${h.gain_pct != null ? ` (${h.gain_pct}%)` : ''}`}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    </section>
-                  )
-                })}
-                <p className="portfolio-snapshot">
-                  Prices are end of day from AMFI and NSE and may lag by a day. Holdings are shown in INR.
-                </p>
-              </>
-            )}
+                {!hasHoldings ? (
+                  <EmptyState
+                    title="No holdings yet"
+                    hint="Zerodha: open Console, go to Portfolio, then Holdings, and use Download (XLSX). Groww: open Stocks or Mutual Funds, then Holdings, and download the report. Then tap Import holdings."
+                  />
+                ) : (
+                  data.accounts.map((acc) => {
+                    const old = acc.snapshot_as_of && daysSince(acc.snapshot_as_of) > OLD_SNAPSHOT_DAYS
+                    return (
+                      <section key={acc.account_id} aria-label={acc.account_name}>
+                        <div className="section-head">
+                          <h2 className="section-head__title">{acc.account_name}</h2>
+                          <span className={`section-head__aside portfolio-snapshot${old ? ' portfolio-snapshot--old' : ''}`}>
+                            {acc.holdings.length === 0 ? 'No holdings imported yet' : `Snapshot from ${formatDate(acc.snapshot_as_of) || 'unknown'}`}
+                          </span>
+                        </div>
+                        {old && (
+                          <p className="portfolio-snapshot portfolio-snapshot--old">
+                            This snapshot is over {OLD_SNAPSHOT_DAYS} days old. Import a fresh holdings file after your latest trades.
+                          </p>
+                        )}
+                        <div className="holdings card card--flush">
+                          {acc.holdings.map((h) => (
+                            <div key={h.id} className="holding">
+                              <span className="holding__name">
+                                {h.name}
+                                {h.stale && <span className="badge-stale">{h.price == null ? 'no price' : 'stale'}</span>}
+                              </span>
+                              <span className="amount holding__value">
+                                {h.value == null ? '-' : formatMoney(h.value, data.holdings_currency)}
+                              </span>
+                              <span className="holding__meta">
+                                {Number(h.quantity)} × {h.price == null ? '-' : formatMoney(h.price, data.holdings_currency)}
+                                {h.price_date ? ` (${formatDate(h.price_date)})` : ''}
+                                {' · avg '}
+                                {h.avg_cost == null ? '-' : formatMoney(h.avg_cost, data.holdings_currency)}
+                              </span>
+                              <span className={`holding__gain ${tone(h.gain)}`}>
+                                {h.gain == null
+                                  ? ''
+                                  : `${signed(h.gain, data.holdings_currency)}${h.gain_pct != null ? ` (${h.gain_pct}%)` : ''}`}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </section>
+                    )
+                  })
+                )}
+              </div>
+            </div>
           </>
         )}
       </PullToRefresh>

@@ -1,24 +1,4 @@
-/* Tags page + components. Tokens only — no new colour literals. */
 
-.form-error {
-  background: var(--negative-soft);
-  border: 1px solid color-mix(in srgb, var(--negative) 35%, transparent);
-  color: var(--negative);
-  padding: var(--space-3) var(--space-4);
-  border-radius: var(--radius-md);
-  font-size: var(--fs-sm);
-  animation: fade-in var(--dur-fast) var(--ease) both;
-}
-
-.form-field {
-  min-width: 0;
-}
-
-.muted {
-  color: var(--text-3);
-  font-size: var(--fs-sm);
-  padding: var(--space-2) 0;
-}
 
 .tags-grid {
   display: grid;
@@ -165,4 +145,15 @@
 
 .tag-form__swatch--active {
   border-color: var(--text-1);
+}
+
+.tag-badge__action {
+  width: 44px;
+  height: 44px;
+  color: var(--text-2);
+}
+
+.tag-form__swatch {
+  width: 44px;
+  height: 44px;
 }

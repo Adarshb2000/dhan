@@ -57,7 +57,6 @@ select {
   background: var(--surface-2);
   border: 1px solid var(--border-input);
   border-radius: var(--radius-md);
-  outline: none;
   transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
 }
 
@@ -104,39 +103,6 @@ h3,
   font-weight: var(--fw-bold);
 }
 
-/* Money is set in the theme's figure font with tabular figures so columns of amounts line up.
-   (Phase 21.3 replaces this list with one shared amount class.) */
-.hero__value,
-.account-chip__balance,
-.account-card__balance,
-.account-hero__balance,
-.accounts-header__total,
-.recent__amount,
-.recent-row__amount,
-.transaction-row__amount,
-.txn-detail__amount,
-.component-row__amount,
-.statement-table__amount,
-.donut__center-value,
-.donut__amt,
-.holding__value,
-.portfolio-stat__value,
-.invest-tile__value,
-.budget-card__spent,
-.budget-card__amounts,
-.budget-progress__value,
-.suggest-row__amount,
-.review-card__amount,
-.split-compare__value,
-.split-item__amount,
-.splits-totals__value,
-.person-card__net--pos,
-.person-card__net--neg,
-.category-node__spent {
-  font-family: var(--font-num);
-  font-variant-numeric: tabular-nums lining-nums;
-}
-
 /* ---------- Utility classes ---------- */
 
 .glass {
@@ -145,7 +111,8 @@ h3,
   -webkit-backdrop-filter: var(--surface-backdrop);
   border: 1px solid var(--border-1);
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-2);
+  box-shadow: var(--shadow-1);
+  min-width: 0;
 }
 
 .glass-strong {
@@ -177,12 +144,26 @@ h3,
 }
 
 .page-container {
+  width: 100%;
   max-width: var(--page-max-width);
   margin: 0 auto;
-  padding: var(--space-6) var(--space-4) calc(var(--bottom-nav-height) + var(--space-8));
-  /* Page transition: CSS-only, reuses the slide-up token on every route mount.
-     Inside the app shell the directional .route-view animation replaces it. */
-  animation: slide-up var(--dur-base) var(--ease) both;
+  padding: var(--space-6) var(--space-4) var(--page-bottom-space);
+}
+
+/* Lists and boards use the whole 1120px frame. */
+.page-container--wide {
+  max-width: var(--page-max-width);
+}
+
+/* Reading and form pages: a narrower centred column inside the 1120px frame. */
+.page-container--narrow {
+  max-width: 760px;
+}
+
+@media (min-width: 1024px) {
+  .page-container {
+    padding: var(--space-10) var(--space-8) var(--space-12);
+  }
 }
 
 /* ---------- Directional page transitions (forward/back) ---------- */
@@ -207,65 +188,15 @@ h3,
 @keyframes route-in-forward {
   from {
     opacity: 0;
-    transform: translateX(28px);
+    transform: translateX(12px);
   }
 }
 
 @keyframes route-in-back {
   from {
     opacity: 0;
-    transform: translateX(-28px);
+    transform: translateX(-12px);
   }
-}
-
-.section-title {
-  font-size: var(--fs-lg);
-  font-weight: var(--fw-bold);
-  margin-bottom: var(--space-4);
-}
-
-/* ---------- Buttons ---------- */
-
-.btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: var(--space-2);
-  padding: var(--space-3) var(--space-6);
-  border-radius: var(--radius-md);
-  font-size: var(--fs-base);
-  font-weight: var(--fw-bold);
-  transition: transform var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease), opacity var(--dur-fast) var(--ease);
-}
-
-.btn:active {
-  transform: scale(0.97);
-}
-
-.btn-primary {
-  background: var(--accent-fill);
-  color: var(--accent-contrast);
-  box-shadow: var(--shadow-accent);
-}
-
-.btn-primary:hover {
-  box-shadow: var(--shadow-accent);
-  filter: brightness(1.06);
-}
-
-.btn-ghost {
-  background: var(--surface-2);
-  color: var(--text-1);
-  border: 1px solid var(--border-1);
-}
-
-.btn-block {
-  width: 100%;
-}
-
-.btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
 }
 
 /* ---------- Animations ---------- */

@@ -37,9 +37,9 @@ export default function TransactionList({ transactions, defaultCurrency, onEdit,
       {groupByDate(transactions).map((group) => (
         <div key={group.key} className="transaction-group">
           <div className="transaction-group__date">{formatDate(group.key)}</div>
-          <div className="transaction-group__items glass">
+          <div className="transaction-group__items card card--flush">
             {group.items.map((tx) => (
-              <SwipeActions key={tx.id} onEdit={() => onEdit(tx)} onDelete={() => onDelete(tx)}>
+              <SwipeActions key={tx.id} layout="row" onEdit={() => onEdit(tx)} onDelete={() => onDelete(tx)}>
               <Link
                 to={`/transactions/${tx.id}`}
                 className={`transaction-row transaction-row--${tx.type}`}
@@ -50,11 +50,13 @@ export default function TransactionList({ transactions, defaultCurrency, onEdit,
                 <div className="transaction-row__body">
                   <div className="transaction-row__desc">{tx.description}</div>
                   <div className="transaction-row__meta">
-                    {tx.category_name && <span className="transaction-row__badge">{tx.category_name}</span>}
+                    {tx.category_name && <span className="chip" title={tx.category_name}>
+                        {tx.category_name}
+                      </span>}
                     <span className="transaction-row__account">{tx.source_account_name || tx.destination_account_name}</span>
                   </div>
                 </div>
-                <span className={`transaction-row__amount transaction-row__amount--${tx.type}`}>
+                <span className={`amount transaction-row__amount transaction-row__amount--${tx.type}`}>
                   {tx.type === 'expense' ? '−' : tx.type === 'income' ? '+' : ''}
                   {formatMoney(tx.total_amount, tx.currency)}
                   <span className="transaction-row__native">

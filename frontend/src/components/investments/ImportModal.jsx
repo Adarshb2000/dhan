@@ -153,13 +153,13 @@ export default function ImportModal({ accounts, defaultAccountId, initialPreview
           {stale && (
             <div className="form-error" role="alert">
               {stale}{' '}
-              <button type="button" className="btn btn-ghost" onClick={() => handleApply(true)} disabled={busy}>
+              <button type="button" className="btn btn-secondary" onClick={() => handleApply(true)} disabled={busy}>
                 Apply anyway
               </button>
             </div>
           )}
           <div className="modal__actions">
-            <button type="button" className="btn btn-ghost" onClick={handleDiscard} disabled={busy}>
+            <button type="button" className="btn btn-secondary" onClick={handleDiscard} disabled={busy}>
               Discard
             </button>
             <button type="button" className="btn btn-primary" onClick={() => handleApply(false)} disabled={busy || (!preview.account_id && !targetAccount)}>
@@ -197,7 +197,7 @@ export default function ImportModal({ accounts, defaultAccountId, initialPreview
         <input id="import-asof" type="date" value={asOf} onChange={(e) => setAsOf(e.target.value)} />
 
         <div className="modal__actions">
-          <button type="button" className="btn btn-ghost" onClick={onClose}>
+          <button type="button" className="btn btn-secondary" onClick={onClose}>
             Cancel
           </button>
           <button type="submit" className="btn btn-primary" disabled={busy || !file || !accountId}>

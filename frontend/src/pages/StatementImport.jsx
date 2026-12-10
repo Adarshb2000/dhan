@@ -57,7 +57,7 @@ function RowsTable({ rows }) {
                   <span className="statement-table__low"> Read by the model, please check</span>
                 )}
               </td>
-              <td className={`statement-table__num statement-table__amount statement-table__${r.direction}`}>
+              <td className={`amount statement-table__num statement-table__amount statement-table__${r.direction}`}>
                 {r.direction === 'debit' ? '-' : '+'}
                 {formatMoney(r.amount)}
               </td>
@@ -128,7 +128,7 @@ export default function StatementImport() {
 
   if (loadError) {
     return (
-      <div className="page-container">
+      <div className="page-container page-container--narrow">
         <div className="form-error">{loadError}</div>
         <Link to="/sync">Back to Sync data</Link>
       </div>
@@ -136,7 +136,7 @@ export default function StatementImport() {
   }
   if (!imp) {
     return (
-      <div className="page-container">
+      <div className="page-container page-container--narrow">
         <Skeleton count={3} height={120} />
       </div>
     )
@@ -180,8 +180,8 @@ export default function StatementImport() {
 
   if (applied) {
     return (
-      <div className="page-container">
-        <h1 className="section-title">Statement imported</h1>
+      <div className="page-container page-container--narrow">
+        <h1 className="page-title">Statement imported</h1>
         <div className="statement-result glass">
           <p className="statement-result__big">{imp.added} added to Review</p>
           <p className="upload-status__detail">
@@ -199,8 +199,8 @@ export default function StatementImport() {
   }
 
   return (
-    <div className="page-container">
-      <h1 className="section-title">Review statement</h1>
+    <div className="page-container page-container--narrow">
+      <h1 className="page-title">Review statement</h1>
       <p className="upload-status__detail">
         {imp.filename} · {imp.account_name}
         {imp.date_from && ` · ${formatDate(imp.date_from)} to ${formatDate(imp.date_to)}`}
@@ -284,7 +284,7 @@ export default function StatementImport() {
                 </select>
               </div>
             )}
-            <button type="button" className="btn btn-ghost btn-block" disabled={busy || !changed} onClick={applyMapping}>
+            <button type="button" className="btn btn-secondary btn-block" disabled={busy || !changed} onClick={applyMapping}>
               {busy ? 'Reading…' : 'Apply columns'}
             </button>
           </div>
@@ -344,7 +344,7 @@ export default function StatementImport() {
 
       {pending && (
         <div className="statement-actions">
-          <button type="button" className="btn btn-ghost" disabled={busy} onClick={cancel}>
+          <button type="button" className="btn btn-secondary" disabled={busy} onClick={cancel}>
             Cancel
           </button>
           <button type="button" className="btn btn-primary" disabled={busy || imp.counts.new === 0 || changed || processing} onClick={doImport}>

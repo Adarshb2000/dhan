@@ -144,7 +144,7 @@ export default function CategoryForm({ category, presetParentId, onClose, onSave
         {error && <div className="form-error">{error}</div>}
 
         <div className="modal__actions">
-          <button type="button" className="btn btn-ghost" onClick={onClose}>
+          <button type="button" className="btn btn-secondary" onClick={onClose}>
             Cancel
           </button>
           <button type="button" className="btn btn-primary" onClick={handleSubmit} disabled={submitting || !canSubmit}>

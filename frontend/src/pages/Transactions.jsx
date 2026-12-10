@@ -112,62 +112,72 @@ export default function Transactions() {
 
   return (
     <div className="page-container transactions-page">
-      <h1 className="section-title">Transactions</h1>
-
-      <SearchBar value={search} onChange={setSearch} />
-
-      <TransactionFilters
-        accounts={accounts}
-        categories={categories}
-        tags={tags}
-        filters={filters}
-        onApply={applyFilters}
-        onReset={resetFilters}
-      />
-
-      {error && <div className="form-error">{error}</div>}
-
-      <PullToRefresh onRefresh={load}>
-        {!items && !error && <Skeleton count={5} height={60} />}
-
-        {items && (
-          <TransactionList
-            transactions={items}
-            defaultCurrency={user?.default_currency}
-            onEdit={handleEdit}
-            onDelete={handleDelete}
-            onAdd={() => setShowForm(true)}
-          />
-        )}
-      </PullToRefresh>
-
-      {items && totalPages > 1 && (
-        <div className="pagination">
-          <button
-            type="button"
-            className="btn btn-ghost"
-            disabled={page <= 1}
-            onClick={() => setPage((prev) => prev - 1)}
-          >
-            ← Prev
-          </button>
-          <span className="pagination__info">
-            Page {page} of {totalPages} · {total} total
-          </span>
-          <button
-            type="button"
-            className="btn btn-ghost"
-            disabled={page >= totalPages}
-            onClick={() => setPage((prev) => prev + 1)}
-          >
-            Next →
+      <div className="page-header">
+        <h1 className="page-title">Transactions</h1>
+        <div className="page-header__actions">
+          <button type="button" className="btn btn-secondary btn-sm hide-mobile" onClick={() => setShowForm(true)}>
+            Add transaction
           </button>
         </div>
-      )}
+      </div>
 
-      <button type="button" className="fab" onClick={() => setShowForm(true)} aria-label="Add transaction">
-        +
-      </button>
+      <div className="transactions-layout">
+        <aside className="transactions-layout__tools">
+          <SearchBar value={search} onChange={setSearch} />
+
+          <TransactionFilters
+            accounts={accounts}
+            categories={categories}
+            tags={tags}
+            filters={filters}
+            onApply={applyFilters}
+            onReset={resetFilters}
+          />
+        </aside>
+
+        <div className="transactions-layout__list">
+          {error && <div className="form-error">{error}</div>}
+
+          <PullToRefresh onRefresh={load}>
+            {!items && !error && <Skeleton count={5} height={60} />}
+
+            {items && (
+              <TransactionList
+                transactions={items}
+                defaultCurrency={user?.default_currency}
+                onEdit={handleEdit}
+                onDelete={handleDelete}
+                onAdd={() => setShowForm(true)}
+              />
+            )}
+          </PullToRefresh>
+
+          {items && totalPages > 1 && (
+            <div className="pagination">
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={page <= 1}
+                onClick={() => setPage((prev) => prev - 1)}
+              >
+                ← Prev
+              </button>
+              <span className="pagination__info">
+                Page {page} of {totalPages} · {total} total
+              </span>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={page >= totalPages}
+                onClick={() => setPage((prev) => prev + 1)}
+              >
+                Next →
+              </button>
+            </div>
+          )}
+
+        </div>
+      </div>
 
       {editing && (
         <TransactionForm

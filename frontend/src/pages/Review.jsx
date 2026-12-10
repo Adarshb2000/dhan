@@ -12,6 +12,7 @@ import ReceiptViewer from '../components/review/ReceiptViewer.jsx'
 import ReviewCard from '../components/review/ReviewCard.jsx'
 import StatementGroup from '../components/review/StatementGroup.jsx'
 import EmptyState from '../components/ui/EmptyState.jsx'
+import SegmentedControl from '../components/ui/SegmentedControl.jsx'
 import Skeleton from '../components/ui/Skeleton.jsx'
 import PullToRefresh from '../components/ui/PullToRefresh.jsx'
 import SwipeActions from '../components/ui/SwipeActions.jsx'
@@ -214,31 +215,22 @@ export default function Review() {
   }
 
   return (
-    <div className="page-container">
-      <h1 className="section-title">Review</h1>
+    <div className="page-container page-container--wide">
+      <h1 className="page-title">Review</h1>
 
       <PullToRefresh onRefresh={pullRefresh}>
       <LockedDocuments reloadKey={lockedKey} onChanged={refreshCurrent} />
-      <div className="review-tabs" role="tablist">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'pending'}
-          className={`review-tabs__tab${tab === 'pending' ? ' review-tabs__tab--active' : ''}`}
-          onClick={() => setTab('pending')}
-        >
-          Pending{count > 0 ? ` (${count})` : ''}
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'auto'}
-          className={`review-tabs__tab${tab === 'auto' ? ' review-tabs__tab--active' : ''}`}
-          onClick={() => setTab('auto')}
-        >
-          Auto-merged
-        </button>
-      </div>
+      <SegmentedControl
+        kind="tab"
+        label="Review queue"
+        className="review-tabs"
+        options={[
+          { value: 'pending', label: `Pending${count > 0 ? ` (${count})` : ''}` },
+          { value: 'auto', label: 'Auto-merged' },
+        ]}
+        value={tab}
+        onChange={setTab}
+      />
 
       {loadError && <div className="form-error">{loadError}</div>}
 
@@ -290,7 +282,7 @@ export default function Review() {
             Discard &quot;{confirmDiscard.description || 'this transaction'}&quot;? It will not count towards your spending.
           </p>
           <div style={{ display: 'flex', gap: 'var(--space-3)', marginTop: 'var(--space-4)' }}>
-            <button type="button" className="btn btn-ghost btn-block" onClick={() => setConfirmDiscard(null)}>
+            <button type="button" className="btn btn-secondary btn-block" onClick={() => setConfirmDiscard(null)}>
               Cancel
             </button>
             <button

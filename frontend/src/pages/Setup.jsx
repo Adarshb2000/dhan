@@ -161,7 +161,7 @@ export default function Setup() {
             <p className="setup-field-error" role="alert">
               Could not load saved passwords.
             </p>
-            <button type="button" className="btn btn-ghost" onClick={loadSecrets}>
+            <button type="button" className="btn btn-secondary" onClick={loadSecrets}>
               Retry
             </button>
           </div>
@@ -243,14 +243,14 @@ export default function Setup() {
                   )}
                   <button
                     type="button"
-                    className="btn btn-ghost"
+                    className="btn btn-secondary"
                     onClick={() => setRows((rs) => rs.filter((r) => r.id !== row.id))}
                   >
                     Remove
                   </button>
                 </div>
               ))}
-              <button type="button" className="btn btn-ghost" onClick={() => setRows((rs) => [...rs, newRow()])}>
+              <button type="button" className="btn btn-secondary" onClick={() => setRows((rs) => [...rs, newRow()])}>
                 Add another password
               </button>
             </div>
@@ -260,7 +260,7 @@ export default function Setup() {
         <button type="submit" className="btn btn-primary btn-block" disabled={busy}>
           {busy ? 'Saving…' : 'Save and continue'}
         </button>
-        <button type="button" className="btn btn-ghost btn-block" onClick={skip} disabled={busy}>
+        <button type="button" className="btn btn-secondary btn-block" onClick={skip} disabled={busy}>
           Skip
         </button>
       </form>

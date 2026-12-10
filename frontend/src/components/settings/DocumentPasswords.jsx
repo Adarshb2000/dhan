@@ -110,7 +110,7 @@ export default function DocumentPasswords() {
                   {s.last_used_at ? `Last used ${formatDate(s.last_used_at)}` : 'Never used'}
                 </span>
               </span>
-              <button type="button" className="btn btn-ghost" onClick={() => remove(s.id)}>
+              <button type="button" className="btn btn-secondary" onClick={() => remove(s.id)}>
                 Delete
               </button>
             </li>

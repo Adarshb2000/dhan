@@ -89,7 +89,7 @@ function LockedRow({ item, onDone }) {
       <button type="submit" className="btn btn-primary" disabled={busy || !password}>
         {busy ? 'Working…' : 'Unlock'}
       </button>
-      <button type="button" className="btn btn-ghost" disabled={busy} onClick={discard}>
+      <button type="button" className="btn btn-secondary" disabled={busy} onClick={discard}>
         {confirming ? 'Delete file?' : 'Discard'}
       </button>
     </form>
@@ -120,7 +120,9 @@ export default function LockedDocuments({ onChanged, reloadKey = 0 }) {
   if (items.length === 0) return null
   return (
     <section aria-label="Needs a password">
-      <h2 className="dash__title">Needs a password</h2>
+      <div className="section-head">
+        <h2 className="section-head__title">Needs a password</h2>
+      </div>
       <div className="statements">
         {items.map((item) => (
           <LockedRow key={`${item.kind}:${item.id}`} item={item} onDone={done} />

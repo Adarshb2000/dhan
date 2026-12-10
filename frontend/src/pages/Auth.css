@@ -91,3 +91,9 @@
   color: var(--negative);
   font-size: var(--fs-sm);
 }
+
+.auth-switch a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}

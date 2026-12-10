@@ -82,7 +82,7 @@ export default function TransactionDetail() {
 
   if (error) {
     return (
-      <div className="page-container">
+      <div className="page-container page-container--narrow">
         <Link to="/transactions" className="back-link">
           ← Back to transactions
         </Link>
@@ -93,7 +93,7 @@ export default function TransactionDetail() {
 
   if (!tx) {
     return (
-      <div className="page-container">
+      <div className="page-container page-container--narrow">
         <Skeleton count={3} height={72} />
       </div>
     )
@@ -106,13 +106,13 @@ export default function TransactionDetail() {
       : tx.source_account_name || tx.destination_account_name
 
   return (
-    <div className="page-container">
+    <div className="page-container page-container--narrow">
       <Link to="/transactions" className="back-link">
         ← Back to transactions
       </Link>
 
-      <div className={`txn-detail__header glass txn-detail__amount--${tx.type}`}>
-        <div className="txn-detail__amount">
+      <div className={`txn-detail__header glass txn-detail__header--${tx.type}`}>
+        <div className="amount txn-detail__amount">
           {amountSign}
           {formatMoney(tx.total_amount, tx.currency)}
         </div>
@@ -121,14 +121,14 @@ export default function TransactionDetail() {
             {formatDefaultEquivalent(tx.amount_in_default, tx.currency, user?.default_currency)} @ {tx.exchange_rate}
           </div>
         )}
-        <div className="txn-detail__desc">{tx.description}</div>
+        <h1 className="txn-detail__desc">{tx.description}</h1>
         <div className="txn-detail__meta">
           {formatDate(tx.date)}{formatTime(tx.date, tx.time_precision) ? ` ${formatTime(tx.date, tx.time_precision)}` : ''} · {legs}
         </div>
       </div>
 
       <div className="txn-detail__actions">
-        <button type="button" className="btn btn-ghost" onClick={() => setShowForm(true)}>
+        <button type="button" className="btn btn-secondary" onClick={() => setShowForm(true)}>
           Edit
         </button>
         {confirmingDelete ? (
@@ -136,7 +136,7 @@ export default function TransactionDetail() {
             Confirm delete?
           </button>
         ) : (
-          <button type="button" className="btn btn-ghost" onClick={() => setConfirmingDelete(true)}>
+          <button type="button" className="btn btn-secondary" onClick={() => setConfirmingDelete(true)}>
             Delete
           </button>
         )}
@@ -152,7 +152,7 @@ export default function TransactionDetail() {
                   <div className="component-row__name">{component.category_name || 'Uncategorised'}</div>
                   <div className="component-row__path">{component.category_path || ''}</div>
                 </div>
-                <div className="component-row__amount">
+                <div className="amount component-row__amount">
                   {formatMoney(component.amount, tx.currency)}
                   {Number(component.net_amount) !== Number(component.amount) && (
                     <span className="transaction-row__native">net {formatMoney(component.net_amount, tx.currency)}</span>
@@ -190,12 +190,12 @@ export default function TransactionDetail() {
                     <button type="button" className="btn btn-primary" onClick={handleUndoTransfer}>
                       Yes, undo
                     </button>
-                    <button type="button" className="btn btn-ghost" onClick={() => setConfirmingUndo(false)}>
+                    <button type="button" className="btn btn-secondary" onClick={() => setConfirmingUndo(false)}>
                       Keep it
                     </button>
                   </div>
                 ) : (
-                  <button type="button" className="btn btn-ghost" onClick={() => setConfirmingUndo(true)}>
+                  <button type="button" className="btn btn-secondary" onClick={() => setConfirmingUndo(true)}>
                     Undo
                   </button>
                 )}
@@ -221,7 +221,7 @@ export default function TransactionDetail() {
                   )}
                 </div>
                 {source.undoable && (
-                  <button type="button" className="btn btn-ghost" onClick={() => handleUndo(source.id)}>
+                  <button type="button" className="btn btn-secondary" onClick={() => handleUndo(source.id)}>
                     Not the same, keep both
                   </button>
                 )}

@@ -1,30 +1,4 @@
-/* Budgets page + components. Tokens only — no new colour literals. */
 
-.form-error {
-  background: var(--negative-soft);
-  border: 1px solid color-mix(in srgb, var(--negative) 35%, transparent);
-  color: var(--negative);
-  padding: var(--space-3) var(--space-4);
-  border-radius: var(--radius-md);
-  font-size: var(--fs-sm);
-  animation: fade-in var(--dur-fast) var(--ease) both;
-}
-
-.form-row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: var(--space-3);
-}
-
-.form-field {
-  min-width: 0;
-}
-
-.muted {
-  color: var(--text-3);
-  font-size: var(--fs-sm);
-  padding: var(--space-2) 0;
-}
 
 .component-editor__label {
   display: block;
@@ -43,6 +17,9 @@
 }
 
 .budgets-toggle {
+  min-height: 44px;
+  white-space: nowrap;
+  margin: 0;
   display: flex;
   align-items: center;
   gap: var(--space-2);
@@ -148,57 +125,6 @@
   font-size: var(--fs-sm);
 }
 
-/* ---------- BudgetProgress (ring) ---------- */
-
-.budget-progress {
-  position: relative;
-  width: 64px;
-  height: 64px;
-  flex-shrink: 0;
-}
-
-.budget-progress__ring {
-  width: 100%;
-  height: 100%;
-  transform: rotate(-90deg);
-}
-
-.budget-progress__track {
-  fill: none;
-  stroke: var(--surface-2);
-  stroke-width: 6;
-}
-
-.budget-progress__value {
-  fill: none;
-  stroke-width: 6;
-  stroke-linecap: round;
-  transition: stroke-dashoffset 0.4s ease;
-}
-
-.budget-progress--ok .budget-progress__value {
-  stroke: var(--positive);
-}
-
-.budget-progress--warning .budget-progress__value {
-  stroke: var(--warning);
-}
-
-.budget-progress--over .budget-progress__value {
-  stroke: var(--negative);
-}
-
-.budget-progress__label {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: var(--fs-xs);
-  font-weight: var(--fw-bold);
-  color: var(--text-1);
-}
-
 /* ---------- BudgetForm ---------- */
 
 .budget-form {
@@ -248,7 +174,12 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  margin-bottom: var(--space-4);
+}
+
+.budgets-hint {
+  margin: calc(var(--space-2) * -1) 0 var(--space-4);
+  font-size: var(--fs-xs);
+  color: var(--text-3);
 }
 
 .budgets-suggest .btn {
@@ -315,7 +246,24 @@
   text-align: right;
 }
 
-.budgets-hint {
-  font-size: var(--fs-xs);
-  color: var(--text-2);
+.budget-card__pct {
+  font-size: var(--fs-lg);
+}
+
+.budget-card__amounts {
+  font-weight: var(--fw-regular);
+}
+
+@media (min-width: 768px) {
+  .budgets-list {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+  }
+}
+
+@media (min-width: 1280px) {
+  .budgets-list {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }

@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { changeCredentials, countTransactions, updateProfile } from '../api/auth.js'
 import DocumentPasswords from '../components/settings/DocumentPasswords.jsx'
 import ResetDataModal from '../components/settings/ResetDataModal.jsx'
+import SegmentedControl from '../components/ui/SegmentedControl.jsx'
 import ThemePicker from '../components/settings/ThemePicker.jsx'
 import CurrencyPicker from '../components/ui/CurrencyPicker.jsx'
 import { useAuth } from '../context/AuthContext.jsx'
@@ -14,9 +15,9 @@ import '../components/settings/Settings.css'
 
 function Section({ title, children }) {
   return (
-    <section className="settings-card glass animate-fade-in">
-      <h2 className="settings-card__title">{title}</h2>
-      {children}
+    <section className="settings-section" aria-label={title}>
+      <h2 className="section-head__title settings-section__title">{title}</h2>
+      <div className="settings-card card">{children}</div>
     </section>
   )
 }
@@ -122,7 +123,7 @@ export default function Settings() {
 
   return (
     <div className="page-container settings-page">
-      <h1 className="section-title">Settings</h1>
+      <h1 className="page-title">Settings</h1>
 
       <Section title="Profile">
         <form onSubmit={saveProfile} className="settings-form">
@@ -201,20 +202,12 @@ export default function Settings() {
           </div>
           <div className="form-field">
             <label id="set-mode-label">Mode</label>
-            <div className="segmented" role="radiogroup" aria-labelledby="set-mode-label">
-              {MODES.map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  role="radio"
-                  aria-checked={themeMode === m.id}
-                  className="segmented__option"
-                  onClick={() => chooseTheme({ name: themeName, mode: m.id })}
-                >
-                  {m.label}
-                </button>
-              ))}
-            </div>
+            <SegmentedControl
+              labelledBy="set-mode-label"
+              options={MODES.map((m) => ({ value: m.id, label: m.label }))}
+              value={themeMode}
+              onChange={(id) => chooseTheme({ name: themeName, mode: id })}
+            />
             <p className="settings-hint">System follows your device and switches with it.</p>
           </div>
         </div>
@@ -231,7 +224,7 @@ export default function Settings() {
         ) : showIosHint ? (
           <div className="settings-row">
             <span>On iPhone or iPad: tap Share, then &quot;Add to Home Screen&quot;.</span>
-            <button type="button" className="btn btn-ghost" onClick={dismissIosHint}>
+            <button type="button" className="btn btn-secondary" onClick={dismissIosHint}>
               Got it
             </button>
           </div>
@@ -240,14 +233,15 @@ export default function Settings() {
         )}
         <div className="settings-row">
           <span>Export my data</span>
-          <button type="button" className="btn btn-ghost" disabled title="Coming soon">
+          <button type="button" className="btn btn-secondary" disabled title="Coming soon">
             Coming soon
           </button>
         </div>
       </Section>
 
-      <section className="settings-card settings-danger glass animate-fade-in">
-        <h2 className="settings-card__title">Danger zone</h2>
+      <section className="settings-section settings-danger" aria-label="Danger zone">
+        <h2 className="section-head__title settings-section__title">Danger zone</h2>
+        <div className="settings-card card">
         <p className="settings-hint">
           Reset data clears your transactions, receipts, imports, holdings and budgets and starts you over. Your login,
           accounts, categories and tags stay.
@@ -255,9 +249,10 @@ export default function Settings() {
         <button type="button" className="btn btn-danger btn-block" onClick={() => setShowReset(true)}>
           Reset data
         </button>
+      </div>
       </section>
 
-      <button type="button" className="btn btn-ghost btn-block" onClick={handleLogout}>
+      <button type="button" className="btn btn-secondary btn-block" onClick={handleLogout}>
         Log out
       </button>
 

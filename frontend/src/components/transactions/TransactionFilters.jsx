@@ -73,7 +73,7 @@ export default function TransactionFilters({ accounts, categories, tags, filters
     <div className="txn-filters">
       <button
         type="button"
-        className={`btn btn-ghost btn-block${activeCount > 0 ? ' txn-filters__toggle--active' : ''}`}
+        className={`btn btn-secondary btn-block${activeCount > 0 ? ' txn-filters__toggle--active' : ''}`}
         onClick={toggle}
         aria-expanded={open}
       >
@@ -223,7 +223,7 @@ export default function TransactionFilters({ accounts, categories, tags, filters
           )}
 
           <div className="modal__actions">
-            <button type="button" className="btn btn-ghost" onClick={reset}>
+            <button type="button" className="btn btn-secondary" onClick={reset}>
               Reset
             </button>
             <button type="button" className="btn btn-primary" onClick={apply}>

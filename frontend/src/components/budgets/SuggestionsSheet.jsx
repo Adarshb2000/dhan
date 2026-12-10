@@ -61,7 +61,7 @@ export default function SuggestionsSheet({ data, currency, onClose, onCreate }) 
                 </span>
               </label>
               <input
-                className="suggest-row__amount"
+                className="amount suggest-row__amount"
                 type="number"
                 inputMode="decimal"
                 min="1"
@@ -77,7 +77,7 @@ export default function SuggestionsSheet({ data, currency, onClose, onCreate }) 
       )}
       {error && <div className="form-error">{error}</div>}
       <div className="modal__actions">
-        <button type="button" className="btn btn-ghost" onClick={onClose} disabled={busy}>
+        <button type="button" className="btn btn-secondary" onClick={onClose} disabled={busy}>
           Cancel
         </button>
         <button type="button" className="btn btn-primary" onClick={submit} disabled={busy || chosen.length === 0}>

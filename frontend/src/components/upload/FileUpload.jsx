@@ -43,7 +43,7 @@ export default function FileUpload({ onFile, disabled }) {
       >
         <p className="upload-drop__title">Drop a receipt here</p>
         <p className="upload-drop__hint">PDF, JPEG, PNG or HEIC</p>
-        <button type="button" className="btn btn-ghost" disabled={disabled} onClick={() => inputRef.current?.click()}>
+        <button type="button" className="btn btn-secondary" disabled={disabled} onClick={() => inputRef.current?.click()}>
           Choose a file or photo
         </button>
         <input

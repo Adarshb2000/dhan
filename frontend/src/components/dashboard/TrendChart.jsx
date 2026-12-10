@@ -20,10 +20,12 @@ export default function TrendChart({ points, currency }) {
   const summary = data.map((d) => `${d.label} ${formatMoney(d.spent, currency)}`).join(', ')
 
   return (
-    <section className="dash-card glass" aria-label="Spending trend">
-      <h2 className="dash__title">Spending trend</h2>
-      <p className="dash__aside">Last {data.length} months, net of splits</p>
-      <div className="chart" role="img" aria-label={`Monthly spending: ${summary}`}>
+    <section aria-label="Spending trend">
+      <div className="section-head">
+        <h2 className="section-head__title">Spending trend</h2>
+        <span className="section-head__aside">Last {data.length} months, net of splits</span>
+      </div>
+      <div className="chart card" role="img" aria-label={`Monthly spending: ${summary}`}>
         <ResponsiveContainer width="100%" height={180}>
           <AreaChart data={data} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
             <defs>

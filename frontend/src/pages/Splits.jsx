@@ -34,8 +34,8 @@ export default function Splits() {
   }, [load])
 
   return (
-    <div className="page-container splits-page">
-      <h1 className="section-title">Splits</h1>
+    <div className="page-container page-container--narrow splits-page">
+      <h1 className="page-title">Splits</h1>
 
       <PullToRefresh onRefresh={load}>
         {error && <div className="form-error">{error}</div>}
@@ -54,17 +54,17 @@ export default function Splits() {
             <div className="splits-totals glass">
               <div>
                 <span className="splits-totals__label">Owed to you</span>
-                <span className="splits-totals__value">
+                <span className="amount splits-totals__value">
                   {formatMoney(summary.total_owed_to_me, defaultCurrency)}
                 </span>
               </div>
               <div>
                 <span className="splits-totals__label">You owe</span>
-                <span className="splits-totals__value">{formatMoney(summary.total_i_owe, defaultCurrency)}</span>
+                <span className="amount splits-totals__value">{formatMoney(summary.total_i_owe, defaultCurrency)}</span>
               </div>
               <div>
                 <span className="splits-totals__label">Net</span>
-                <span className="splits-totals__value">{formatMoney(summary.net, defaultCurrency)}</span>
+                <span className="amount splits-totals__value">{formatMoney(summary.net, defaultCurrency)}</span>
               </div>
             </div>
             <div className="person-list">

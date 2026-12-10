@@ -67,7 +67,7 @@ export default function ComponentEditor({ categories, kind = 'expense', componen
           </div>
         </div>
       ))}
-      <button type="button" className="btn btn-ghost btn-block" onClick={add}>
+      <button type="button" className="btn btn-secondary btn-block" onClick={add}>
         + Add item
       </button>
     </div>

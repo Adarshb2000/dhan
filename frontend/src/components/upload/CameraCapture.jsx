@@ -95,7 +95,7 @@ export default function CameraCapture({ onFile, disabled }) {
             <button type="button" className="btn btn-primary" onClick={capture}>
               Capture
             </button>
-            <button type="button" className="btn btn-ghost" onClick={stopStream}>
+            <button type="button" className="btn btn-secondary" onClick={stopStream}>
               Cancel
             </button>
           </div>
@@ -106,7 +106,7 @@ export default function CameraCapture({ onFile, disabled }) {
         </button>
       )}
       {needFallback && !live && (
-        <button type="button" className="btn btn-ghost btn-block" onClick={() => fallbackRef.current?.click()}>
+        <button type="button" className="btn btn-secondary btn-block" onClick={() => fallbackRef.current?.click()}>
           Use camera app
         </button>
       )}

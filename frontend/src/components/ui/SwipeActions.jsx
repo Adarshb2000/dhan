@@ -16,6 +16,7 @@ export default function SwipeActions({
   editLabel = 'Edit',
   deleteLabel = 'Delete',
   fallback = true,
+  layout = 'overlay', // 'row': buttons inline in a full-width list row; 'card': a second row in a grid card; else an overlay
   disabled = false,
   children,
 }) {
@@ -79,7 +80,7 @@ export default function SwipeActions({
   }
 
   return (
-    <div className={`swipe-row${dragging ? ' swipe-row--active' : ''}`}>
+    <div className={`swipe-row swipe-row--${layout}${dragging ? ' swipe-row--active' : ''}`}>
       <div className="swipe-row__bg" aria-hidden="true">
         <span className="swipe-row__bg-edit">{onEdit ? editLabel : ''}</span>
         <span className="swipe-row__bg-delete">{onDelete ? deleteLabel : ''}</span>

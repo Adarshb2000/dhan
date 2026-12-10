@@ -54,8 +54,8 @@ export default function Upload() {
   }
 
   return (
-    <div className="page-container">
-      <h1 className="section-title">Upload receipt</h1>
+    <div className="page-container page-container--narrow">
+      <h1 className="page-title">Upload receipt</h1>
 
       {working > 0 && (
         <Link to="/processing" className="upload-processing-chip">

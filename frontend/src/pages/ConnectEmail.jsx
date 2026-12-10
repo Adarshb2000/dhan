@@ -39,10 +39,10 @@ export default function ConnectEmail() {
   }
 
   return (
-    <div className="page-container">
+    <div className="page-container page-container--narrow">
       <div className="inbox-header">
-        <h1 className="section-title">Connect email</h1>
-        <Link to="/inbox" className="btn btn-ghost">
+        <h1 className="page-title">Connect email</h1>
+        <Link to="/inbox" className="btn btn-secondary">
           Inbox
         </Link>
       </div>
@@ -70,7 +70,7 @@ export default function ConnectEmail() {
                 Copy address
               </button>
               {!confirmRotate && (
-                <button type="button" className="btn btn-ghost" onClick={() => setConfirmRotate(true)}>
+                <button type="button" className="btn btn-secondary" onClick={() => setConfirmRotate(true)}>
                   Get a new address
                 </button>
               )}
@@ -85,7 +85,7 @@ export default function ConnectEmail() {
                   <button type="button" className="btn btn-primary" onClick={rotate} disabled={busy}>
                     {busy ? 'Working...' : 'Yes, get a new address'}
                   </button>
-                  <button type="button" className="btn btn-ghost" onClick={() => setConfirmRotate(false)}>
+                  <button type="button" className="btn btn-secondary" onClick={() => setConfirmRotate(false)}>
                     Cancel
                   </button>
                 </div>
@@ -109,7 +109,7 @@ export default function ConnectEmail() {
                 filter). Paste this into the From box, then choose Forward it to your paisa address:
                 <code className="inbox-query">{query}</code>
                 <span className="inbox-actions">
-                  <button type="button" className="btn btn-ghost" onClick={() => copy(query, 'Filter')}>
+                  <button type="button" className="btn btn-secondary" onClick={() => copy(query, 'Filter')}>
                     Copy filter
                   </button>
                 </span>

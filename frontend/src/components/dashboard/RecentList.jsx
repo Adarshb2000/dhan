@@ -4,17 +4,17 @@ import { formatDefaultEquivalent, formatMoney } from '../../utils/money.js'
 
 export default function RecentList({ items, defaultCurrency }) {
   return (
-    <section className="dash-card glass" aria-label="Recent transactions">
-      <div className="dash__head">
-        <h2 className="dash__title">Recent</h2>
-        <Link to="/transactions" className="dash__aside">
+    <section aria-label="Recent transactions">
+      <div className="section-head">
+        <h2 className="section-head__title">Recent</h2>
+        <Link to="/transactions" className="section-head__aside">
           See all
         </Link>
       </div>
       {items.length === 0 ? (
         <p className="muted">No transactions yet.</p>
       ) : (
-        <ul className="recent">
+        <ul className="recent card card--flush">
           {items.map((tx) => {
             const sign = tx.type === 'income' ? 'in' : tx.type === 'expense' ? 'out' : 'flat'
             return (
@@ -28,7 +28,7 @@ export default function RecentList({ items, defaultCurrency }) {
                     </span>
                   </span>
                   <span className="recent__amount-col">
-                    <span className={`recent__amount recent__amount--${sign}`}>
+                    <span className={`amount recent__amount recent__amount--${sign}`}>
                       {sign === 'in' ? '+' : sign === 'out' ? '−' : ''}
                       {formatMoney(tx.total_amount, tx.currency)}
                     </span>

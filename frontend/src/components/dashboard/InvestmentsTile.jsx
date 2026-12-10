@@ -7,14 +7,14 @@ export default function InvestmentsTile({ portfolio }) {
   const tone = gain > 0 ? 'positive' : gain < 0 ? 'negative' : ''
   return (
     <section aria-label="Investments">
-      <div className="dash__head">
-        <h2 className="dash__title">Investments</h2>
-        <Link to="/portfolio" className="dash__aside">
+      <div className="section-head">
+        <h2 className="section-head__title">Investments</h2>
+        <Link to="/portfolio" className="section-head__aside">
           Portfolio
         </Link>
       </div>
-      <Link to="/portfolio" className="invest-tile glass">
-        <span className="invest-tile__value">{formatMoney(totals.value, currency)}</span>
+      <Link to="/portfolio" className="invest-tile card">
+        <span className="amount invest-tile__value">{formatMoney(totals.value, currency)}</span>
         <span className={`invest-tile__gain ${tone}`}>
           {gain > 0 ? '+' : ''}
           {formatMoney(totals.gain, currency)}

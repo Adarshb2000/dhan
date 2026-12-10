@@ -1,0 +1,601 @@
+/* ============================================================
+   Shared components (Phase 21.3). One definition of every building block; page stylesheets only
+   arrange them. Colours, type, radius, shadow and motion come from the theme tokens, never from here.
+   Contents: page header and section heads, amount, buttons, fields, segmented control, chips and tags,
+   cards and list rows, FAB, badges, status text.
+   ============================================================ */
+
+/* ---------- Page header and headings ---------- */
+
+.page-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-bottom: var(--space-5);
+  min-height: 44px;
+}
+
+.page-header__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-shrink: 0;
+}
+
+.page-title {
+  font-family: var(--font-display);
+  font-size: var(--fs-xl);
+  font-weight: var(--fw-bold);
+  letter-spacing: var(--tracking-display);
+  line-height: 1.15;
+  color: var(--text-1);
+  margin-bottom: var(--space-5);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.page-header .page-title {
+  margin-bottom: 0;
+}
+
+.section-title {
+  font-size: var(--fs-lg);
+  margin-bottom: var(--space-3);
+}
+
+/* A heading row that sits above a card, never inside it. */
+.section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin: 0 0 var(--space-2);
+}
+
+.section-head__title {
+  font-family: var(--font-display);
+  font-size: var(--fs-base);
+  font-weight: var(--fw-bold);
+  letter-spacing: var(--tracking-display);
+  color: var(--text-1);
+}
+
+.section-head__aside {
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+}
+
+a.section-head__aside {
+  color: var(--accent);
+  font-weight: var(--fw-medium);
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  margin: -12px 0;
+}
+
+.muted {
+  color: var(--text-3);
+  font-size: var(--fs-sm);
+  padding: var(--space-2) 0;
+}
+
+.back-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+  margin-bottom: var(--space-1);
+}
+
+.back-link:hover {
+  color: var(--accent);
+}
+
+/* Hide-only helpers: they never set a display value, so the element keeps its own. */
+@media (max-width: 1023px) {
+  .hide-mobile {
+    display: none !important;
+  }
+}
+
+@media (min-width: 1024px) {
+  .hide-desktop {
+    display: none !important;
+  }
+}
+
+/* ---------- Amounts ----------
+   Every money figure: the theme's figure font, tabular figures, right-aligned in lists. The sign
+   (+ or minus) is always printed, so colour is never the only cue. */
+
+.amount {
+  font-family: var(--font-num);
+  font-variant-numeric: tabular-nums lining-nums;
+  font-weight: var(--fw-bold);
+  white-space: nowrap;
+}
+
+.amount--list {
+  text-align: right;
+}
+
+.amount--in {
+  color: var(--positive);
+}
+
+.amount--out {
+  color: var(--text-1);
+}
+
+.amount--neg {
+  color: var(--negative);
+}
+
+/* ---------- Buttons ---------- */
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-height: 44px;
+  padding: var(--space-2) var(--space-5);
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-bold);
+  line-height: 1.2;
+  text-align: center;
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    background var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease),
+    filter var(--dur-fast) var(--ease);
+}
+
+.btn:active:not(:disabled) {
+  filter: brightness(0.94);
+}
+
+.btn:disabled,
+.btn[aria-disabled='true'] {
+  opacity: 0.45;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
+.btn-primary {
+  background: var(--accent-fill);
+  color: var(--accent-contrast);
+  box-shadow: var(--shadow-accent);
+}
+
+.btn-primary:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.btn-secondary {
+  background: var(--surface-1);
+  color: var(--text-1);
+  border-color: var(--border-input);
+}
+
+.btn-secondary:hover:not(:disabled) {
+  background: var(--surface-2);
+  border-color: var(--text-3);
+}
+
+.btn-ghost {
+  background: transparent;
+  color: var(--text-2);
+}
+
+.btn-ghost:hover:not(:disabled) {
+  background: var(--surface-2);
+  color: var(--text-1);
+}
+
+.btn-danger {
+  background: var(--negative-soft);
+  color: var(--negative);
+  border-color: color-mix(in srgb, var(--negative) 45%, transparent);
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--negative) 16%, transparent);
+}
+
+.btn-danger--solid {
+  background: var(--negative);
+  color: var(--negative-contrast);
+  border-color: var(--negative);
+}
+
+.btn-danger--solid:hover:not(:disabled) {
+  background: var(--negative);
+  filter: brightness(1.08);
+}
+
+.btn-sm {
+  padding: var(--space-1) var(--space-4);
+  font-size: var(--fs-sm);
+}
+
+.btn-block {
+  width: 100%;
+}
+
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border-radius: var(--radius-md);
+  color: var(--text-2);
+  font-size: var(--fs-lg);
+  line-height: 1;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+
+.icon-btn:hover:not(:disabled) {
+  background: var(--surface-2);
+  color: var(--text-1);
+}
+
+/* Text link that behaves as a button. */
+.link-btn {
+  color: var(--accent);
+  font-weight: var(--fw-medium);
+  font-size: var(--fs-sm);
+  min-height: 44px;
+  padding: 0 var(--space-2);
+}
+
+.link-btn:hover {
+  text-decoration: underline;
+}
+
+/* ---------- Fields ---------- */
+
+.form-field {
+  min-width: 0;
+}
+
+.form-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-3);
+}
+
+.form-hint {
+  margin-top: var(--space-1);
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+}
+
+.form-error {
+  background: var(--negative-soft);
+  border: 1px solid color-mix(in srgb, var(--negative) 40%, transparent);
+  color: var(--negative);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+  font-size: var(--fs-sm);
+  animation: fade-in var(--dur-fast) var(--ease) both;
+}
+
+select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: var(--space-10);
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--text-2) 50%), linear-gradient(135deg, var(--text-2) 50%, transparent 50%);
+  background-position:
+    calc(100% - 20px) 50%,
+    calc(100% - 15px) 50%;
+  background-size:
+    5px 5px,
+    5px 5px;
+  background-repeat: no-repeat;
+}
+
+input,
+select,
+textarea {
+  min-height: 44px;
+}
+
+textarea {
+  font-family: inherit;
+  font-size: var(--fs-base);
+  color: var(--text-1);
+  width: 100%;
+  padding: var(--space-3) var(--space-4);
+  background: var(--surface-2);
+  border: 1px solid var(--border-input);
+  border-radius: var(--radius-md);
+  resize: vertical;
+  transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
+}
+
+textarea:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+textarea::placeholder {
+  color: var(--text-3);
+}
+
+/* Chromium keeps the focus inside the date field's shadow tree and does not match :focus-visible on the host: ring on :focus-within. */
+input[type='date']:focus-within,
+input[type='time']:focus-within,
+input[type='datetime-local']:focus-within,
+input[type='month']:focus-within {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+
+input:disabled,
+select:disabled,
+textarea:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* Native checkbox and radio: 44px hit area comes from the wrapping label, the box keeps its size. */
+input[type='checkbox'],
+input[type='radio'] {
+  min-height: 0;
+  width: 20px;
+  height: 20px;
+  accent-color: var(--accent);
+}
+
+/* ---------- Segmented control ---------- */
+
+.segmented {
+  display: grid;
+  grid-template-columns: repeat(var(--segments, 3), minmax(0, 1fr));
+  gap: var(--space-1);
+  padding: var(--space-1);
+  background: var(--surface-2);
+  border: 1px solid var(--border-input);
+  border-radius: var(--radius-md);
+}
+
+.segmented__option {
+  min-height: 44px;
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+  color: var(--text-2);
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+
+.segmented__option:hover {
+  color: var(--text-1);
+}
+
+.segmented__option[aria-checked='true'],
+.segmented__option[aria-selected='true'] {
+  background: var(--accent-fill);
+  color: var(--accent-contrast);
+  font-weight: var(--fw-bold);
+}
+
+/* ---------- Chips and tags ---------- */
+
+.chip {
+  /* a block-level box (not flex) so text-overflow: ellipsis applies */
+  display: inline-block;
+  vertical-align: middle;
+  max-width: 100%;
+  padding: 2px var(--space-2);
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-1);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-medium);
+  line-height: 1.5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chip--accent {
+  background: var(--accent-soft);
+  border-color: transparent;
+  color: var(--accent);
+}
+
+.chip--positive {
+  background: var(--positive-soft);
+  border-color: transparent;
+  color: var(--positive);
+}
+
+.chip--negative {
+  background: var(--negative-soft);
+  border-color: transparent;
+  color: var(--negative);
+}
+
+.chip--warning {
+  background: var(--warning-soft);
+  border-color: transparent;
+  color: var(--warning);
+}
+
+/* Filter chip: a toggle. */
+button.chip {
+  min-height: 44px;
+  padding: 0 var(--space-4);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+
+button.chip[aria-pressed='true'] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--text-1);
+}
+
+/* ---------- Cards and list rows ---------- */
+
+.card {
+  background: var(--surface-1);
+  backdrop-filter: var(--surface-backdrop);
+  -webkit-backdrop-filter: var(--surface-backdrop);
+  border: 1px solid var(--border-1);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-1);
+  padding: var(--space-4);
+}
+
+.card--flush {
+  padding: 0;
+  overflow: hidden;
+}
+
+.list-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 56px;
+  padding: var(--space-3) var(--space-4);
+  color: var(--text-1);
+  border-top: 1px solid var(--border-1);
+  transition: background var(--dur-fast) var(--ease);
+}
+
+.list-row:first-child {
+  border-top: none;
+}
+
+a.list-row:hover,
+button.list-row:hover {
+  background: var(--surface-2);
+}
+
+.list-row__main {
+  flex: 1;
+  min-width: 0;
+}
+
+.list-row__title {
+  font-weight: var(--fw-medium);
+  color: var(--text-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.list-row__sub {
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- Floating action button ---------- */
+
+.fab {
+  position: fixed;
+  right: var(--space-4);
+  bottom: var(--fab-offset-bottom);
+  z-index: 90;
+  width: var(--fab-size);
+  height: var(--fab-size);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-pill);
+  background: var(--accent-fill);
+  color: var(--accent-contrast);
+  font-size: 28px;
+  line-height: 1;
+  box-shadow: var(--shadow-3);
+  transition: transform var(--dur-fast) var(--ease), filter var(--dur-fast) var(--ease);
+}
+
+.fab:hover {
+  filter: brightness(1.08);
+}
+
+.fab:active {
+  transform: scale(0.95);
+}
+
+/* ---------- Status ---------- */
+
+.badge-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: var(--radius-pill);
+  background: var(--negative);
+  color: var(--negative-contrast);
+  font-size: 11px;
+  font-weight: var(--fw-bold);
+  line-height: 1;
+}
+
+.progress {
+  height: 8px;
+  background: var(--surface-2);
+  border-radius: var(--radius-pill);
+  overflow: hidden;
+}
+
+.progress__fill {
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--positive);
+  transition: width var(--dur-base) var(--ease);
+}
+
+.progress__fill--warning {
+  background: var(--warning);
+}
+
+.progress__fill--over {
+  background: var(--negative);
+}
+
+/* Grids that collapse on phones. */
+.grid-2 {
+  display: grid;
+  gap: var(--space-4);
+}
+
+@media (min-width: 1024px) {
+  .grid-2 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+  }
+}
+
+/* Narrow phones: date fields keep their placeholder and picker icon inside the box. */
+@media (max-width: 400px) {
+  input[type='date'],
+  input[type='time'] {
+    padding-left: var(--space-2);
+    padding-right: var(--space-2);
+    font-size: var(--fs-sm);
+  }
+}

@@ -38,7 +38,7 @@
 }
 
 .statement-count--dup strong {
-  color: var(--accent);
+  color: var(--text-1);
 }
 
 .statement-count--skip strong {
@@ -66,7 +66,7 @@
 .statement-section__hint {
   font-size: var(--fs-xs);
   font-weight: var(--fw-regular);
-  color: var(--accent);
+  color: var(--text-1);
 }
 
 .statement-mapping {
@@ -239,7 +239,7 @@
 
 .statement-group__title span {
   font-size: var(--fs-xs);
-  color: var(--accent);
+  color: var(--text-1);
 }
 
 .statement-group__rows {

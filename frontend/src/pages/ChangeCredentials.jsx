@@ -92,7 +92,7 @@ export default function ChangeCredentials() {
         </button>
         <button
           type="button"
-          className="btn btn-ghost btn-block"
+          className="btn btn-secondary btn-block"
           onClick={() => {
             logout()
             navigate('/login')

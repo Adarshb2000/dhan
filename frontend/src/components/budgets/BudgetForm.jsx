@@ -102,7 +102,7 @@ export default function BudgetForm({ categories, budget, onClose, onSaved }) {
         {error && <div className="form-error">{error}</div>}
 
         <div className="modal__actions">
-          <button type="button" className="btn btn-ghost" onClick={onClose}>
+          <button type="button" className="btn btn-secondary" onClick={onClose}>
             Cancel
           </button>
           <button type="button" className="btn btn-primary" onClick={handleSubmit} disabled={submitting || !canSubmit}>

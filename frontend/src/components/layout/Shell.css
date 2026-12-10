@@ -28,7 +28,24 @@
   color: var(--warning-contrast);
 }
 
-/* Quick-actions FAB menu */
+/* App frame: one column on phones, sidebar plus centred content from 1024px. */
+.app-shell {
+  min-height: 100vh;
+}
+
+.app-shell__column {
+  min-width: 0;
+}
+
+@media (min-width: 1024px) {
+  .app-shell {
+    display: grid;
+    grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+  }
+}
+
+/* Quick-actions: the one floating button on phones (never covers content: pages leave room for it);
+   a "New" button at the foot of the sidebar on desktop. */
 .quick-actions {
   position: fixed;
   right: var(--space-4);
@@ -51,15 +68,20 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
-  padding: var(--space-3) var(--space-4);
+  min-height: 44px;
+  padding: var(--space-2) var(--space-5);
   border-radius: var(--radius-pill);
   font-size: var(--fs-sm);
   font-weight: var(--fw-bold);
   color: var(--text-1);
-  background: var(--surface-2);
+  background: var(--surface-3);
   border: 1px solid var(--border-2);
   box-shadow: var(--shadow-2);
-  animation: slide-up 0.2s var(--ease) both;
+  animation: slide-up var(--dur-fast) var(--ease) both;
+}
+
+.quick-actions__item:hover {
+  background: var(--surface-2);
 }
 
 .quick-actions__toggle {
@@ -69,36 +91,91 @@
   display: flex;
   align-items: center;
   justify-content: center;
+  gap: var(--space-2);
   background: var(--accent-fill);
   color: var(--accent-contrast);
-  font-size: 28px;
-  line-height: 1;
   font-weight: var(--fw-bold);
-  box-shadow: var(--shadow-accent);
-  transition: transform var(--dur-fast) var(--ease);
+  box-shadow: var(--shadow-3);
+  transition: filter var(--dur-fast) var(--ease);
   -webkit-tap-highlight-color: transparent;
 }
 
-.quick-actions__toggle[aria-expanded='true'] {
+.quick-actions__toggle:hover {
+  filter: brightness(1.08);
+}
+
+.quick-actions__plus {
+  font-size: 28px;
+  line-height: 1;
+  transition: transform var(--dur-fast) var(--ease);
+}
+
+.quick-actions__toggle[aria-expanded='true'] .quick-actions__plus {
   transform: rotate(45deg);
+}
+
+.quick-actions__label {
+  display: none;
+  font-size: var(--fs-sm);
+}
+
+/* Which one shows: the floating button below 1024px, the sidebar button from 1024px. */
+.quick-actions--sidebar {
+  display: none;
+}
+
+@media (min-width: 1024px) {
+  .quick-actions--fab {
+    display: none;
+  }
+
+  .quick-actions--sidebar {
+    position: relative;
+    right: auto;
+    bottom: auto;
+    z-index: 60;
+    display: flex;
+    align-items: stretch;
+    margin-bottom: var(--space-3);
+  }
+
+  .quick-actions--sidebar .quick-actions__scrim {
+    z-index: -1;
+  }
+
+  /* The menu unfolds below the button. */
+  .quick-actions--sidebar {
+    flex-direction: column;
+  }
+
+  .quick-actions--sidebar .quick-actions__item {
+    margin-top: var(--space-2);
+  }
+
+  .quick-actions__toggle {
+    width: 100%;
+    height: 44px;
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-accent);
+  }
+
+  .quick-actions__plus {
+    font-size: var(--fs-xl);
+  }
+
+  .quick-actions__label {
+    display: inline;
+  }
+
+  .quick-actions__item {
+    border-radius: var(--radius-md);
+  }
 }
 
 .sms-form {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
-}
-
-.sms-form textarea {
-  width: 100%;
-  min-height: 110px;
-  padding: var(--space-3) var(--space-4);
-  font: inherit;
-  color: var(--text-1);
-  background: var(--surface-2);
-  border: 1px solid var(--border-input);
-  border-radius: var(--radius-md);
-  resize: vertical;
 }
 
 /* Install / iOS hint banners */
@@ -174,4 +251,27 @@
 
 .onboarding__actions .btn {
   flex: 1;
+}
+
+/* Skip link: the first Tab stop, visible only while focused. */
+.skip-link {
+  position: fixed;
+  top: var(--space-2);
+  left: var(--space-2);
+  z-index: 500;
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+  background: var(--surface-3);
+  color: var(--text-1);
+  border: 1px solid var(--border-2);
+  font-weight: var(--fw-bold);
+  transform: translateY(-200%);
+}
+
+.skip-link:focus {
+  transform: none;
+}
+
+.app-shell__content:focus {
+  outline: none;
 }

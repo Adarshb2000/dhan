@@ -64,7 +64,7 @@ function CheckForm({ item, run, busy }) {
         </button>
         <button
           type="button"
-          className="btn btn-ghost"
+          className="btn btn-secondary"
           disabled={busy}
           onClick={() => run((api) => api.depositDismiss(item.id), { optimistic: true, message: 'Dismissed. Nothing was booked.' })}
         >
@@ -136,7 +136,7 @@ function FundingForm({ item, run, busy }) {
         </button>
         <button
           type="button"
-          className="btn btn-ghost"
+          className="btn btn-secondary"
           disabled={busy}
           onClick={() => run((api) => api.depositDismiss(item.id), { optimistic: true, message: 'Deposit removed. Nothing was booked.' })}
         >
@@ -163,7 +163,7 @@ function ClosureForm({ item, run, busy }) {
         </button>
         <button
           type="button"
-          className="btn btn-ghost"
+          className="btn btn-secondary"
           disabled={busy}
           onClick={() => run((api) => api.depositClosure(item.id, false), { optimistic: true, message: 'Left as it was' })}
         >
@@ -219,7 +219,7 @@ function RenewalForm({ item, run, busy }) {
         </button>
         <button
           type="button"
-          className="btn btn-ghost"
+          className="btn btn-secondary"
           disabled={busy}
           onClick={() => run((api) => api.depositDismiss(item.id), { optimistic: true, message: 'Dismissed. Nothing was booked.' })}
         >

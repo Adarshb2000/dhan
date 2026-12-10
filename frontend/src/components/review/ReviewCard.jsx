@@ -141,7 +141,7 @@ function CreateForm({ item, accounts: allAccounts, onCreate, onCancel }) {
         </div>
       )}
       <div className="review-card__actions">
-        <button type="button" className="btn btn-ghost" onClick={onCancel}>
+        <button type="button" className="btn btn-secondary" onClick={onCancel}>
           Cancel
         </button>
         <button type="button" className="btn btn-primary" onClick={submit} disabled={!accountId || (needsAmount && !amount)}>
@@ -209,7 +209,7 @@ export default function ReviewCard({ item, accounts, categories, tags, error: se
 
       <div className="review-card__main">
         <span className="review-card__title">{item.description || 'No description'}</span>
-        <span className="review-card__amount">{item.amount != null ? formatMoney(item.amount, currency) : '—'}</span>
+        <span className="amount review-card__amount">{item.amount != null ? formatMoney(item.amount, currency) : '—'}</span>
       </div>
       <div className="review-card__meta">
         <span>
@@ -311,13 +311,13 @@ export default function ReviewCard({ item, accounts, categories, tags, error: se
                 Approve
               </button>
               {item.transaction?.type !== 'transfer' && (
-                <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => setMode('edit')}>
+                <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => setMode('edit')}>
                   Edit
                 </button>
               )}
               <button
                 type="button"
-                className="btn btn-ghost"
+                className="btn btn-danger"
                 disabled={busy}
                 onClick={() => run((api) => api.discard(item.id), { optimistic: true })}
               >
@@ -343,7 +343,7 @@ export default function ReviewCard({ item, accounts, categories, tags, error: se
               </button>
               <button
                 type="button"
-                className="btn btn-ghost"
+                className="btn btn-secondary"
                 disabled={busy}
                 onClick={() => run((api) => api.duplicateDifferent(item.id), { optimistic: true, haptic: true })}
               >
@@ -351,7 +351,7 @@ export default function ReviewCard({ item, accounts, categories, tags, error: se
               </button>
               <button
                 type="button"
-                className="btn btn-ghost"
+                className="btn btn-secondary"
                 disabled={busy}
                 onClick={() => run((api) => api.duplicateNotAPurchase(item.id), { optimistic: true })}
               >
@@ -390,7 +390,7 @@ export default function ReviewCard({ item, accounts, categories, tags, error: se
               )}
               <button
                 type="button"
-                className="btn btn-ghost"
+                className="btn btn-secondary"
                 disabled={busy}
                 onClick={() => run((api) => api.transferNotATransfer(item.id), { optimistic: true })}
               >
@@ -408,7 +408,7 @@ export default function ReviewCard({ item, accounts, categories, tags, error: se
               >
                 Merge
               </button>
-              <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => setMode('create')}>
+              <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => setMode('create')}>
                 Create as new
               </button>
             </>
@@ -426,7 +426,7 @@ export default function ReviewCard({ item, accounts, categories, tags, error: se
           {item.kind !== 'transaction' && item.kind !== 'possible_duplicate' && item.kind !== 'possible_transfer' && item.kind !== 'fixed_deposit' && (
             <button
               type="button"
-              className="btn btn-ghost"
+              className="btn btn-danger"
               disabled={busy}
               onClick={() => run((api) => api.dismiss(item.task_id), { optimistic: true })}
             >
@@ -436,7 +436,7 @@ export default function ReviewCard({ item, accounts, categories, tags, error: se
           {receiptTaskId && (
             <button
               type="button"
-              className="btn btn-ghost"
+              className="btn btn-secondary"
               onClick={() => onViewReceipt(receiptTaskId, item.transaction)}
             >
               View receipt

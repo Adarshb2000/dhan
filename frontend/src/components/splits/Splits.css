@@ -258,3 +258,9 @@
   flex-direction: column;
   gap: var(--space-4);
 }
+
+.split-item__remove {
+  width: 44px;
+  height: 44px;
+  color: var(--text-2);
+}

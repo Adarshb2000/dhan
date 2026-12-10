@@ -61,10 +61,15 @@ export default function Accounts() {
 
   return (
     <div className="page-container accounts-page">
-      <div className="accounts-header">
-        <h1 className="section-title">Accounts</h1>
+      <div className="page-header accounts-header">
+        <h1 className="page-title">Accounts</h1>
+        <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowForm(true)}>
+          Add account
+        </button>
+      </div>
+      <div className="accounts-summary">
         {accounts && (
-          <span className="accounts-header__total">
+          <span className="amount accounts-header__total">
             Net {formatMoney(totalCents / 100, defaultCurrency)}
             {unrated > 0 && (
               <small className="accounts-header__note">
@@ -97,6 +102,7 @@ export default function Accounts() {
               return (
                 <SwipeActions
                   key={account.id}
+                  layout="card"
                   onEdit={system ? undefined : () => setEditing(account)}
                   onDelete={system ? undefined : () => handleDelete(account)}
                 >
@@ -107,10 +113,6 @@ export default function Accounts() {
           </div>
         )}
       </PullToRefresh>
-
-      <button type="button" className="fab" onClick={() => setShowForm(true)} aria-label="Add account">
-        +
-      </button>
 
       {(showForm || editing) && (
         <AccountForm

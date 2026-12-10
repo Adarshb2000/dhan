@@ -45,11 +45,24 @@
   min-width: 0;
 }
 
-/* Non-swipe fallback: visible for desktop/fine pointers, reachable by keyboard. */
+/* Non-swipe fallback for mouse and keyboard (a mouse cannot swipe; touch screens swipe and never see it).
+   Wide enough (640px+): Edit and Delete sit in the row beside the amount. Narrower: they overlay the row's
+   right edge on hover or focus. While hidden they cannot be clicked. */
 .swipe-row__fallback {
+  position: absolute;
+  top: 50%;
+  right: var(--space-2);
+  transform: translateY(-50%);
   display: none;
   gap: var(--space-1);
-  padding-right: var(--space-3);
+  padding: 0 var(--space-1);
+  background: var(--surface-1);
+  border: 1px solid var(--border-1);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-1);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--dur-fast) var(--ease);
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -58,21 +71,67 @@
   }
 }
 
+.swipe-row:hover .swipe-row__fallback,
+.swipe-row:focus-within .swipe-row__fallback {
+  opacity: 1;
+  pointer-events: auto;
+}
+
 .swipe-row:focus-within .swipe-row__fallback {
   display: flex;
 }
 
+@media (hover: hover) and (pointer: fine) and (min-width: 640px) {
+  .swipe-row--row .swipe-row__fallback {
+    position: static;
+    transform: none;
+    padding: 0 var(--space-3) 0 0;
+    background: none;
+    border: none;
+    box-shadow: none;
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+/* Grid cards (Accounts): the buttons get their own row under the card's content, left-aligned beneath the name,
+   so the name and the balance keep their full width and nothing sits under the balance. */
+@media (hover: hover) and (pointer: fine) {
+  .swipe-row--card .swipe-row__content {
+    flex-wrap: wrap;
+  }
+
+  .swipe-row--card .swipe-row__main {
+    flex: 1 1 100%;
+  }
+
+  .swipe-row--card .swipe-row__fallback {
+    position: static;
+    transform: none;
+    flex: 0 0 auto;
+    justify-content: flex-start;
+    padding: 0 var(--space-2) var(--space-1);
+    background: none;
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
 .swipe-row__btn {
-  padding: var(--space-1) var(--space-2);
-  font-size: var(--fs-xs);
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 var(--space-2);
+  font-size: var(--fs-sm);
   color: var(--text-2);
-  border: 1px solid var(--border-1);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
 }
 
 .swipe-row__btn:hover {
   color: var(--text-1);
-  border-color: var(--border-2);
+  background: var(--surface-2);
 }
 
 .swipe-row__btn--negative:hover {

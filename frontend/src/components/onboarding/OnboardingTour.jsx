@@ -36,7 +36,7 @@ export default function OnboardingTour({ userId, onDone }) {
           ))}
         </div>
         <div className="onboarding__actions">
-          <button type="button" className="btn btn-ghost" onClick={finish}>
+          <button type="button" className="btn btn-secondary" onClick={finish}>
             Skip
           </button>
           <button type="button" className="btn btn-primary" onClick={last ? finish : () => setIndex(index + 1)}>

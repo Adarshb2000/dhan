@@ -1,3 +1,4 @@
+import SegmentedControl from '../ui/SegmentedControl.jsx'
 import AnimatedNumber from './AnimatedNumber.jsx'
 import { formatMoney } from '../../utils/money.js'
 
@@ -25,34 +26,28 @@ export default function HeroCard({ summary, period, onPeriod }) {
   const currency = summary?.currency
 
   return (
-    <section className="hero glass-strong" aria-label="Spending summary">
-      <div className="hero__tabs" role="tablist" aria-label="Period">
-        {PERIODS.map((p) => (
-          <button
-            key={p.id}
-            type="button"
-            role="tab"
-            aria-selected={p.id === period}
-            className={`hero__tab${p.id === period ? ' hero__tab--active' : ''}`}
-            onClick={() => onPeriod(p.id)}
-          >
-            {p.label}
-          </button>
-        ))}
-      </div>
+    <section className="hero card" aria-label="Spending summary">
+      <SegmentedControl
+        kind="tab"
+        label="Period"
+        className="hero__tabs"
+        options={PERIODS.map((p) => ({ value: p.id, label: p.label }))}
+        value={period}
+        onChange={onPeriod}
+      />
       <p className="hero__label">Spent {meta.phrase}</p>
-      <p className="hero__value accent-text">
+      <p className="amount hero__value">
         <AnimatedNumber value={summary.current.spent} currency={currency} />
       </p>
       <Change pct={summary.change.spent} prev={meta.prev} />
       <dl className="hero__row">
         <div>
           <dt>Income</dt>
-          <dd>{formatMoney(summary.current.income, currency)}</dd>
+          <dd className="amount">{formatMoney(summary.current.income, currency)}</dd>
         </div>
         <div>
           <dt>Net</dt>
-          <dd className={Number(summary.current.net) < 0 ? 'hero__neg' : ''}>
+          <dd className={`amount${Number(summary.current.net) < 0 ? ' hero__neg' : ''}`}>
             {formatMoney(summary.current.net, currency)}
           </dd>
         </div>

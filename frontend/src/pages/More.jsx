@@ -3,6 +3,26 @@ import '../components/review/Review.css'
 import { useAuth } from '../context/AuthContext.jsx'
 import { useReviewCount } from '../context/ReviewCountContext.jsx'
 
+function Group({ title, children }) {
+  return (
+    <section className="more-group" aria-label={title}>
+      <h2 className="section-head__title more-group__title">{title}</h2>
+      <nav className="more-links card card--flush">{children}</nav>
+    </section>
+  )
+}
+
+function Row({ to, children }) {
+  return (
+    <Link to={to} className="list-row more-row">
+      <span className="list-row__main more-row__label">{children}</span>
+      <span className="more-row__chevron" aria-hidden="true">
+        ›
+      </span>
+    </Link>
+  )
+}
+
 export default function More() {
   const { user, logout } = useAuth()
   const navigate = useNavigate()
@@ -14,68 +34,46 @@ export default function More() {
   }
 
   return (
-    <div className="page-container">
-      <h1 className="section-title">More</h1>
+    <div className="page-container page-container--narrow more-page">
+      <h1 className="page-title">More</h1>
 
-      <div className="glass animate-fade-in" style={{ padding: 'var(--space-6)' }}>
-        {user && (
-          <>
-            <p style={{ fontWeight: 700 }}>{user.name}</p>
-            <p style={{ color: 'var(--text-2)', fontSize: 'var(--fs-sm)' }}>@{user.username}</p>
-            <p style={{ color: 'var(--text-3)', fontSize: 'var(--fs-xs)', marginTop: 'var(--space-1)' }}>
-              {user.default_currency} · since {new Date(user.created_at).toLocaleDateString()}
-            </p>
-          </>
-        )}
-
-        <nav className="more-links" style={{ marginTop: 'var(--space-6)', display: 'flex', flexDirection: 'column', gap: 'var(--space-2)' }}>
-          <Link to="/review" className="btn btn-ghost btn-block review-link">
-            Review
-            {count > 0 && <span className="review-badge review-badge--inline">{count > 99 ? '99+' : count}</span>}
-          </Link>
-          <Link to="/processing" className="btn btn-ghost btn-block">
-            Processing
-          </Link>
-          <Link to="/sync" className="btn btn-ghost btn-block">
-            Sync data
-          </Link>
-          <Link to="/inbox" className="btn btn-ghost btn-block">
-            Inbox
-          </Link>
-          <Link to="/inbox/connect" className="btn btn-ghost btn-block">
-            Connect email
-          </Link>
-          <Link to="/upload" className="btn btn-ghost btn-block">
-            Upload receipt
-          </Link>
-          <Link to="/categories" className="btn btn-ghost btn-block">
-            Categories
-          </Link>
-          <Link to="/budgets" className="btn btn-ghost btn-block">
-            Budgets
-          </Link>
-          <Link to="/tags" className="btn btn-ghost btn-block">
-            Tags
-          </Link>
-          <Link to="/splits" className="btn btn-ghost btn-block">
-            Splits
-          </Link>
-          <Link to="/settings" className="btn btn-ghost btn-block">
-            Settings
-          </Link>
-          {user?.is_admin && (
-            <Link to="/admin/users" className="btn btn-ghost btn-block">
-              Manage users
-            </Link>
-          )}
-        </nav>
-
-        <div style={{ marginTop: 'var(--space-6)' }}>
-          <button type="button" className="btn btn-ghost btn-block" onClick={handleLogout}>
-            Log out
-          </button>
+      {user && (
+        <div className="more-user card">
+          <p className="more-user__name">{user.name}</p>
+          <p className="more-user__handle">@{user.username}</p>
+          <p className="more-user__meta">
+            {user.default_currency} · since {new Date(user.created_at).toLocaleDateString()}
+          </p>
         </div>
-      </div>
+      )}
+
+      <Group title="Intake">
+        <Row to="/review">
+          Review
+          {count > 0 && <span className="badge-count more-row__badge">{count > 99 ? '99+' : count}</span>}
+        </Row>
+        <Row to="/processing">Processing</Row>
+        <Row to="/upload">Upload receipt</Row>
+        <Row to="/sync">Sync data</Row>
+        <Row to="/inbox">Inbox</Row>
+        <Row to="/inbox/connect">Connect email</Row>
+      </Group>
+
+      <Group title="Plan">
+        <Row to="/categories">Categories</Row>
+        <Row to="/budgets">Budgets</Row>
+        <Row to="/tags">Tags</Row>
+        <Row to="/splits">Splits</Row>
+      </Group>
+
+      <Group title="Account">
+        <Row to="/settings">Settings</Row>
+        {user?.is_admin && <Row to="/admin/users">Manage users</Row>}
+      </Group>
+
+      <button type="button" className="btn btn-secondary btn-block" onClick={handleLogout}>
+        Log out
+      </button>
     </div>
   )
 }

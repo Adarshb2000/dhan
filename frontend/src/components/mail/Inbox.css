@@ -7,7 +7,7 @@
   margin-bottom: var(--space-4);
 }
 
-.inbox-header .section-title {
+.inbox-header .page-title {
   margin: 0;
 }
 
@@ -269,6 +269,6 @@ a.inbox-chip {
 
 .inbox-chip--import {
   margin-left: var(--space-2);
-  color: var(--accent);
-  border-color: var(--accent);
+  color: var(--text-1);
+  border-color: var(--text-1);
 }

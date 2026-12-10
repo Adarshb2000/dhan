@@ -38,11 +38,13 @@ const HOLDING_STATUS = {
 
 function Card({ id, title, lead, reach, children }) {
   return (
-    <section id={id} className="sync-card glass animate-fade-in">
-      <h2 className="sync-card__title">{title}</h2>
-      <p className="sync-card__lead">{lead}</p>
-      {reach && <p className="sync-card__reach">{reach}</p>}
-      {children}
+    <section id={id} className="sync-section" aria-label={title}>
+      <h2 className="section-head__title sync-card__title">{title}</h2>
+      <div className="sync-card card">
+        <p className="sync-card__lead">{lead}</p>
+        {reach && <p className="sync-card__reach">{reach}</p>}
+        {children}
+      </div>
     </section>
   )
 }
@@ -182,7 +184,7 @@ function Forwarding() {
             <button type="button" className="btn btn-primary" onClick={copy}>
               Copy address
             </button>
-            <Link to="/inbox/connect" className="btn btn-ghost">
+            <Link to="/inbox/connect" className="btn btn-secondary">
               Set up forwarding
             </Link>
           </div>
@@ -215,8 +217,8 @@ export default function Sync() {
   const brokers = (accounts || []).filter((a) => a.type === 'brokerage' && a.is_active)
 
   return (
-    <div className="page-container sync-page">
-      <h1 className="section-title">Sync data</h1>
+    <div className="page-container page-container--narrow sync-page">
+      <h1 className="page-title">Sync data</h1>
       <p className="sync-intro">Bring in what you already have. Each part says what it reads and how far back it goes.</p>
 
       <Card
@@ -256,7 +258,7 @@ export default function Sync() {
             <button type="button" className="btn btn-primary" onClick={() => setShowHoldings(true)}>
               Import holdings
             </button>
-            <Link to="/portfolio" className="btn btn-ghost">
+            <Link to="/portfolio" className="btn btn-secondary">
               Open Portfolio
             </Link>
           </div>

@@ -92,14 +92,16 @@ export default function Dashboard() {
 
   return (
     <div className="page-container">
-      <h1 className="section-title">Dashboard</h1>
+      <div className="page-header">
+        <h1 className="page-title">Dashboard</h1>
+      </div>
       <PullToRefresh onRefresh={refresh}>
         {!loaded && !summary && <Skeleton count={4} height={120} />}
 
         {noActivity && (
-          <section className="dash-card glass dash-empty" aria-label="Nothing here yet">
-            <h2 className="dash__title">Nothing here yet</h2>
-            <p className="dash__aside">
+          <section className="card dash-empty" aria-label="Nothing here yet">
+            <h2 className="section-title">Nothing here yet</h2>
+            <p className="muted">
               {reviewCount > 0
                 ? `You have ${reviewCount} item${reviewCount === 1 ? '' : 's'} waiting in Review.`
                 : 'Add a receipt or bring in old data from Sync data.'}
@@ -110,10 +112,10 @@ export default function Dashboard() {
                   Open Review
                 </Link>
               )}
-              <Link to="/upload" className={reviewCount > 0 ? 'btn btn-ghost' : 'btn btn-primary'}>
+              <Link to="/upload" className={reviewCount > 0 ? 'btn btn-secondary' : 'btn btn-primary'}>
                 Add a receipt
               </Link>
-              <Link to="/sync" className="btn btn-ghost">
+              <Link to="/sync" className="btn btn-secondary">
                 Sync data
               </Link>
             </div>
@@ -129,17 +131,47 @@ export default function Dashboard() {
           />
         ) : (
           <div className="dash">
-            {summary ? (
-              <HeroCard summary={summary} period={period} onPeriod={setPeriod} />
-            ) : (
-              failed.summary && <p className="dash-error">Could not load your summary. Pull to retry.</p>
-            )}
-            {data.accounts && <AccountStrip data={data.accounts} />}
-            {portfolio && <InvestmentsTile portfolio={portfolio} />}
-            {data.trend && !noActivity && <TrendChart points={data.trend} currency={currency} />}
-            {data.categories && !noActivity && <CategoryDonut data={data.categories} />}
-            {data.budgets && <BudgetBars budgets={data.budgets} currency={currency} />}
-            {data.recent && !noActivity && <RecentList items={data.recent} defaultCurrency={currency} />}
+            <div className="dash__col dash__col--main">
+              <div className="dash__slot dash__slot--hero">
+                {summary ? (
+                  <HeroCard summary={summary} period={period} onPeriod={setPeriod} />
+                ) : (
+                  failed.summary && <p className="dash-error">Could not load your summary. Pull to retry.</p>
+                )}
+              </div>
+              {data.trend && !noActivity && (
+                <div className="dash__slot dash__slot--trend">
+                  <TrendChart points={data.trend} currency={currency} />
+                </div>
+              )}
+              {data.recent && !noActivity && (
+                <div className="dash__slot dash__slot--recent">
+                  <RecentList items={data.recent} defaultCurrency={currency} />
+                </div>
+              )}
+            </div>
+            <div className="dash__col dash__col--side">
+              {data.accounts && (
+                <div className="dash__slot dash__slot--accounts">
+                  <AccountStrip data={data.accounts} />
+                </div>
+              )}
+              {portfolio && (
+                <div className="dash__slot dash__slot--invest">
+                  <InvestmentsTile portfolio={portfolio} />
+                </div>
+              )}
+              {data.categories && !noActivity && (
+                <div className="dash__slot dash__slot--categories">
+                  <CategoryDonut data={data.categories} />
+                </div>
+              )}
+              {data.budgets && (
+                <div className="dash__slot dash__slot--budgets">
+                  <BudgetBars budgets={data.budgets} currency={currency} />
+                </div>
+              )}
+            </div>
             {loaded && Object.values(failed).some(Boolean) && summary && (
               <p className="dash-error">Some sections could not load. Pull down to retry.</p>
             )}

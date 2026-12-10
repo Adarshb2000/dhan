@@ -69,7 +69,8 @@ export default function PersonSummary({ person, defaultCurrency, accounts, onCha
       <button type="button" className="person-card__head" onClick={toggle} aria-expanded={open}>
         <span className="person-card__name">{person.person_name}</span>
         <span className="person-card__count">{person.split_count} open</span>
-        <span className={`person-card__net ${netClass(person.net)}`}>
+        <span className={`amount person-card__net ${netClass(person.net)}`}>
+          {Number(person.net) > 0 ? '+' : ''}
           {formatMoney(person.net, defaultCurrency)}
         </span>
       </button>
@@ -94,7 +95,7 @@ export default function PersonSummary({ person, defaultCurrency, accounts, onCha
                 </div>
                 <button
                   type="button"
-                  className="btn btn-ghost person-split__settle"
+                  className="btn btn-secondary person-split__settle"
                   disabled={split.is_settled}
                   onClick={() => startSettle(split)}
                 >
@@ -129,7 +130,7 @@ export default function PersonSummary({ person, defaultCurrency, accounts, onCha
             {settleError && <div className="form-error">{settleError}</div>}
           </div>
           <div className="modal__actions">
-            <button type="button" className="btn btn-ghost" onClick={() => setSettling(null)}>
+            <button type="button" className="btn btn-secondary" onClick={() => setSettling(null)}>
               Cancel
             </button>
             <button

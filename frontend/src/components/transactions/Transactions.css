@@ -1,232 +1,4 @@
 
-.form-error {
-  background: var(--negative-soft);
-  border: 1px solid color-mix(in srgb, var(--negative) 35%, transparent);
-  color: var(--negative);
-  padding: var(--space-3) var(--space-4);
-  border-radius: var(--radius-md);
-  font-size: var(--fs-sm);
-  animation: fade-in var(--dur-fast) var(--ease) both;
-}
-
-.form-row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: var(--space-3);
-}
-
-.form-field {
-  min-width: 0;
-}
-
-textarea {
-  font-family: inherit;
-  font-size: var(--fs-base);
-  color: var(--text-1);
-  width: 100%;
-  padding: var(--space-3) var(--space-4);
-  background: var(--surface-2);
-  border: 1px solid var(--border-input);
-  border-radius: var(--radius-md);
-  outline: none;
-  resize: vertical;
-}
-
-textarea:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
-}
-
-.muted {
-  color: var(--text-3);
-  font-size: var(--fs-sm);
-  padding: var(--space-2) 0;
-}
-
-
-.search-bar {
-  position: relative;
-}
-
-.search-bar__icon {
-  position: absolute;
-  left: var(--space-4);
-  top: 50%;
-  transform: translateY(-50%);
-  color: var(--text-3);
-  pointer-events: none;
-  font-size: var(--fs-lg);
-}
-
-.search-bar input {
-  padding-left: var(--space-10);
-}
-
-
-.txn-filters {
-  display: flex;
-  flex-direction: column;
-}
-
-.txn-filters__toggle--active {
-  border-color: var(--accent);
-  color: var(--accent);
-}
-
-.txn-filters__panel {
-  margin-top: var(--space-3);
-  padding: var(--space-4);
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-}
-
-.txn-filters__group {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-}
-
-.txn-filters__group-title {
-  font-size: var(--fs-sm);
-  font-weight: var(--fw-bold);
-  color: var(--text-3);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-
-.txn-filters__advanced-toggle {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  color: var(--text-2);
-  font-size: var(--fs-sm);
-  font-weight: var(--fw-bold);
-  padding: var(--space-1) 0;
-}
-
-
-.transaction-list {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-}
-
-.transaction-group__date {
-  font-size: var(--fs-sm);
-  font-weight: var(--fw-bold);
-  color: var(--text-3);
-  margin-bottom: var(--space-2);
-}
-
-.transaction-group__items {
-  display: flex;
-  flex-direction: column;
-}
-
-.transaction-row {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  padding: var(--space-3) var(--space-4);
-  border-top: 1px solid var(--border-1);
-}
-
-.transaction-row:first-child {
-  border-top: none;
-}
-
-.transaction-row:hover {
-  background: var(--surface-2);
-}
-
-.transaction-row__glyph {
-  width: 36px;
-  height: 36px;
-  border-radius: var(--radius-sm);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: var(--fs-lg);
-  flex-shrink: 0;
-  background: var(--surface-2);
-  border: 1px solid var(--border-1);
-}
-
-.transaction-row--expense .transaction-row__glyph {
-  color: var(--negative);
-}
-.transaction-row--income .transaction-row__glyph {
-  color: var(--positive);
-}
-.transaction-row--transfer .transaction-row__glyph {
-  color: var(--accent);
-}
-
-.transaction-row__body {
-  flex: 1;
-  min-width: 0;
-}
-
-.transaction-row__desc {
-  font-weight: var(--fw-medium);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.transaction-row__meta {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  margin-top: 2px;
-}
-
-.transaction-row__badge {
-  font-size: var(--fs-xs);
-  padding: 1px var(--space-2);
-  border-radius: var(--radius-pill);
-  background: var(--surface-2);
-  border: 1px solid var(--border-1);
-  color: var(--accent);
-  white-space: nowrap;
-}
-
-.transaction-row__account {
-  font-size: var(--fs-xs);
-  color: var(--text-3);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.transaction-row__amount {
-  font-weight: var(--fw-bold);
-  white-space: nowrap;
-}
-
-.transaction-row__amount--expense {
-  color: var(--negative);
-}
-.transaction-row__amount--income {
-  color: var(--positive);
-}
-.transaction-row__amount--transfer {
-  color: var(--text-2);
-}
-
-
-.pagination {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-}
-
-.pagination__info {
-  font-size: var(--fs-sm);
-  color: var(--text-3);
-}
 
 
 .category-picker {
@@ -297,8 +69,8 @@ textarea:focus {
 }
 
 .category-tree__row--selected {
-  background: var(--surface-2);
-  color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--text-1);
   font-weight: var(--fw-bold);
 }
 
@@ -471,44 +243,9 @@ textarea:focus {
   flex-shrink: 0;
 }
 
-
-.back-link {
-  display: inline-block;
-  font-size: var(--fs-sm);
-  color: var(--text-3);
-  margin-bottom: var(--space-3);
-}
-
-.back-link:hover {
-  color: var(--accent);
-}
-
-.txn-detail__header {
-  padding: var(--space-5);
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  margin-bottom: var(--space-4);
-}
-
-.txn-detail__amount {
-  font-size: var(--fs-2xl);
-  font-weight: var(--fw-bold);
-}
-
-.txn-detail__amount--expense {
-  color: var(--negative);
-}
-.txn-detail__amount--income {
-  color: var(--positive);
-}
-.txn-detail__amount--transfer {
-  color: var(--text-2);
-}
-
 .txn-detail__desc {
   font-size: var(--fs-lg);
-  font-weight: var(--fw-bold);
+  overflow-wrap: anywhere;
 }
 
 .txn-detail__meta {
@@ -520,22 +257,6 @@ textarea:focus {
   display: flex;
   gap: var(--space-3);
   margin-bottom: var(--space-5);
-}
-
-.btn-danger {
-  background: var(--negative-soft);
-  border: 1px solid color-mix(in srgb, var(--negative) 35%, transparent);
-  color: var(--negative);
-}
-
-.btn-danger:hover {
-  background: color-mix(in srgb, var(--negative) 20%, transparent);
-}
-
-.section-title {
-  font-size: var(--fs-lg);
-  font-weight: var(--fw-bold);
-  margin-bottom: var(--space-3);
 }
 
 .components-list {
@@ -582,50 +303,6 @@ textarea:focus {
   white-space: pre-wrap;
 }
 
-
-.fab {
-  position: fixed;
-  right: var(--space-4);
-  bottom: var(--fab-stack-bottom);
-  width: var(--fab-size);
-  height: var(--fab-size);
-  border-radius: var(--radius-pill);
-  background: var(--accent-fill);
-  color: var(--text-1);
-  font-size: var(--fs-2xl);
-  font-weight: var(--fw-bold);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  box-shadow: var(--shadow-3);
-  z-index: 50;
-  transition: transform var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
-}
-
-.fab:hover {
-  transform: scale(1.05);
-  box-shadow: var(--shadow-accent);
-}
-
-.fab:active {
-  transform: scale(0.95);
-}
-
-.transaction-group__items .swipe-row + .swipe-row {
-  border-top: 1px solid var(--border-1);
-}
-
-.transaction-group__items .swipe-row .transaction-row {
-  border-top: none;
-}
-
-.transaction-row__native {
-  display: block;
-  font-size: var(--fs-xs);
-  color: var(--text-3);
-  text-align: right;
-}
-
 .txn-rate {
   display: flex;
   flex-direction: column;
@@ -645,4 +322,308 @@ textarea:focus {
 .txn-rate__converted {
   font-size: var(--fs-sm);
   color: var(--text-2);
+}
+
+/* ---------- Transactions page layout ---------- */
+
+.transactions-layout {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.transactions-layout__tools {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.transactions-layout__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+/* Desktop: search and the Filters button share one row above the list; the filter panel opens full width
+   beneath them, its groups side by side. */
+@media (min-width: 1024px) {
+  .transactions-layout__tools {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 180px;
+    align-items: start;
+    gap: var(--space-3);
+  }
+
+  .txn-filters {
+    display: contents;
+  }
+
+  .txn-filters__panel {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+    column-gap: var(--space-8);
+    margin-top: 0;
+  }
+
+  .txn-filters__panel > .txn-filters__advanced-toggle,
+  .txn-filters__panel > .modal__actions {
+    grid-column: 1 / -1;
+  }
+
+  .txn-filters__panel > .modal__actions {
+    justify-content: flex-end;
+  }
+
+  .txn-filters__panel > .modal__actions .btn {
+    flex: 0 0 140px;
+  }
+}
+
+.search-bar {
+  position: relative;
+}
+
+.search-bar__icon {
+  position: absolute;
+  left: var(--space-4);
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--text-3);
+  pointer-events: none;
+  font-size: var(--fs-lg);
+}
+
+.search-bar input {
+  padding-left: var(--space-10);
+}
+
+.txn-filters {
+  display: flex;
+  flex-direction: column;
+}
+
+.txn-filters__toggle--active {
+  border-color: var(--accent);
+}
+
+.txn-filters .btn-block {
+  justify-content: space-between;
+}
+
+.txn-filters__panel {
+  margin-top: var(--space-3);
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.txn-filters__group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.txn-filters__group-title {
+  font-family: var(--font-body);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-bold);
+  color: var(--text-2);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.txn-filters__advanced-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 44px;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-bold);
+}
+
+/* ---------- Transaction list: dense, grouped by day, sticky day headers ---------- */
+
+.transaction-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.transaction-group__date {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  padding: var(--space-2) 0;
+  background: var(--surface-0);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-bold);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-2);
+}
+
+.transaction-group__items {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.transaction-group__items .swipe-row + .swipe-row {
+  border-top: 1px solid var(--border-1);
+}
+
+.transaction-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 56px;
+  padding: var(--space-2) var(--space-4);
+  color: var(--text-1);
+  transition: background var(--dur-fast) var(--ease);
+}
+
+.transaction-row:hover {
+  background: var(--surface-2);
+}
+
+.transaction-row__glyph {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-pill);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--fs-base);
+  flex-shrink: 0;
+  background: var(--surface-2);
+  color: var(--text-2);
+}
+
+.transaction-row--income .transaction-row__glyph {
+  background: var(--positive-soft);
+  color: var(--positive);
+}
+
+.transaction-row__body {
+  flex: 1;
+  min-width: 0;
+}
+
+.transaction-row__desc {
+  font-weight: var(--fw-medium);
+  color: var(--text-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.transaction-row__meta {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: 2px;
+  min-width: 0;
+}
+
+.transaction-row__account {
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.transaction-row__amount {
+  text-align: right;
+  flex-shrink: 0;
+}
+
+.transaction-row__amount--expense {
+  color: var(--text-1);
+}
+
+.transaction-row__amount--income {
+  color: var(--positive);
+}
+
+.transaction-row__amount--transfer {
+  color: var(--text-2);
+}
+
+.transaction-row__native {
+  display: block;
+  font-family: var(--font-body);
+  font-weight: var(--fw-regular);
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+  text-align: right;
+}
+
+.pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.pagination__info {
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+  text-align: center;
+}
+
+/* ---------- Transaction detail header ---------- */
+
+.txn-detail__header {
+  padding: var(--space-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-bottom: var(--space-4);
+}
+
+.txn-detail__amount {
+  font-size: var(--fs-2xl);
+  line-height: 1.1;
+}
+
+.txn-detail__header--expense .txn-detail__amount {
+  color: var(--text-1);
+}
+
+.txn-detail__header--income .txn-detail__amount {
+  color: var(--positive);
+}
+
+.txn-detail__header--transfer .txn-detail__amount {
+  color: var(--text-2);
+}
+
+/* Hit targets: every tappable row in the form and pickers is at least 44px. */
+.txn-form__type,
+.category-tree__row,
+.tag-option,
+.component-editor__remove {
+  min-height: 44px;
+}
+
+.component-editor__remove {
+  min-width: 44px;
+}
+
+/* Row chips shrink with an ellipsis instead of being cut mid-glyph. */
+.transaction-row__meta .chip {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 55%;
+}
+
+.transaction-row__account {
+  flex: 1 1 0;
+  min-width: 0;
 }

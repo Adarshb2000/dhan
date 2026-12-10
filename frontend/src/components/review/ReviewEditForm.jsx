@@ -147,7 +147,7 @@ export default function ReviewEditForm({ transaction, accounts, categories, tags
       </div>
       {error && <div className="form-error">{error}</div>}
       <div className="review-card__actions">
-        <button type="button" className="btn btn-ghost" onClick={onCancel} disabled={saving}>
+        <button type="button" className="btn btn-secondary" onClick={onCancel} disabled={saving}>
           Cancel
         </button>
         <button type="button" className="btn btn-primary" onClick={save} disabled={saving || !valid}>

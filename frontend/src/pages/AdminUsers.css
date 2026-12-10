@@ -125,11 +125,6 @@
   color: var(--negative);
 }
 
-.admin-danger-solid {
-  background: var(--negative);
-  box-shadow: none;
-}
-
 .admin-panel {
   display: flex;
   flex-direction: column;

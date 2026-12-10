@@ -23,10 +23,12 @@ export default function CategoryDonut({ data }) {
   const summary = slices.map((s) => `${s.name} ${Number(s.percent).toFixed(0)}%`).join(', ')
 
   return (
-    <section className="dash-card glass" aria-label="Spending by category">
-      <h2 className="dash__title">Where it went</h2>
-      <p className="dash__aside">This month, net of splits</p>
-      <div className="donut">
+    <section aria-label="Spending by category">
+      <div className="section-head">
+        <h2 className="section-head__title">Where it went</h2>
+        <span className="section-head__aside">This month, net of splits</span>
+      </div>
+      <div className="donut card">
         <div className="donut__chart" role="img" aria-label={`Spending by category: ${summary}`}>
           <ResponsiveContainer width="100%" height={200}>
             <PieChart>
@@ -48,7 +50,7 @@ export default function CategoryDonut({ data }) {
           </ResponsiveContainer>
           <div className="donut__center" aria-live="polite">
             <span className="donut__center-name">{active ? active.name : 'Total'}</span>
-            <span className="donut__center-value">{formatMoney(active ? active.value : data.total, data.currency)}</span>
+            <span className="amount donut__center-value">{formatMoney(active ? active.value : data.total, data.currency)}</span>
             {active && <span className="donut__center-pct">{Number(active.percent).toFixed(1)}%</span>}
           </div>
         </div>
@@ -63,7 +65,7 @@ export default function CategoryDonut({ data }) {
               >
                 <span className="donut__swatch" style={{ background: s.color }} aria-hidden="true" />
                 <span className="donut__name">{s.name}</span>
-                <span className="donut__amt">{formatMoney(s.value, data.currency)}</span>
+                <span className="amount donut__amt">{formatMoney(s.value, data.currency)}</span>
               </button>
             </li>
           ))}

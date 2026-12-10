@@ -26,7 +26,7 @@ export default function MailKeyGate({ children }) {
       <div className="glass inbox-card">
         <h2 className="inbox-card__title">Mail is not set up on this server</h2>
         <p>The server admin has not turned on mail receiving. See how to connect email once they do.</p>
-        <Link to="/inbox/connect" className="btn btn-ghost">
+        <Link to="/inbox/connect" className="btn btn-secondary">
           Connect email
         </Link>
       </div>

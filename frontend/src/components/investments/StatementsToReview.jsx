@@ -26,10 +26,12 @@ export default function StatementsToReview({ imports, lockedCount = 0, accounts,
 
   return (
     <section aria-label="Statements to review">
-      <h2 className="dash__title">Statements to review</h2>
+      <div className="section-head">
+        <h2 className="section-head__title">Statements to review</h2>
+      </div>
       <div className="statements">
         {locked > 0 && (
-          <Link to="/review" className="statement glass">
+          <Link to="/review" className="statement card">
             <span className="statement__title">
               {locked === 1 ? '1 document needs a password' : `${locked} documents need a password`}
             </span>
@@ -37,7 +39,7 @@ export default function StatementsToReview({ imports, lockedCount = 0, accounts,
           </Link>
         )}
         {shown.map((item) => (
-            <div key={item.id} className="statement glass">
+            <div key={item.id} className="statement card">
               <span className="statement__title">{item.email_subject || item.filename}</span>
               <span className="statement__meta">
                 {SOURCE_LABEL[item.source] || item.source}

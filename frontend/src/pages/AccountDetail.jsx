@@ -44,7 +44,7 @@ export default function AccountDetail() {
 
   if (error) {
     return (
-      <div className="page-container">
+      <div className="page-container page-container--narrow">
         <Link to="/accounts" className="back-link">
           ← Back to accounts
         </Link>
@@ -55,7 +55,7 @@ export default function AccountDetail() {
 
   if (!account) {
     return (
-      <div className="page-container">
+      <div className="page-container page-container--narrow">
         <Skeleton count={3} height={72} />
       </div>
     )
@@ -64,7 +64,7 @@ export default function AccountDetail() {
   const meta = accountTypeMeta(account.type)
 
   return (
-    <div className="page-container">
+    <div className="page-container page-container--narrow">
       <Link to="/accounts" className="back-link">
         ← Back to accounts
       </Link>
@@ -74,14 +74,14 @@ export default function AccountDetail() {
           <div className="account-hero__icon" aria-hidden="true">
             {meta.glyph}
           </div>
-          <div className="account-hero__balance">
+          <div className="amount account-hero__balance">
             {formatMoney(account.balance, account.currency)}
             <span className="account-card__secondary">
               {formatDefaultEquivalent(account.balance_in_default, account.currency, user?.default_currency)}
             </span>
           </div>
         </div>
-        <div className="account-hero__name">{account.name}</div>
+        <h1 className="account-hero__name">{account.name}</h1>
         <div className="account-hero__meta">
           {meta.label}
           {account.bank_name ? ` · ${account.bank_name}` : ''}
@@ -92,7 +92,7 @@ export default function AccountDetail() {
       <DepositPanel account={account} onChanged={load} />
 
       <div className="account-actions">
-        <button type="button" className="btn btn-ghost" onClick={() => setShowForm(true)}>
+        <button type="button" className="btn btn-secondary" onClick={() => setShowForm(true)}>
           Edit
         </button>
         {confirmingDelete ? (
@@ -100,7 +100,7 @@ export default function AccountDetail() {
             Confirm delete?
           </button>
         ) : (
-          <button type="button" className="btn btn-ghost" onClick={() => setConfirmingDelete(true)}>
+          <button type="button" className="btn btn-secondary" onClick={() => setConfirmingDelete(true)}>
             Delete
           </button>
         )}
@@ -118,7 +118,7 @@ export default function AccountDetail() {
               <Link key={tx.id} to={`/transactions/${tx.id}`} className="recent-row">
                 <span className="recent-row__date">{formatDate(tx.date)}</span>
                 <span className="recent-row__desc">{tx.description}</span>
-                <span className={`recent-row__amount ${isInflow ? 'recent-row__amount--in' : 'recent-row__amount--out'}`}>
+                <span className={`amount recent-row__amount ${isInflow ? 'recent-row__amount--in' : 'recent-row__amount--out'}`}>
                   {isInflow ? '+' : '−'}
                   {formatMoney(tx.total_amount, tx.currency)}
                 </span>

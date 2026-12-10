@@ -103,7 +103,7 @@ export default function AdminUsers() {
 
   return (
     <div className="page-container settings-page">
-      <h1 className="section-title">Users</h1>
+      <h1 className="page-title">Users</h1>
 
       {shown && (
         <section className="settings-card glass admin-shown" role="status">
@@ -111,14 +111,15 @@ export default function AdminUsers() {
             Temporary password for <strong>{shown.username}</strong> (shown once; they must change it at first login):
           </p>
           <code className="admin-code">{shown.password}</code>
-          <button type="button" className="btn btn-ghost" onClick={() => setShown(null)}>
+          <button type="button" className="btn btn-secondary" onClick={() => setShown(null)}>
             Dismiss
           </button>
         </section>
       )}
 
-      <section className="settings-card glass animate-fade-in">
-        <h2 className="settings-card__title">Create user</h2>
+      <section className="settings-section" aria-label="Create user">
+        <h2 className="section-head__title settings-section__title">Create user</h2>
+        <div className="settings-card card">
         <form onSubmit={handleCreate} className="settings-form">
           <div className="form-field">
             <label htmlFor="au-username">Username</label>
@@ -136,7 +137,7 @@ export default function AdminUsers() {
             <label htmlFor="au-password">Temporary password (min 8 characters)</label>
             <div className="admin-inline">
               <input id="au-password" value={form.password} onChange={setField('password')} required minLength={8} maxLength={128} autoComplete="off" />
-              <button type="button" className="btn btn-ghost" onClick={() => setForm((f) => ({ ...f, password: generatePassword() }))}>
+              <button type="button" className="btn btn-secondary" onClick={() => setForm((f) => ({ ...f, password: generatePassword() }))}>
                 Generate
               </button>
             </div>
@@ -148,10 +149,12 @@ export default function AdminUsers() {
             {creating ? 'Creating…' : 'Create user'}
           </button>
         </form>
+        </div>
       </section>
 
-      <section className="settings-card glass animate-fade-in">
-        <h2 className="settings-card__title">All users</h2>
+      <section className="settings-section" aria-label="All users">
+        <h2 className="section-head__title settings-section__title">All users</h2>
+        <div className="settings-card card">
         {users === null ? (
           <p className="settings-hint">Loading…</p>
         ) : (
@@ -175,19 +178,19 @@ export default function AdminUsers() {
                   </div>
 
                   <div className="admin-actions">
-                    <button type="button" className="btn btn-ghost" disabled={busyId === u.id} onClick={() => patch(u, { is_admin: !u.is_admin }, u.is_admin ? `${u.username} is no longer admin` : `${u.username} is now admin`)}>
+                    <button type="button" className="btn btn-secondary" disabled={busyId === u.id} onClick={() => patch(u, { is_admin: !u.is_admin }, u.is_admin ? `${u.username} is no longer admin` : `${u.username} is now admin`)}>
                       {u.is_admin ? 'Remove admin' : 'Make admin'}
                     </button>
                     {!isSelf && (
-                      <button type="button" className="btn btn-ghost" disabled={busyId === u.id} onClick={() => patch(u, { disabled: !u.disabled }, u.disabled ? `${u.username} enabled` : `${u.username} disabled`)}>
+                      <button type="button" className="btn btn-secondary" disabled={busyId === u.id} onClick={() => patch(u, { disabled: !u.disabled }, u.disabled ? `${u.username} enabled` : `${u.username} disabled`)}>
                         {u.disabled ? 'Enable' : 'Disable'}
                       </button>
                     )}
-                    <button type="button" className="btn btn-ghost" onClick={() => openPanel(u, 'reset')}>
+                    <button type="button" className="btn btn-secondary" onClick={() => openPanel(u, 'reset')}>
                       Reset password
                     </button>
                     {!isSelf && (
-                      <button type="button" className="btn btn-ghost admin-danger" onClick={() => openPanel(u, 'delete')}>
+                      <button type="button" className="btn btn-secondary admin-danger" onClick={() => openPanel(u, 'delete')}>
                         Delete
                       </button>
                     )}
@@ -198,7 +201,7 @@ export default function AdminUsers() {
                       <label htmlFor={`rp-${u.id}`}>New temporary password</label>
                       <div className="admin-inline">
                         <input id={`rp-${u.id}`} value={panelValue} onChange={(e) => setPanelValue(e.target.value)} minLength={8} maxLength={128} autoComplete="off" />
-                        <button type="button" className="btn btn-ghost" onClick={() => setPanelValue(generatePassword())}>
+                        <button type="button" className="btn btn-secondary" onClick={() => setPanelValue(generatePassword())}>
                           Generate
                         </button>
                       </div>
@@ -206,7 +209,7 @@ export default function AdminUsers() {
                         <button type="button" className="btn btn-primary" disabled={busyId === u.id || panelValue.length < 8} onClick={() => submitReset(u)}>
                           Reset
                         </button>
-                        <button type="button" className="btn btn-ghost" onClick={() => setPanel(null)}>
+                        <button type="button" className="btn btn-secondary" onClick={() => setPanel(null)}>
                           Cancel
                         </button>
                       </div>
@@ -220,10 +223,10 @@ export default function AdminUsers() {
                       </p>
                       <input aria-label={`Type ${u.username} to confirm`} value={panelValue} onChange={(e) => setPanelValue(e.target.value)} autoCapitalize="none" spellCheck={false} />
                       <div className="admin-inline">
-                        <button type="button" className="btn btn-primary admin-danger-solid" disabled={busyId === u.id || panelValue.trim().toLowerCase() !== u.username} onClick={() => submitDelete(u)}>
+                        <button type="button" className="btn btn-danger btn-danger--solid" disabled={busyId === u.id || panelValue.trim().toLowerCase() !== u.username} onClick={() => submitDelete(u)}>
                           Delete user
                         </button>
-                        <button type="button" className="btn btn-ghost" onClick={() => setPanel(null)}>
+                        <button type="button" className="btn btn-secondary" onClick={() => setPanel(null)}>
                           Cancel
                         </button>
                       </div>
@@ -234,6 +237,7 @@ export default function AdminUsers() {
             })}
           </ul>
         )}
+        </div>
       </section>
     </div>
   )

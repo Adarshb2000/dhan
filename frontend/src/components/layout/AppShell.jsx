@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Outlet, useLocation } from 'react-router-dom'
 import BottomNav from './BottomNav.jsx'
+import Sidebar from './Sidebar.jsx'
 import ErrorBoundary from './ErrorBoundary.jsx'
 import OfflineBanner from './OfflineBanner.jsx'
 import QuickActions from './QuickActions.jsx'
@@ -10,6 +11,12 @@ import { ReviewCountProvider } from '../../context/ReviewCountContext.jsx'
 import { useAuth } from '../../context/AuthContext.jsx'
 import '../upload/Upload.css'
 import './Shell.css'
+
+// Keyboard users skip the sidebar (or bottom bar): focus lands on <main>, without adding "#main" to the URL.
+function skipToContent(e) {
+  e.preventDefault()
+  document.getElementById('main')?.focus()
+}
 
 export default function AppShell() {
   const { pathname } = useLocation()
@@ -21,15 +28,21 @@ export default function AppShell() {
   return (
     <ReviewCountProvider>
       <div className="app-shell">
-        <OfflineBanner />
-        <main className="app-shell__content">
-          <ErrorBoundary key={pathname}>
-            <div key={pathname} className={`route-view route-view--${direction}`}>
-              <Outlet />
-            </div>
-          </ErrorBoundary>
-        </main>
-        <QuickActions />
+        <a href="#main" className="skip-link" onClick={skipToContent}>
+          Skip to content
+        </a>
+        <Sidebar />
+        <div className="app-shell__column">
+          <OfflineBanner />
+          <main className="app-shell__content" id="main" tabIndex={-1}>
+            <ErrorBoundary key={pathname}>
+              <div key={pathname} className={`route-view route-view--${direction}`}>
+                <Outlet />
+              </div>
+            </ErrorBoundary>
+          </main>
+        </div>
+        <QuickActions variant="fab" />
         <BottomNav />
         {showTour && <OnboardingTour userId={user.id} onDone={() => setTourDone(true)} />}
       </div>

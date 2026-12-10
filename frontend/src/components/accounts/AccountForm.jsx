@@ -150,7 +150,7 @@ export default function AccountForm({ account, initialLastFour = '', onClose, on
         />
 
         <div className="modal__actions">
-          <button type="button" className="btn btn-ghost" onClick={onClose}>
+          <button type="button" className="btn btn-secondary" onClick={onClose}>
             Cancel
           </button>
           <button type="submit" className="btn btn-primary" disabled={submitting}>

@@ -6,7 +6,11 @@
   gap: var(--space-4);
 }
 
-.sync-page .section-title {
+.sync-page {
+  gap: var(--space-6);
+}
+
+.sync-page .page-title {
   margin-bottom: 0;
 }
 
@@ -26,7 +30,11 @@
 }
 
 .sync-card__title {
-  font-size: var(--fs-lg);
+  margin-bottom: var(--space-2);
+}
+
+.sync-section {
+  scroll-margin-top: var(--space-4);
 }
 
 .sync-card__lead {

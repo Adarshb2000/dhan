@@ -53,7 +53,7 @@ export default function StatementGroup({ group, unsaved = 0, onApproveAll, child
         <div className="statement-group__rows">
           {rows.slice(0, shown)}
           {rows.length > shown && (
-            <button type="button" className="btn btn-ghost" onClick={() => setShown((n) => n + PAGE)}>
+            <button type="button" className="btn btn-secondary" onClick={() => setShown((n) => n + PAGE)}>
               Show {Math.min(PAGE, rows.length - shown)} more
             </button>
           )}
@@ -70,7 +70,7 @@ export default function StatementGroup({ group, unsaved = 0, onApproveAll, child
             </p>
           )}
           <div style={{ display: 'flex', gap: 'var(--space-3)', marginTop: 'var(--space-4)' }}>
-            <button type="button" className="btn btn-ghost btn-block" disabled={busy} onClick={() => setConfirming(false)}>
+            <button type="button" className="btn btn-secondary btn-block" disabled={busy} onClick={() => setConfirming(false)}>
               Cancel
             </button>
             <button type="button" className="btn btn-primary btn-block" disabled={busy} onClick={approve}>

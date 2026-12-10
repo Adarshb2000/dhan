@@ -1,17 +1,4 @@
-.settings-page {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-}
 
-.settings-card {
-  padding: var(--space-4);
-}
-
-.settings-card__title {
-  font-size: var(--fs-base);
-  margin-bottom: var(--space-3);
-}
 
 .settings-form {
   display: flex;
@@ -48,24 +35,6 @@
   list-style: none;
   padding: 0;
   margin: 0 0 var(--space-3);
-}
-
-.settings-danger {
-  border-color: var(--negative);
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-}
-
-.settings-danger .settings-card__title {
-  color: var(--negative);
-  margin-bottom: 0;
-}
-
-.btn-danger {
-  background: var(--negative);
-  color: var(--negative-contrast);
-  min-height: 44px;
 }
 
 .reset-list__title {
@@ -220,37 +189,47 @@
   background: var(--sw-dark-accent);
 }
 
-.segmented {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: var(--space-1);
-  padding: var(--space-1);
-  background: var(--surface-2);
-  border: 1px solid var(--border-input);
-  border-radius: var(--radius-md);
+.settings-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
 }
 
-.segmented__option {
-  min-height: 40px;
-  padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius-sm);
-  font-size: var(--fs-sm);
-  font-weight: var(--fw-medium);
-  color: var(--text-2);
-  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+@media (min-width: 1024px) {
+  .settings-page {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+    column-gap: var(--space-8);
+  }
+
+  .settings-page > .page-title,
+  .settings-page > .settings-danger {
+    grid-column: 1 / -1;
+  }
 }
 
-.segmented__option:hover {
-  color: var(--text-1);
+.settings-section__title {
+  margin-bottom: var(--space-2);
 }
 
-.segmented__option[aria-checked='true'] {
-  background: var(--accent-fill);
-  color: var(--accent-contrast);
+.settings-card {
+  padding: var(--space-4);
 }
 
-/* The open theme list must paint over the cards below it (a card with a blur or shadow is its own layer). */
-.settings-card:has(.theme-picker__list) {
+.settings-danger .settings-card {
+  border-color: color-mix(in srgb, var(--negative) 55%, var(--border-1));
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.settings-danger .settings-section__title {
+  color: var(--negative);
+}
+
+/* The open theme list must paint over the sections below it. */
+.settings-section:has(.theme-picker__list) {
   position: relative;
   z-index: 5;
 }

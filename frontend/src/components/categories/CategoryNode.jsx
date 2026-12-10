@@ -22,7 +22,7 @@ export function DropZone({ index, parentId, zone, onZoneDragOver, onZoneDragLeav
 function SpendText({ node }) {
   if (categoryKind(node.path) === 'income') {
     // Spend figures only ever cover expenses; label the income root instead of showing a misleading 0.
-    return node.path === 'income' ? <span className="category-node__spent muted">income, not counted as spend</span> : null
+    return node.path === 'income' ? <span className="amount category-node__spent muted">income, not counted as spend</span> : null
   }
   const limit = node.spending_limit
   const classes = ['category-node__spent']

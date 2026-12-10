@@ -99,12 +99,12 @@ export default function UploadStatus({ taskId, onReset }) {
           <p className={`upload-status__title upload-status__title--${outcome.tone}`}>{outcome.title}</p>
           {outcome.detail && <p className="upload-status__detail">{outcome.detail}</p>}
           {task?.parsed_result?.unlinked_reason === 'pdf_locked' && (
-            <Link to="/review" className="btn btn-ghost">
+            <Link to="/review" className="btn btn-secondary">
               Go to Review
             </Link>
           )}
           {outcome.txId && (
-            <Link to={`/transactions/${outcome.txId}`} className="btn btn-ghost">
+            <Link to={`/transactions/${outcome.txId}`} className="btn btn-secondary">
               View transaction
             </Link>
           )}

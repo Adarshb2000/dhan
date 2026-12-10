@@ -288,7 +288,7 @@ export default function ImportMail({ onChange }) {
             <button type="button" className="btn btn-primary" onClick={() => go(confirmResume)}>
               Continue
             </button>
-            <button type="button" className="btn btn-ghost" onClick={() => startOver(confirmResume)}>
+            <button type="button" className="btn btn-secondary" onClick={() => startOver(confirmResume)}>
               Start over
             </button>
           </div>

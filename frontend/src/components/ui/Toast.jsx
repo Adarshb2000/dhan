@@ -7,7 +7,7 @@ export default function Toast({ toasts, onDismiss }) {
       {toasts.map((t) => (
         <div
           key={t.id}
-          className={`toast toast--${t.kind} glass-strong`}
+          className={`toast toast--${t.kind}`}
           role={t.kind === 'error' ? 'alert' : 'status'}
         >
           <span className="toast__msg">{t.message}</span>

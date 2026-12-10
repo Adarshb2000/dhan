@@ -119,11 +119,11 @@ export default function SplitEditor({ transaction: tx, onChanged, startOpen = fa
       <div className="split-compare glass">
         <div className="split-compare__col">
           <span className="split-compare__label">Gross paid</span>
-          <span className="split-compare__value">{formatMoney(tx.gross_amount, tx.currency)}</span>
+          <span className="amount split-compare__value">{formatMoney(tx.gross_amount, tx.currency)}</span>
         </div>
         <div className="split-compare__col split-compare__col--net">
           <span className="split-compare__label">Net counted toward budget</span>
-          <span className="split-compare__value accent-text">{formatMoney(tx.net_amount, tx.currency)}</span>
+          <span className="amount split-compare__value accent-text">{formatMoney(tx.net_amount, tx.currency)}</span>
           {draftOwed > 0 && (
             <span className="split-compare__projected">
               after these splits: {formatMoney(projectedNet, tx.currency)}
@@ -148,7 +148,7 @@ export default function SplitEditor({ transaction: tx, onChanged, startOpen = fa
                   {split.is_settled ? ` · settled ${split.settled_date || ''}` : ''}
                 </div>
               </div>
-              <div className={`split-item__amount split-item__amount--${split.type}`}>
+              <div className={`amount split-item__amount split-item__amount--${split.type}`}>
                 {formatMoney(split.amount, tx.currency)}
               </div>
               {!split.is_settled && (
@@ -227,7 +227,7 @@ export default function SplitEditor({ transaction: tx, onChanged, startOpen = fa
             </div>
             <button
               type="button"
-              className="btn btn-ghost split-row__remove"
+              className="btn btn-secondary split-row__remove"
               onClick={() => setRows((prev) => prev.filter((r) => r.key !== row.key))}
             >
               Remove row
@@ -241,7 +241,7 @@ export default function SplitEditor({ transaction: tx, onChanged, startOpen = fa
       <div className="split-actions">
         <button
           type="button"
-          className="btn btn-ghost"
+          className="btn btn-secondary"
           onClick={() => setRows((prev) => [...prev, emptyRow(tx.components)])}
         >
           {rows.length === 0 ? 'Split this' : '+ Add person'}

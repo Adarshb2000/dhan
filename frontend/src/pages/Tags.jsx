@@ -55,8 +55,15 @@ export default function Tags() {
   }
 
   return (
-    <div className="page-container">
-      <h1 className="section-title">Tags</h1>
+    <div className="page-container page-container--narrow">
+      <div className="page-header">
+        <h1 className="page-title">Tags</h1>
+        <div className="page-header__actions">
+          <button type="button" className="btn btn-primary btn-sm" onClick={() => setForm({ tag: null })}>
+            + New tag
+          </button>
+        </div>
+      </div>
 
       <p className="muted" style={{ marginBottom: 'var(--space-4)' }}>
         Tap a tag to see its transactions.
@@ -97,15 +104,6 @@ export default function Tags() {
           </div>
         )}
       </PullToRefresh>
-
-      <button
-        type="button"
-        className="btn btn-ghost btn-block"
-        style={{ marginTop: 'var(--space-4)' }}
-        onClick={() => setForm({ tag: null })}
-      >
-        + New tag
-      </button>
 
       {form && <TagForm tag={form.tag} onClose={() => setForm(null)} onSaved={handleSave} />}
     </div>

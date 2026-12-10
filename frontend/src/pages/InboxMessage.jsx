@@ -24,10 +24,10 @@ function frameDocument(html) {
 
 export default function InboxMessage() {
   return (
-    <div className="page-container">
+    <div className="page-container page-container--narrow">
       <div className="inbox-header">
-        <h1 className="section-title">Message</h1>
-        <Link to="/inbox" className="btn btn-ghost">
+        <h1 className="page-title">Message</h1>
+        <Link to="/inbox" className="btn btn-secondary">
           Back to inbox
         </Link>
       </div>
@@ -126,7 +126,7 @@ function MessageView({ mailKey }) {
 
       {mail.text && mail.html && (
         <div className="inbox-actions">
-          <button type="button" className="btn btn-ghost" onClick={() => setFormatted((f) => !f)}>
+          <button type="button" className="btn btn-secondary" onClick={() => setFormatted((f) => !f)}>
             {formatted ? 'Show plain text' : 'Show formatted'}
           </button>
         </div>

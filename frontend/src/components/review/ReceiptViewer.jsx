@@ -92,13 +92,13 @@ function ZoomableImage({ src, alt }) {
         style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})` }}
       />
       <div className="receipt-viewer__zoom">
-        <button type="button" className="btn btn-ghost" onClick={() => zoomTo(1.25)} aria-label="Zoom in">
+        <button type="button" className="btn btn-secondary" onClick={() => zoomTo(1.25)} aria-label="Zoom in">
           +
         </button>
-        <button type="button" className="btn btn-ghost" onClick={() => zoomTo(1 / 1.25)} aria-label="Zoom out">
+        <button type="button" className="btn btn-secondary" onClick={() => zoomTo(1 / 1.25)} aria-label="Zoom out">
           −
         </button>
-        <button type="button" className="btn btn-ghost" onClick={() => setView({ scale: 1, x: 0, y: 0 })}>
+        <button type="button" className="btn btn-secondary" onClick={() => setView({ scale: 1, x: 0, y: 0 })}>
           Reset
         </button>
       </div>
@@ -154,7 +154,7 @@ export default function ReceiptViewer({ taskId, transaction, onClose }) {
     <div className="receipt-viewer" role="dialog" aria-modal="true" aria-label="Receipt">
       <div className="receipt-viewer__bar">
         <strong>Receipt</strong>
-        <button type="button" className="btn btn-ghost" onClick={onClose}>
+        <button type="button" className="btn btn-secondary" onClick={onClose}>
           Close
         </button>
       </div>

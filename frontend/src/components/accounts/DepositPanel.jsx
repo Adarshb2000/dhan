@@ -107,13 +107,13 @@ export default function DepositPanel({ account, onChanged }) {
       {(deposit.status === 'open' || deposit.status === 'awaiting_source') && !renewing && (
         <div className="account-actions">
           {deposit.status === 'open' && (
-            <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => setRenewing(true)}>
+            <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => setRenewing(true)}>
               Renew
             </button>
           )}
           <button
             type="button"
-            className="btn btn-ghost"
+            className="btn btn-secondary"
             disabled={busy}
             onClick={() => {
               if (window.confirm('Mark this deposit as closed? No money moves: when the payout reaches your bank it is still booked as the deposit paying out, once. You can reopen it.')) {
@@ -126,7 +126,7 @@ export default function DepositPanel({ account, onChanged }) {
           {deposit.can_undo_renew && (
             <button
               type="button"
-              className="btn btn-ghost"
+              className="btn btn-secondary"
               disabled={busy}
               onClick={() => {
                 if (window.confirm('Undo the last renewal? The old terms come back and the interest it booked is removed.')) {
@@ -141,7 +141,7 @@ export default function DepositPanel({ account, onChanged }) {
       )}
       {deposit.can_reopen && (
         <div className="account-actions">
-          <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => run(() => reopenDeposit(deposit.id), 'Deposit reopened')}>
+          <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => run(() => reopenDeposit(deposit.id), 'Deposit reopened')}>
             Reopen
           </button>
         </div>
@@ -158,7 +158,7 @@ export default function DepositPanel({ account, onChanged }) {
           <label htmlFor="renew-rate">New rate (optional)</label>
           <input id="renew-rate" type="number" step="0.001" min="0" value={form.rate} onChange={(e) => setForm({ ...form, rate: e.target.value })} />
           <div className="account-actions">
-            <button type="button" className="btn btn-ghost" onClick={() => setRenewing(false)}>
+            <button type="button" className="btn btn-secondary" onClick={() => setRenewing(false)}>
               Cancel
             </button>
             <button type="submit" className="btn btn-primary" disabled={busy}>

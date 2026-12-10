@@ -109,8 +109,15 @@ export default function Budgets() {
   }
 
   return (
-    <div className="page-container">
-      <h1 className="section-title">Budgets</h1>
+    <div className="page-container page-container--wide">
+      <div className="page-header">
+        <h1 className="page-title">Budgets</h1>
+        <div className="page-header__actions">
+          <button type="button" className="btn btn-primary btn-sm" onClick={() => setForm({ budget: null })}>
+            + New budget
+          </button>
+        </div>
+      </div>
 
       <div className="budgets-toolbar">
         <label className="budgets-toggle">
@@ -121,18 +128,15 @@ export default function Budgets() {
           />
           Show paused
         </label>
-        <button type="button" className="btn btn-primary" onClick={() => setForm({ budget: null })}>
-          + New budget
-        </button>
+        <div className="budgets-suggest">
+          <button type="button" className="btn btn-secondary btn-sm" disabled={!suggest?.ready} onClick={() => setSheet(true)}>
+            Set budgets from my spending
+          </button>
+        </div>
       </div>
-      <div className="budgets-suggest">
-        <button type="button" className="btn btn-ghost btn-block" disabled={!suggest?.ready} onClick={() => setSheet(true)}>
-          Set budgets from my spending
-        </button>
-        {suggest && !suggest.ready && (
-          <p className="budgets-hint">Available once you have a full month of spending to go on.</p>
-        )}
-      </div>
+      {suggest && !suggest.ready && (
+        <p className="budgets-hint">Available once you have a full month of spending to go on.</p>
+      )}
 
       {error && <div className="form-error">{error}</div>}
 

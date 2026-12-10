@@ -1,60 +1,71 @@
+/* Phone navigation. From 1024px the sidebar takes over and this bar is hidden. */
 .bottom-nav {
   position: fixed;
+  left: 0;
+  right: 0;
   bottom: 0;
-  left: 50%;
-  transform: translateX(-50%);
-  width: 100%;
-  max-width: var(--page-max-width);
   height: calc(var(--bottom-nav-height) + env(safe-area-inset-bottom));
   padding-bottom: env(safe-area-inset-bottom);
   display: flex;
   align-items: stretch;
-  justify-content: space-around;
   z-index: 100;
-  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
-  border-bottom: none;
+  background: var(--surface-1);
+  backdrop-filter: var(--surface-backdrop);
+  -webkit-backdrop-filter: var(--surface-backdrop);
+  border-top: 1px solid var(--border-2);
+}
+
+@media (min-width: 1024px) {
+  .bottom-nav {
+    display: none;
+  }
 }
 
 .bottom-nav__tab {
+  position: relative;
   flex: 1;
   min-width: 0;
-  padding: 0;
+  min-height: 44px;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 2px;
-  color: var(--text-3);
-  font-size: 11px;
+  color: var(--text-2);
+  font-size: var(--fs-xs);
   transition: color var(--dur-fast) var(--ease);
   -webkit-tap-highlight-color: transparent;
 }
 
 .bottom-nav__icon {
+  width: 52px;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-pill);
   font-size: var(--fs-lg);
   line-height: 1;
-  transition: transform var(--dur-base) var(--ease), color var(--dur-fast) var(--ease);
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 
 .bottom-nav__tab--active {
-  color: var(--accent);
+  color: var(--text-1);
 }
 
 .bottom-nav__tab--active .bottom-nav__icon {
-  transform: translateY(-3px) scale(1.15);
-  background: var(--accent-text-fill);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 .bottom-nav__tab--active .bottom-nav__label {
   font-weight: var(--fw-bold);
-  color: var(--text-1);
 }
 
-.bottom-nav__icon {
-  position: relative;
+.bottom-nav .review-badge {
+  top: 4px;
+  right: auto;
+  left: calc(50% + 8px);
 }
 
 .bottom-nav__label {
@@ -62,4 +73,12 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  padding: 0 2px;
+}
+
+/* Narrow phones: five labels must fit in 360px. */
+@media (max-width: 380px) {
+  .bottom-nav__label {
+    font-size: 11px;
+  }
 }

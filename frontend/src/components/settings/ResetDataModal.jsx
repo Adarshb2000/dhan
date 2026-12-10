@@ -98,10 +98,10 @@ export default function ResetDataModal({ onClose, onDone }) {
         )}
 
         <div className="modal__actions">
-          <button type="button" className="btn btn-ghost" onClick={onClose} disabled={busy}>
+          <button type="button" className="btn btn-secondary" onClick={onClose} disabled={busy}>
             Cancel
           </button>
-          <button type="submit" className="btn btn-danger" disabled={!ready || busy}>
+          <button type="submit" className="btn btn-danger btn-danger--solid" disabled={!ready || busy}>
             {busy ? 'Clearing…' : 'Reset my data'}
           </button>
         </div>

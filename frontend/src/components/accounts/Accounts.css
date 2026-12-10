@@ -1,120 +1,9 @@
-.form-error {
-  background: var(--negative-soft);
-  border: 1px solid color-mix(in srgb, var(--negative) 35%, transparent);
-  color: var(--negative);
-  padding: var(--space-3) var(--space-4);
-  border-radius: var(--radius-md);
-  font-size: var(--fs-sm);
-  animation: fade-in var(--dur-fast) var(--ease) both;
-}
 
-.form-row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: var(--space-3);
-}
-
-.form-field {
-  min-width: 0;
-}
 
 .accounts-page {
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
-}
-
-.accounts-header {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-}
-
-.accounts-header__total {
-  font-size: var(--fs-sm);
-  color: var(--text-2);
-}
-
-.accounts-grid {
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: var(--space-3);
-}
-
-.account-card {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  padding: var(--space-4);
-  transition: transform var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
-}
-
-.account-card:hover {
-  transform: translateY(-1px);
-  border-color: var(--border-2);
-}
-
-.account-card__icon {
-  width: 44px;
-  height: 44px;
-  border-radius: var(--radius-md);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: var(--fs-lg);
-  flex-shrink: 0;
-  background: var(--surface-2);
-  border: 1px solid var(--border-1);
-}
-
-.account-card--bank .account-card__icon {
-  color: var(--accent);
-}
-.account-card--credit_card .account-card__icon {
-  color: var(--accent);
-}
-.account-card--wallet .account-card__icon {
-  color: var(--positive);
-}
-.account-card--brokerage .account-card__icon {
-  color: var(--chart-5);
-}
-.account-card--cash .account-card__icon {
-  color: var(--warning);
-}
-
-.account-card__info {
-  flex: 1;
-  min-width: 0;
-}
-
-.account-card__name {
-  font-weight: var(--fw-bold);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.account-card__meta {
-  font-size: var(--fs-sm);
-  color: var(--text-3);
-}
-
-.account-card__balance {
-  font-weight: var(--fw-bold);
-  font-size: var(--fs-base);
-  white-space: nowrap;
-}
-
-.back-link {
-  display: inline-block;
-  font-size: var(--fs-sm);
-  color: var(--text-3);
-  margin-bottom: var(--space-3);
-}
-
-.back-link:hover {
-  color: var(--accent);
 }
 
 .account-hero {
@@ -144,19 +33,6 @@
   border: 1px solid var(--border-1);
 }
 
-.account-hero--bank .account-hero__icon {
-  color: var(--accent);
-}
-.account-hero--credit_card .account-hero__icon {
-  color: var(--accent);
-}
-.account-hero--wallet .account-hero__icon {
-  color: var(--positive);
-}
-.account-hero--cash .account-hero__icon {
-  color: var(--warning);
-}
-
 .account-hero__name {
   font-size: var(--fs-lg);
   font-weight: var(--fw-bold);
@@ -167,26 +43,10 @@
   color: var(--text-3);
 }
 
-.account-hero__balance {
-  font-size: var(--fs-2xl);
-  font-weight: var(--fw-bold);
-  text-align: right;
-}
-
 .account-actions {
   display: flex;
   gap: var(--space-3);
   margin: var(--space-3) 0 var(--space-5);
-}
-
-.btn-danger {
-  background: var(--negative-soft);
-  border: 1px solid color-mix(in srgb, var(--negative) 35%, transparent);
-  color: var(--negative);
-}
-
-.btn-danger:hover {
-  background: color-mix(in srgb, var(--negative) 20%, transparent);
 }
 
 .recent-list {
@@ -224,91 +84,8 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-
-.recent-row__amount {
-  font-weight: var(--fw-bold);
-  white-space: nowrap;
-}
-
-.recent-row__amount--in {
-  color: var(--positive);
-}
-
-.recent-row__amount--out {
-  color: var(--negative);
-}
-
-
-.fab {
-  position: fixed;
-  right: var(--space-4);
-  bottom: var(--fab-stack-bottom);
-  width: var(--fab-size);
-  height: var(--fab-size);
-  border-radius: var(--radius-pill);
-  background: var(--accent-fill);
-  color: var(--text-1);
-  font-size: var(--fs-2xl);
-  font-weight: var(--fw-bold);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  box-shadow: var(--shadow-3);
-  z-index: 50;
-  transition: transform var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
-}
-
-.fab:hover {
-  transform: scale(1.05);
-  box-shadow: var(--shadow-accent);
-}
-
-.fab:active {
-  transform: scale(0.95);
-}
-
-.muted {
-  color: var(--text-3);
-  font-size: var(--fs-sm);
-  padding: var(--space-2) 0;
-}
-
-.accounts-grid .swipe-row {
-  border-radius: var(--radius-lg);
-}
-
-.account-card__secondary {
-  display: block;
-  font-size: var(--fs-xs);
-  font-weight: var(--fw-regular);
-  color: var(--text-3);
-  text-align: right;
-}
-
-.accounts-header__note {
-  font-size: var(--fs-xs);
-  color: var(--text-3);
-}
-
-.account-card__split {
-  display: block;
-  font-size: var(--fs-sm);
-  font-weight: var(--fw-bold);
-  white-space: normal;
-  text-align: right;
-}
-
-/* Fixed deposits (Phase 19.2) */
-.account-card--deposit .account-card__icon {
-  color: var(--chart-3);
-}
 .account-hero--deposit .account-hero__icon {
   color: var(--chart-3);
-}
-.account-card__matures {
-  font-size: var(--fs-sm);
-  color: var(--text-2);
-  margin-top: 2px;
 }
 .deposit-panel {
   margin: var(--space-4) 0;
@@ -331,7 +108,7 @@
 }
 .deposit-panel__matures {
   font-weight: var(--fw-bold);
-  color: var(--accent);
+  color: var(--text-1);
 }
 .deposit-panel__form {
   display: grid;
@@ -342,4 +119,139 @@
 .review-card__target input[type='radio'] {
   float: left;
   margin: 3px 8px 0 0;
+}
+
+.accounts-summary {
+  margin: calc(var(--space-2) * -1) 0 var(--space-1);
+}
+
+.accounts-header__total {
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+}
+
+.accounts-header__note {
+  font-family: var(--font-body);
+  font-weight: var(--fw-regular);
+}
+
+.accounts-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: var(--space-3);
+}
+
+@media (min-width: 768px) {
+  .accounts-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* Three columns only once a card is wide enough for a full account name next to its balance. */
+@media (min-width: 1360px) {
+  .accounts-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.account-card {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  height: 100%;
+  padding: var(--space-4);
+  color: var(--text-1);
+  transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+}
+
+.account-card:hover {
+  border-color: var(--border-2);
+  background: var(--surface-2);
+}
+
+.account-card__icon {
+  width: 44px;
+  height: 44px;
+  border-radius: var(--radius-md);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--fs-lg);
+  flex-shrink: 0;
+  background: var(--surface-2);
+  border: 1px solid var(--border-1);
+  color: var(--text-2);
+}
+
+.account-card__info {
+  flex: 1;
+  min-width: 0;
+}
+
+.account-card__name {
+  font-weight: var(--fw-bold);
+  color: var(--text-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-card__meta {
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+}
+
+.account-card__balance {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  text-align: right;
+  font-size: var(--fs-base);
+  white-space: normal;
+  flex-shrink: 0;
+}
+
+.account-card__split {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  white-space: nowrap;
+  font-size: var(--fs-xs);
+  font-family: var(--font-body);
+  font-weight: var(--fw-regular);
+  color: var(--text-2);
+}
+
+.account-card__secondary {
+  font-size: var(--fs-xs);
+  font-family: var(--font-body);
+  font-weight: var(--fw-regular);
+  color: var(--text-3);
+}
+
+.account-hero__balance {
+  font-size: var(--fs-2xl);
+  text-align: right;
+}
+
+.recent-row__amount {
+  text-align: right;
+}
+
+.recent-row__amount--out {
+  color: var(--text-1);
+}
+
+.recent-row__amount--in {
+  color: var(--positive);
+}
+
+.accounts-grid .swipe-row {
+  border-radius: var(--radius-lg);
+}
+
+.account-card__matures {
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+  margin-top: 2px;
 }

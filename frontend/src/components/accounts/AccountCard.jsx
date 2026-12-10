@@ -13,7 +13,7 @@ export default function AccountCard({ account, defaultCurrency }) {
         {meta.glyph}
       </div>
       <div className="account-card__info">
-        <div className="account-card__name">{account.name}</div>
+        <div className="account-card__name" title={account.name}>{account.name}</div>
         <div className="account-card__meta">
           {meta.label}
           {account.last_four_digits ? ` · ••••${account.last_four_digits}` : ''}
@@ -26,11 +26,11 @@ export default function AccountCard({ account, defaultCurrency }) {
           </div>
         )}
       </div>
-      <div className="account-card__balance">
+      <div className="amount account-card__balance">
         {account.type === 'brokerage' ? (
           <span className="account-card__split">
-            Cash {formatMoney(account.balance, account.currency)} · Holdings{' '}
-            {formatMoney(account.holdings_value ?? 0, 'INR')}
+            <span>Cash {formatMoney(account.balance, account.currency)}</span>
+            <span>Holdings {formatMoney(account.holdings_value ?? 0, 'INR')}</span>
           </span>
         ) : (
           formatMoney(account.balance, account.currency)

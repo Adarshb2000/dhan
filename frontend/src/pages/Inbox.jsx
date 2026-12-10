@@ -22,14 +22,14 @@ async function openMeta(mailKey, item) {
 
 export default function Inbox() {
   return (
-    <div className="page-container">
+    <div className="page-container page-container--narrow">
       <div className="inbox-header">
-        <h1 className="section-title">Inbox</h1>
+        <h1 className="page-title">Inbox</h1>
         <div className="inbox-actions">
-          <Link to="/sync#mail" className="btn btn-ghost">
+          <Link to="/sync#mail" className="btn btn-secondary">
             Import old mail
           </Link>
-          <Link to="/inbox/connect" className="btn btn-ghost">
+          <Link to="/inbox/connect" className="btn btn-secondary">
             Connect email
           </Link>
         </div>
@@ -139,7 +139,7 @@ function InboxList({ mailKey }) {
       )}
 
       {cursor && (
-        <button type="button" className="btn btn-ghost btn-block" onClick={loadMore} disabled={loadingMore}>
+        <button type="button" className="btn btn-secondary btn-block" onClick={loadMore} disabled={loadingMore}>
           {loadingMore ? 'Loading...' : 'Load more'}
         </button>
       )}
@@ -161,7 +161,7 @@ function InboxList({ mailKey }) {
                 />
                 <button
                   type="button"
-                  className="btn btn-ghost"
+                  className="btn btn-secondary"
                   disabled={deleteAllText.trim().toLowerCase() !== 'delete all'}
                   onClick={removeAll}
                 >
@@ -201,7 +201,7 @@ function ConfirmationCard({ info }) {
           </button>
         )}
         {link && (
-          <a className="btn btn-ghost" href={link} target="_blank" rel="noopener noreferrer">
+          <a className="btn btn-secondary" href={link} target="_blank" rel="noopener noreferrer">
             Open confirmation link
           </a>
         )}
