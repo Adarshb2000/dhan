@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 import httpx
 import pytest
 import pytest_asyncio
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.ai import queue
@@ -52,7 +52,9 @@ CARD_OCR = "Fresh Mart\nTotal 250.00\nCard XXXX1234"
 
 
 async def make(maker, user_auth, model, *, priority=0, age=0, waited=None, type_="sms", status="queued"):
-    """A queued task. ``age``: minutes since created_at; ``waited``: minutes since queued_at (default: age)."""
+    """A queued task. ``age``: minutes since created_at; ``waited``: minutes since queued_at (default: age).
+    Times are taken from the DB clock, the one claim_next compares against (a Docker VM clock can drift)."""
+    base = await db_now(maker)
     task = AITask(
         user_id=uid(user_auth),
         type=type_,
@@ -60,8 +62,8 @@ async def make(maker, user_auth, model, *, priority=0, age=0, waited=None, type_
         model=model,
         priority=priority,
         raw_input="{}",
-        created_at=now() - timedelta(minutes=age),
-        queued_at=now() - timedelta(minutes=age if waited is None else waited),
+        created_at=base - timedelta(minutes=age),
+        queued_at=base - timedelta(minutes=age if waited is None else waited),
     )
     async with maker() as s:
         s.add(task)
@@ -69,9 +71,16 @@ async def make(maker, user_auth, model, *, priority=0, age=0, waited=None, type_
     return task.id
 
 
-async def claim(maker, current=None, held_min=30):
+async def db_now(maker):
     async with maker() as s:
-        task = await queue.claim_next(s, "w", current, None if current is None else now() - timedelta(minutes=held_min))
+        return (await s.execute(select(func.now()))).scalar_one()
+
+
+async def claim(maker, current=None, held_min=30):
+    # The worker measures how long it held a model on its own clock (ModelState), as queue.claim_next does.
+    held_since = None if current is None else now() - timedelta(minutes=held_min)
+    async with maker() as s:
+        task = await queue.claim_next(s, "w", current, held_since)
     return None if task is None else task.id
 
 

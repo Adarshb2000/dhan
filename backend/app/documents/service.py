@@ -13,7 +13,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.investments import service as inv
@@ -233,7 +233,7 @@ async def _open_receipt(session: AsyncSession, receipt: Receipt, task: AITask, a
     # Fresh start: the worker processes the unprotected copy like any new receipt.
     task.parsed_result = None
     task.status = "queued"
-    task.model, task.ocr_text, task.queued_at = "ocr", None, datetime.now(timezone.utc)
+    task.model, task.ocr_text, task.queued_at = "ocr", None, func.now()  # the DB clock, as claim_next uses
     task.confidence = None
     task.error_message = None
     task.claimed_by = None

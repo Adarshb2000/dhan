@@ -2,7 +2,7 @@
 
 import base64
 import uuid
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal as D
 from pathlib import Path
 
@@ -24,6 +24,9 @@ from tests.pdf_fixtures import encrypt, text_pdf
 STRUCT_KEY = "Extract the receipt as JSON"
 CAT_KEY = "Categorize each receipt item"
 DEC = date(2025, 12, 10)
+IST = timezone(timedelta(hours=5, minutes=30))
+PRINTED = "20:40"  # the receipts here print a time shortly before the bank time 20:52 (Phase 18.2 time gate)
+PRINTED_TEXT = "Fresh Mart\nTotal 250.00\nTime " + PRINTED
 
 
 @pytest.fixture(autouse=True)
@@ -32,9 +35,13 @@ def data_dir(tmp_path, monkeypatch):
     return tmp_path
 
 
+_MAKER = {}
+
+
 @pytest.fixture
 def maker(test_engine):
-    return async_sessionmaker(test_engine, expire_on_commit=False)
+    _MAKER["maker"] = async_sessionmaker(test_engine, expire_on_commit=False)
+    return _MAKER["maker"]
 
 
 @pytest_asyncio.fixture
@@ -57,12 +64,12 @@ async def leaf_id(client, user_auth, path):
     return next(c["id"] for c in cats if c["path"] == path)
 
 
-async def make_tx(client, user_auth, acct, amount="250.00", day=DEC, category="expenses/essentials/groceries", status=None, desc="Bank debit"):
+async def make_tx(client, user_auth, acct, amount="250.00", day=DEC, category="expenses/essentials/groceries", status=None, desc="Bank debit", at_time=True):
     cat = await leaf_id(client, user_auth, category)
     resp = await client.post(
         "/transactions",
         json={
-            "date": datetime(day.year, day.month, day.day, tzinfo=timezone.utc).isoformat(),
+            "date": datetime(day.year, day.month, day.day, 20, 52, tzinfo=IST).isoformat(),
             "description": desc,
             "total_amount": amount,
             "type": "expense",
@@ -72,6 +79,10 @@ async def make_tx(client, user_auth, acct, amount="250.00", day=DEC, category="e
         headers=user_auth["headers"],
     )
     assert resp.status_code == 201, resp.text
+    if at_time:  # the API books a bare date; a bank message carries its time (minute precision)
+        async with _MAKER["maker"]() as s:
+            await s.execute(text("UPDATE transactions SET time_precision='minute' WHERE id=:i"), {"i": resp.json()["id"]})
+            await s.commit()
     return resp.json()["id"]
 
 
@@ -81,12 +92,12 @@ async def set_status(maker, tx_id, status):
         await s.commit()
 
 
-def llm_for(total="250.00", day="2025-12-10", items=None, paths=None, currency="INR", store="Fresh Mart"):
+def llm_for(total="250.00", day="2025-12-10", items=None, paths=None, currency="INR", store="Fresh Mart", time=PRINTED):
     items = items if items is not None else [{"name": "Milk", "total": "100"}, {"name": "Bread", "total": "120"}]
     paths = paths if paths is not None else ["expenses/essentials/groceries"] * len(items)
     return MockProvider(
         {
-            STRUCT_KEY: {"store_name": store, "date": day, "total_amount": total, "currency": currency, "items": items, "tax": "30"},
+            STRUCT_KEY: {"store_name": store, "date": day, "total_amount": total, "currency": currency, "items": items, "tax": "30", "time": time},
             CAT_KEY: {"categories": paths},
         }
     )
@@ -128,7 +139,7 @@ async def count_tx(maker):
 
 async def process(maker, user_auth, data_dir, llm, ocr=None, **kw):
     task_id = await add_receipt(maker, uid(user_auth), data_dir, **kw)
-    ocr = ocr or MockOCRProvider("Fresh Mart\nTotal 250.00")
+    ocr = ocr or MockOCRProvider(PRINTED_TEXT)
     assert await run_once(maker, "w1", llm, ocr) is True  # OCR stage: reads the receipt, requeues for the text model
     await run_once(maker, "w1", llm, ocr)  # text stage (a task that ended in the OCR stage leaves nothing to claim)
     return task_id
@@ -245,12 +256,13 @@ async def test_unmerge_refuses_when_components_changed_or_splits_added(client, u
 
 
 async def test_one_day_off_is_potential_match_only(client, user_auth, acct, maker, data_dir):
-    tx = await make_tx(client, user_auth, acct, day=date(2025, 12, 9))
+    tx = await make_tx(client, user_auth, acct, day=date(2025, 12, 9))  # bank 12-09 20:52
     before = await comps(maker, tx)
-    tid = await process(maker, user_auth, data_dir, llm_for())
+    # printed 12-10 00:10: another Indian day, 3 h 18 min after the payment: inside the veto, outside the auto window
+    tid = await process(maker, user_auth, data_dir, llm_for(time="00:10"), ocr=MockOCRProvider("Fresh Mart\nTotal 250.00\nTime 00:10"))
     t = await task_of(maker, tid)
     assert t.status == "completed" and t.matched_transaction_id == uuid.UUID(tx) and t.linked_transaction_id is None
-    assert t.parsed_result["merge"]["merged"] is False and t.parsed_result["merge"]["score"] == "0.95"
+    assert t.parsed_result["merge"]["merged"] is False and t.parsed_result["merge"]["why_code"] == "time_outside_window"
     assert await comps(maker, tx) == before and await count_tx(maker) == 1
 
 
@@ -306,7 +318,9 @@ async def test_already_merged_and_other_users_are_never_candidates(client, user_
     t2 = await process(maker, user_auth, data_dir, llm_for(), filename="r2.jpg")
     second = await task_of(maker, t2)
     assert second.status == "completed" and second.matched_transaction_id is None
-    assert second.parsed_result["unlinked_reason"] == "no_account"
+    # it is the same total and day as the receipt already merged: a possible duplicate, whose reason wins over "no account"
+    assert second.parsed_result["unlinked_reason"] == "possible_duplicate"
+    assert second.parsed_result["possible_duplicate_of"] == tx
     async with maker() as s:
         assert await matcher.find_candidates(s, uid(user_auth), D("250"), DEC) == []
 
@@ -525,9 +539,9 @@ async def test_email_with_pdf_attachment_chains_receipt_that_matches_email_txn(c
     assert await run_once(maker, "w1", llm, ocr)
     done = await task_of(maker, rtask.id)
     assert done.status == "completed", done.error_message
-    assert done.matched_transaction_id == email_tx.id and done.parsed_result["merge"]["merged"] is True
-    assert (await tx_of(maker, email_tx.id)).status == "confirmed"
-    assert sum(a for _, a, _ in await comps(maker, email_tx.id)) == D("250.00")
+    # The mail transaction has no printed time (day precision): possible match for Review, never automatic.
+    assert done.matched_transaction_id == email_tx.id and done.parsed_result["merge"]["merged"] is False
+    assert (await tx_of(maker, email_tx.id)).status == "pending_review"
     assert await count_tx(maker) == 1
 
 
@@ -590,9 +604,13 @@ async def test_auto_merge_race_falls_back_to_potential(client, user_auth, acct, 
     real = matcher.find_candidates
 
     async def stale(*a, **k):  # the pre-merged target still looks like a candidate
-        return [matcher.MatchCandidate(uuid.UUID(tx), D("250.00"), datetime(2025, 12, 10, tzinfo=timezone.utc), False)]
+        return [matcher.MatchCandidate(uuid.UUID(tx), D("250.00"), datetime(2025, 12, 10, 15, 22, tzinfo=timezone.utc), False, "minute")]
+
+    async def no_twin(*a, **k):  # the second receipt would be caught as a twin first; this tests the match race itself
+        return None
 
     monkeypatch.setattr(matcher, "find_candidates", stale)
+    monkeypatch.setattr(receipt_processor.receipt_evidence, "find_twin", no_twin)
     tid = await process(maker, user_auth, data_dir, llm_for(), filename="r2.jpg")
     t = await task_of(maker, tid)
     assert t.status == "completed"

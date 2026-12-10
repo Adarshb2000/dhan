@@ -95,7 +95,7 @@ class Candidate:
     """The document being booked, as the rules see it."""
 
     user_id: uuid.UUID
-    kind: str  # sms | email | statement_row
+    kind: str  # sms | email | statement_row | receipt
     amount: Decimal
     currency: str
     direction: str  # debit | credit
@@ -108,6 +108,8 @@ class Candidate:
     merchant: str | None = None
     rrn: str | None = None
     content_hash: str | None = None
+    file_sha256: str | None = None  # a receipt's file
+    method: str | None = None  # a receipt's payment line: card | upi | cash | unknown
     task_id: uuid.UUID | None = None
     statement_import_id: uuid.UUID | None = None
     # What undo needs to make the transaction this document would have been.
@@ -125,7 +127,7 @@ class Candidate:
 @dataclass
 class Hit:
     kind: str  # duplicate | possible
-    rule: str  # identical_sms | identical_mail | upi_ref | card_time | twin
+    rule: str  # identical_sms | identical_mail | upi_ref | card_time | twin | same_file | receipt_twin
     evidence: TransactionEvidence
     reason: str
 
@@ -322,6 +324,8 @@ def evidence_row(c: Candidate, tx_id: uuid.UUID, link: str) -> TransactionEviden
         merchant=(c.merchant or None) and c.merchant[:500],
         rrn=c.rrn,
         content_hash=c.content_hash,
+        file_sha256=c.file_sha256,
+        method=c.method,
     )
 
 
@@ -333,6 +337,7 @@ async def _key_taken(session: AsyncSession, c: Candidate) -> bool:
                 TransactionEvidence.rrn == c.rrn,
                 TransactionEvidence.amount == c.amount,
                 TransactionEvidence.direction == c.direction,
+                TransactionEvidence.kind != "receipt",
                 TransactionEvidence.link == "primary",
                 TransactionEvidence.separated.is_(False),
             )
@@ -344,7 +349,7 @@ async def record_primary(
     session: AsyncSession, tx_id: uuid.UUID, c: Candidate, possible: Hit | None = None
 ) -> TransactionEvidence:
     """The evidence of the document that created ``tx_id``. A possible duplicate is marked on it. Flushes."""
-    if c.rrn and await _key_taken(session, c):
+    if c.rrn and c.kind != "receipt" and await _key_taken(session, c):
         c.rrn = None  # the same reference on another account: it is not this key's primary (the unique index says one)
     row = evidence_row(c, tx_id, "primary")
     if possible is not None:
@@ -368,7 +373,7 @@ def snapshot_of(c: Candidate, category_id: uuid.UUID | None, exchange_rate: Deci
         "destination_account_id": None if c.destination_account_id is None else str(c.destination_account_id),
         "status": "pending_review",
         "notes": None,
-        "ai_source": {"sms": "sms", "email": "email", "statement_row": "statement"}[c.kind],
+        "ai_source": {"sms": "sms", "email": "email", "statement_row": "statement", "receipt": "receipt"}[c.kind],
         "ai_task_id": None if c.task_id is None else str(c.task_id),
         "ai_confidence": None if c.ai_confidence is None else str(c.ai_confidence),
         "statement_import_id": None if c.statement_import_id is None else str(c.statement_import_id),

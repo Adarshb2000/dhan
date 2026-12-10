@@ -15,6 +15,7 @@ from sqlalchemy import exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai import duplicates as dup
+from app.ai import receipt_evidence
 from app.ai import transaction_matcher as matcher
 from app.ai.categorizer import DEFAULT_CATEGORY_PATH
 from app.categories.kinds import category_kind
@@ -77,7 +78,7 @@ def _side(tx: Transaction, ev: TransactionEvidence | None, names: dict, source_k
         last_four=ev.last_four if ev else None,
         description=tx.description,
         merchant=ev.merchant if ev else None,
-        reference=ev.rrn if ev else None,
+        reference=dup._masked(ev.rrn) if ev and ev.rrn else None,
     )
 
 
@@ -206,6 +207,44 @@ async def _remember_pair(session: AsyncSession, user_id: uuid.UUID, a: uuid.UUID
 # ------------------------------------------------------------------ actions on a possible duplicate
 
 
+async def _compare_with_bank(session: AsyncSession, user_id: uuid.UUID, mine: Transaction) -> None:
+    """A receipt the user called a separate purchase was never matched against bank transactions (a possible
+    duplicate skips that). Do it now, but only ever as a possible match: the user already had to answer once."""
+    if mine.ai_task_id is None or mine.source_account_id is None:
+        return
+    task = (
+        await session.execute(select(AITask).where(AITask.id == mine.ai_task_id, AITask.user_id == user_id).with_for_update())
+    ).scalar_one_or_none()
+    parsed = dict(task.parsed_result or {}) if task is not None else {}
+    if task is None or task.matched_transaction_id is not None or "merge" in parsed:
+        return
+    try:
+        total = Decimal(str(parsed["total_amount"]))
+        day = receipt_evidence._day_of(parsed)
+    except (KeyError, ArithmeticError, ValueError):
+        return
+    if day is None:
+        return
+    candidates = await matcher.find_candidates(
+        session, user_id, total, day, currency=mine.currency, account_id=mine.source_account_id
+    )
+    decision = matcher.decide(matcher.facts_from_result(parsed, total, day), candidates)
+    if decision.action == "none":
+        return
+    parsed["merge"] = {
+        "merged": False,
+        "score": str(matcher.SCORE_POTENTIAL),
+        "tie": bool(decision.tied_ids),
+        "candidate_ids": [str(i) for i in decision.tied_ids],
+        "has_splits": decision.candidate.has_splits,
+        "reverse": True,  # the receipt keeps its own transaction while it waits
+        "why_code": decision.code,
+        "why": decision.why,
+    }
+    task.parsed_result = parsed
+    task.matched_transaction_id = decision.candidate.transaction_id
+
+
 async def different(session: AsyncSession, user_id: uuid.UUID, tx_id: uuid.UUID) -> schemas.ActionResult:
     """Two real purchases: remembered, this one is confirmed."""
     try:
@@ -214,6 +253,8 @@ async def different(session: AsyncSession, user_id: uuid.UUID, tx_id: uuid.UUID)
         await _remember_pair(session, user_id, mine.id, other.id)
         await _clear_flag(ev)
         await _set_status(session, mine, "confirmed")
+        if mine.ai_source == "receipt":
+            await _compare_with_bank(session, user_id, mine)
         await session.commit()
     except BaseException:
         await session.rollback()
@@ -236,46 +277,84 @@ async def not_a_purchase(session: AsyncSession, user_id: uuid.UUID, tx_id: uuid.
     return schemas.ActionResult(task_id=mine.ai_task_id, transaction=await _summary_of(session, mine))
 
 
+async def _items(session: AsyncSession, tx_id: uuid.UUID) -> int:
+    """How many real items a transaction carries (not the balancing tax/fees line)."""
+    return (
+        await session.execute(
+            select(func.count()).select_from(TransactionComponent).where(
+                TransactionComponent.transaction_id == tx_id,
+                func.coalesce(TransactionComponent.description, "") != matcher.BALANCING_DESCRIPTION,
+            )
+        )
+    ).scalar_one()
+
+
+async def _plain(session: AsyncSession, tx: Transaction) -> bool:
+    """A pending transaction nobody has touched: no splits, tags or notes, never edited."""
+    return (
+        tx.status == "pending_review"
+        and tx.notes is None
+        and tx.updated_at <= tx.created_at
+        and not (await session.execute(select(exists().where(Split.transaction_id == tx.id)))).scalar_one()
+        and not (await session.execute(select(exists().where(TransactionTag.transaction_id == tx.id)))).scalar_one()
+    )
+
+
+async def _keeps_the_other(session: AsyncSession, mine: Transaction, other: Transaction) -> bool:
+    """Two receipts of the same purchase: the one with more information survives. This copy (``mine``) wins only
+    when both are receipts, it has strictly more items, and the other is a plain pending one nobody touched."""
+    if mine.ai_source != "receipt" or other.ai_source != "receipt" or not await _plain(session, other):
+        return False
+    return await _items(session, mine.id) > await _items(session, other.id)
+
+
 async def same(session: AsyncSession, user_id: uuid.UUID, tx_id: uuid.UUID) -> schemas.ActionResult:
-    """The same purchase twice: this copy is removed and its evidence (and task) now belong to the other transaction."""
+    """The same purchase twice: one copy is removed and its evidence (and task) now belong to the survivor. Normally
+    the copy under review goes; of two receipts, the one with fewer items goes."""
     try:
         await dup.lock_user(session, user_id)
         mine, ev, other = await _lock_pair(session, user_id, tx_id)
-        if other.status == "discarded":
+        drop, keep = mine, other
+        if await _keeps_the_other(session, mine, other):
+            drop, keep = other, mine
+            ev.possible_of = ev.possible_reason = None  # the flag belongs to the survivor now, and is answered
+        if keep.status == "discarded":
             raise ReviewConflict("The other transaction was discarded")
-        if (await session.execute(select(exists().where(Split.transaction_id == mine.id)))).scalar_one():
+        if (await session.execute(select(exists().where(Split.transaction_id == drop.id)))).scalar_one():
             raise ReviewConflict("This copy has splits; remove them first")
         if (
             await session.execute(
-                select(exists().where(AITask.matched_transaction_id == mine.id, AITask.user_id == user_id))
+                select(exists().where(AITask.matched_transaction_id == drop.id, AITask.user_id == user_id))
             )
         ).scalar_one():
             raise ReviewConflict("A receipt is attached to this copy; undo that first")
-        snapshot = await matcher.snapshot_transaction(session, mine)
+        snapshot = await matcher.snapshot_transaction(session, drop)
         snapshot.update(
-            destination_account_id=None if mine.destination_account_id is None else str(mine.destination_account_id),
-            ai_source=mine.ai_source,
-            ai_task_id=None if mine.ai_task_id is None else str(mine.ai_task_id),
-            statement_import_id=None if mine.statement_import_id is None else str(mine.statement_import_id),
-            time_precision=mine.time_precision,
-            time_source=mine.time_source,
+            destination_account_id=None if drop.destination_account_id is None else str(drop.destination_account_id),
+            ai_source=drop.ai_source,
+            ai_task_id=None if drop.ai_task_id is None else str(drop.ai_task_id),
+            statement_import_id=None if drop.statement_import_id is None else str(drop.statement_import_id),
+            time_precision=drop.time_precision,
+            time_source=drop.time_source,
         )
         rows = (
-            await session.execute(select(TransactionEvidence).where(TransactionEvidence.transaction_id == mine.id).with_for_update())
+            await session.execute(select(TransactionEvidence).where(TransactionEvidence.transaction_id == drop.id).with_for_update())
         ).scalars().all()
         earlier_tasks = []
+        undoable = None
         for row in rows:
-            row.transaction_id = other.id
+            row.transaction_id = keep.id
             row.possible_of = row.possible_reason = None
             if row.link == "primary":
+                undoable = undoable or row
                 row.link = "duplicate"
                 row.merge = {
-                    "duplicate_of": str(other.id), "rule": "user", "reason": SAME_REASON, "auto": False, "snapshot": snapshot,
+                    "duplicate_of": str(keep.id), "rule": "user", "reason": SAME_REASON, "auto": False, "snapshot": snapshot,
                 }
             else:
                 # A copy that was merged into this one earlier keeps its own undo snapshot; it now points at the survivor.
-                if row.merge:
-                    row.merge = {**row.merge, "duplicate_of": str(other.id)}
+                if row.merge and row.merge.get("duplicate_of"):
+                    row.merge = {**row.merge, "duplicate_of": str(keep.id)}
                 if row.task_id is not None:
                     earlier_tasks.append(row)
         await session.flush()
@@ -285,25 +364,25 @@ async def same(session: AsyncSession, user_id: uuid.UUID, tx_id: uuid.UUID) -> s
             ).scalar_one_or_none()
             if task is not None and (task.parsed_result or {}).get("duplicate_of"):
                 old = task.parsed_result["duplicate_of"]
-                task.linked_transaction_id = other.id
-                dup.mark_task(task, {**dup.duplicate_record(other, old.get("rule", "user"), old.get("reason", ""), auto=bool(old.get("auto")), evidence_id=row.id)})
-        record = dup.duplicate_record(other, "user", SAME_REASON, auto=False, evidence_id=ev.id)
-        if mine.ai_task_id is not None:
+                task.linked_transaction_id = keep.id
+                dup.mark_task(task, {**dup.duplicate_record(keep, old.get("rule", "user"), old.get("reason", ""), auto=bool(old.get("auto")), evidence_id=row.id)})
+        record = dup.duplicate_record(keep, "user", SAME_REASON, auto=False, evidence_id=(undoable or ev).id)
+        if drop.ai_task_id is not None:
             task = (
                 await session.execute(
-                    select(AITask).where(AITask.id == mine.ai_task_id, AITask.user_id == user_id).with_for_update()
+                    select(AITask).where(AITask.id == drop.ai_task_id, AITask.user_id == user_id).with_for_update()
                 )
             ).scalar_one_or_none()
             if task is not None:
-                task.linked_transaction_id = other.id
+                task.linked_transaction_id = keep.id
                 dup.mark_task(task, record)
         await session.flush()
-        await session.delete(mine)
+        await session.delete(drop)
         await session.commit()
     except BaseException:
         await session.rollback()
         raise
-    return schemas.ActionResult(task_id=ev.task_id, transaction=await _summary_of(session, other), evidence_id=ev.id)
+    return schemas.ActionResult(task_id=(undoable or ev).task_id, transaction=await _summary_of(session, keep), evidence_id=(undoable or ev).id)
 
 
 # ------------------------------------------------------------------ undo

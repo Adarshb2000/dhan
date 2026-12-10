@@ -15,6 +15,7 @@ from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.dialects.postgresql import array, insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.ai import duplicates as dup
 from app.ai import service
 from app.ai.wake_retry import is_local_server
 from app.config import settings
@@ -125,6 +126,8 @@ def outcome_reason(task: AITask, outcome: str | None, accounts: frozenset = froz
         return "Dismissed in Review"  # a row from before who/why was recorded
     last_four = parsed.get("last_four")
     reason = parsed.get("unlinked_reason")
+    if outcome == "review" and reason == "possible_duplicate":
+        return f"Possibly the same receipt as one already added. {parsed.get('possible_duplicate_reason') or ''}".strip()
     if outcome == "review" and reason:
         if reason == "no_account_match":
             text = f"No account ends in {last_four}" if last_four else "No account number was found in the message"
@@ -133,11 +136,38 @@ def outcome_reason(task: AITask, outcome: str | None, accounts: frozenset = froz
         else:
             text = REASON_TEXT.get(reason, "Needs a look in Review").rstrip(".")
         return text + ("; the model doubted it was a transaction" if parsed.get("model_said_not_transaction") else "")
+    if task.type == "receipt" and outcome in ("review", "merged", "transaction"):
+        note = _receipt_note(parsed, outcome)
+        if note:
+            return note
     if parsed.get("possible_duplicate_of") and outcome == "review":
         return "Possibly the same purchase as another transaction; waiting in Review for your answer"
     if parsed.get("model_said_not_transaction") and outcome in ("transaction", "review"):
         return "The model doubted it was a transaction, so it waits for your check"
     return None
+
+
+def _receipt_note(parsed: dict, outcome: str) -> str | None:
+    """Why a receipt waits as a possible duplicate or possible match, or why it was matched without asking."""
+    if parsed.get("possible_duplicate_reason") and outcome == "review":
+        return f"Possibly the same receipt as one already added. {parsed['possible_duplicate_reason']}"
+    merge = parsed.get("merge") or {}
+    why = merge.get("why")
+    if not why:
+        return None
+    if merge.get("merged") and outcome == "merged":
+        return f"Matched automatically: {why}" if merge.get("auto") else None
+    if merge.get("merged") is False and outcome == "review":
+        return f"Possible match with a bank transaction, left for you: {why}"
+    return None
+
+
+def _payment_text(parsed: dict) -> str | None:
+    """"Card ending 1234", "UPI" or "Cash": the payment line a receipt printed."""
+    method, last_four = parsed.get("payment_method"), parsed.get("card_last_four")
+    if method == "card" or (last_four and method in (None, "unknown")):
+        return f"Card ending {last_four}" if last_four else "Card"
+    return {"upi": "UPI", "cash": "Cash"}.get(method)
 
 
 def _details(task: AITask, reason: str | None) -> dict | None:
@@ -150,6 +180,12 @@ def _details(task: AITask, reason: str | None) -> dict | None:
         for key, name in _RECEIPT_DETAIL_FIELDS.items():
             if parsed.get(key) is not None:
                 out[name] = parsed[key]
+        if parsed.get("printed_time"):  # the time printed on the receipt (IST), to the minute
+            out["time"], out["time_precision"], out["time_source"] = parsed["printed_time"], "minute", "receipt_print"
+        if _payment_text(parsed):
+            out["payment"] = _payment_text(parsed)
+        if parsed.get("rrn"):
+            out["reference"] = dup._masked(parsed["rrn"])
     else:
         for key in _DETAIL_FIELDS:
             if parsed.get(key) is not None:
@@ -424,7 +460,7 @@ async def retry_task(session: AsyncSession, user_id: uuid.UUID, task_id: uuid.UU
         await session.rollback()
         raise RetryLimited("Too many retries. Try again later.")
     task.status = "queued"
-    task.queued_at = datetime.now(timezone.utc)
+    task.queued_at = func.now()  # the DB clock, the one claim_next compares against
     task.ocr_text = None
     if task.type == "receipt":  # a retried receipt reads the file again from the OCR model
         task.model = "ocr"
@@ -447,6 +483,7 @@ async def retry_task(session: AsyncSession, user_id: uuid.UUID, task_id: uuid.UU
             .values(status="processing")
         )
     await session.commit()
+    await session.refresh(task, ["queued_at"])  # set by the DB; load it before anyone reads it
     return (await decorate(session, user_id, [task]))[0]
 
 
@@ -525,8 +562,9 @@ async def reprocess_task(session: AsyncSession, user_id: uuid.UUID, task_id: uui
         raise RetryLimited("Too many retries. Try again later.")
     for key, value in _REQUEUE.items():
         setattr(task, key, value)
-    task.queued_at = datetime.now(timezone.utc)
+    task.queued_at = func.now()  # the DB clock, the one claim_next compares against
     await session.commit()
+    await session.refresh(task, ["queued_at"])  # set by the DB; load it before anyone reads it
     return (await decorate(session, user_id, [task]))[0]
 
 

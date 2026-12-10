@@ -1,9 +1,22 @@
-"""Receipt <-> transaction matching (R6) and merge bookkeeping (R7).
+"""Receipt <-> bank transaction matching (R6) and merge bookkeeping (R7).
 
-Scoring is a pure function; candidate selection is ONE query. Merge is
-reversible without a schema change: the receipt's ``ai_tasks`` row is the merge
-record (``parsed_result["merge"]``) and ``unmerge_receipt`` restores the target
-exactly from it.
+The rule is exact. A receipt and a bank transaction can match only with an EQUAL amount (to the paisa), on the
+same Indian day or one day apart, and:
+
+- auto-merge: the receipt prints a time, the bank transaction has a minute- or second-precision time, the
+  print is from 60 minutes before to 5 minutes after the bank time, the Indian day is the same, there is exactly
+  one such candidate, it has no splits, and nothing in the payment line contradicts it;
+- the receipt's reference (read from its text by regex) equals a reference the bank transaction carries: auto-merge
+  whatever the time gate says (the same payment cannot be two purchases), if exactly one transaction holds it;
+- veto (not even a possible match): both sides have a time and the print is more than 3 hours before or 4 hours
+  after the bank time;
+- everything else that fits (no printed time, no bank time, a print outside the 60/5-minute window but inside the
+  veto, a CASH or a different card on the receipt, a tie, a split-bearing target, another day) is a "possible
+  match": the user decides in Review.
+
+There is no fuzzy window: an amount that is only close never matches. Merge is reversible without a schema
+change: the receipt's ``ai_tasks`` row is the merge record (``parsed_result["merge"]``) and ``unmerge_receipt``
+restores the target exactly from it.
 """
 
 import uuid
@@ -14,27 +27,29 @@ from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
 from sqlalchemy import and_, delete, exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.ai import receipt_evidence
 from app.ai.categorizer import DEFAULT_CATEGORY_PATH
 from app.ai.parsing import IST
 from app.categories.kinds import category_kind
-from app.models import Account, AITask, Category, Split, Tag, Transaction, TransactionComponent, TransactionTag
+from app.models import Account, AITask, Category, Split, Tag, Transaction, TransactionComponent, TransactionEvidence, TransactionTag
 
 TWO_DP = Decimal("0.01")
-AMOUNT_TOLERANCE = Decimal("0.05")
-DATE_TOLERANCE_DAYS = 3
-SCORE_EXACT_SAME_DAY = Decimal("0.99")
-SCORE_EXACT_ONE_DAY = Decimal("0.95")
-SCORE_WINDOW = Decimal("0.85")
-AUTO_MERGE_THRESHOLD = Decimal("0.97")
-POTENTIAL_THRESHOLD = Decimal("0.90")
+DAY_TOLERANCE = 1  # a possible match may be on the neighbouring Indian day; auto needs the same day
+AUTO_BEFORE = timedelta(minutes=60)  # the print may be this long before the bank time ...
+AUTO_AFTER = timedelta(minutes=5)  # ... and this long after it
+VETO_BEFORE = timedelta(hours=3)  # beyond these, with both sides timed, it is a different purchase
+VETO_AFTER = timedelta(hours=4)
+SCORE_AUTO = Decimal("0.99")  # stored as the task's confidence and in the merge record
+SCORE_POTENTIAL = Decimal("0.90")
 BALANCING_DESCRIPTION = "Tax/fees/rounding"
+TIMED = ("minute", "second")
 
 
 class MergeConflict(Exception):
     """The target cannot be merged into / unmerged (Phase 7 maps this to 409)."""
 
 
-# ------------------------------------------------------------------ scoring
+# ------------------------------------------------------------------ the decision
 
 
 def _q(value: Decimal) -> Decimal:
@@ -50,23 +65,29 @@ def _utc_date(value: datetime) -> Date:
     return value.astimezone(IST).date()
 
 
-def score_match(receipt_total: Decimal, receipt_date: Date, tx_total: Decimal, tx_date: datetime) -> Decimal | None:
-    """Score one candidate, or None when it is outside the amount/date window.
+@dataclass(frozen=True)
+class ReceiptFacts:
+    """What a receipt says, as the matcher needs it. ``printed_at`` only when the receipt printed a time AND a date."""
 
-    Bounds are inclusive. "Exact" means equal after 2 dp quantisation.
-    """
-    receipt_total, tx_total = Decimal(receipt_total), Decimal(tx_total)
-    if abs(tx_total - receipt_total) > receipt_total * AMOUNT_TOLERANCE:
-        return None
-    days = abs((_utc_date(tx_date) - receipt_date).days)
-    if days > DATE_TOLERANCE_DAYS:
-        return None
-    if _q(tx_total) == _q(receipt_total):
-        if days == 0:
-            return SCORE_EXACT_SAME_DAY
-        if days == 1:
-            return SCORE_EXACT_ONE_DAY
-    return SCORE_WINDOW
+    total: Decimal
+    day: Date
+    printed_at: datetime | None = None  # aware, minute precision
+    method: str | None = None  # card | upi | cash | unknown
+    last_four: str | None = None
+    rrn: str | None = None
+
+
+def facts_from_result(parsed: dict, total: Decimal, day: Date) -> ReceiptFacts:
+    """The facts of a receipt task, from what it stored."""
+    printed = None if parsed.get("date_assumed") else receipt_evidence.printed_time_of(parsed)
+    return ReceiptFacts(
+        total=Decimal(total),
+        day=day,
+        printed_at=None if printed is None else datetime.combine(day, printed, tzinfo=IST),
+        method=parsed.get("payment_method"),
+        last_four=parsed.get("card_last_four"),
+        rrn=parsed.get("rrn"),
+    )
 
 
 @dataclass(frozen=True)
@@ -75,6 +96,18 @@ class MatchCandidate:
     total_amount: Decimal
     date: datetime
     has_splits: bool
+    time_precision: str = "day"
+    last_four: str | None = None  # the last four of the transaction's account
+    rrns: frozenset[str] = frozenset()  # references on the transaction's bank evidence
+
+
+@dataclass(frozen=True)
+class Verdict:
+    level: str  # "auto" | "potential"
+    code: str  # same_reference | time_window | no_printed_time | no_bank_time | time_outside_window | other_day | cash | other_card
+    why: str
+    gap: timedelta | None  # receipt print minus bank time, when both are timed
+    by_reference: bool = False
 
 
 @dataclass
@@ -83,35 +116,89 @@ class MatchDecision:
     candidate: MatchCandidate | None = None
     score: Decimal | None = None
     tied_ids: list[uuid.UUID] = field(default_factory=list)
+    code: str | None = None
+    why: str | None = None
 
 
-def decide(receipt_total: Decimal, receipt_date: Date, candidates: list[MatchCandidate]) -> MatchDecision:
-    """Pick the outcome from scored candidates.
+def judge(f: ReceiptFacts, c: MatchCandidate) -> Verdict | None:
+    """One receipt against one bank transaction: auto, potential, or None (no match)."""
+    if _q(Decimal(c.total_amount)) != _q(f.total):
+        return None
+    if abs((_utc_date(c.date) - f.day).days) > DAY_TOLERANCE:
+        return None
+    timed = f.printed_at is not None and c.time_precision in TIMED
+    gap = f.printed_at - c.date if timed else None
+    if f.rrn and f.rrn in c.rrns:
+        return Verdict("auto", "same_reference", f"the receipt and the bank share the reference {f.rrn[:4]}...{f.rrn[-3:]}", gap, True)
+    if gap is not None and (gap < -VETO_BEFORE or gap > VETO_AFTER):
+        return None
+    if f.method == "cash":
+        return Verdict("potential", "cash", "the receipt says it was paid in cash", gap)
+    if f.last_four and c.last_four and f.last_four != c.last_four:
+        return Verdict("potential", "other_card", f"the receipt shows a card ending {f.last_four}, the bank account ends {c.last_four}", gap)
+    if f.printed_at is None:
+        return Verdict("potential", "no_printed_time", "the receipt prints no time", gap)
+    if c.time_precision not in TIMED:
+        return Verdict("potential", "no_bank_time", "the bank transaction has no time of day", gap)
+    if not -AUTO_BEFORE <= gap <= AUTO_AFTER:
+        return Verdict("potential", "time_outside_window", "the printed time is not within an hour before or 5 minutes after the payment", gap)
+    if _utc_date(c.date) != f.day:
+        return Verdict("potential", "other_day", "the receipt and the payment are on different days", gap)
+    return Verdict("auto", "time_window", "same amount, day and a printed time just before the payment", gap)
 
-    Best score wins. A tie for the best score never auto-merges (review);
-    a split-bearing best candidate never auto-merges either (splits FK its
-    components). Below 0.90 nothing matches.
-    """
-    scored = []
+
+def decide(facts: ReceiptFacts, candidates: list[MatchCandidate]) -> MatchDecision:
+    """Pick the outcome from the judged candidates. A tie never auto-merges (review), nor does a split-bearing
+    candidate (splits FK its components); one candidate holding the receipt's own reference is the exception to
+    a tie, because that reference names the payment."""
+    judged = []
     for c in candidates:
-        s = score_match(receipt_total, receipt_date, c.total_amount, c.date)
-        if s is not None:
-            scored.append((c, s))
-    if not scored:
+        v = judge(facts, c)
+        if v is not None:
+            judged.append((c, v))
+    if not judged:
         return MatchDecision("none")
-    best = max(s for _, s in scored)
-    top = sorted(
-        (c for c, s in scored if s == best),
-        key=lambda c: (abs(Decimal(c.total_amount) - receipt_total), abs((_utc_date(c.date) - receipt_date).days), str(c.transaction_id)),
+    by_reference = [(c, v) for c, v in judged if v.by_reference]
+    if len(by_reference) == 1 and not by_reference[0][0].has_splits:
+        c, v = by_reference[0]
+        return MatchDecision("auto_merge", c, SCORE_AUTO, code=v.code, why=v.why)
+    pool = by_reference if by_reference else judged
+
+    def nearness(pair):
+        c, v = pair
+        return (abs(v.gap) if v.gap is not None else timedelta.max, abs((_utc_date(c.date) - facts.day).days), str(c.transaction_id))
+
+    pool = sorted(pool, key=nearness)
+    chosen, verdict = pool[0]
+    tie = len(judged) > 1
+    if verdict.level == "auto" and not tie and not chosen.has_splits:
+        return MatchDecision("auto_merge", chosen, SCORE_AUTO, code=verdict.code, why=verdict.why)
+    code, why = verdict.code, verdict.why
+    if tie:
+        code, why = "tie", "more than one transaction fits"
+    elif chosen.has_splits:
+        code, why = "has_splits", "the transaction has splits"
+    return MatchDecision(
+        "potential", chosen, SCORE_POTENTIAL, [c.transaction_id for c, _ in pool] if tie else [], code=code, why=why
     )
-    if best < POTENTIAL_THRESHOLD:
-        return MatchDecision("none", score=best)
-    tie = len(top) > 1
-    chosen = top[0]
-    tied_ids = [c.transaction_id for c in top] if tie else []
-    if best >= AUTO_MERGE_THRESHOLD and not tie and not chosen.has_splits:
-        return MatchDecision("auto_merge", chosen, best)
-    return MatchDecision("potential", chosen, best, tied_ids)
+
+
+async def bank_references(session: AsyncSession, tx_ids: list[uuid.UUID]) -> dict[uuid.UUID, frozenset[str]]:
+    """The UPI references the bank evidence of each transaction carries (never a receipt's own)."""
+    if not tx_ids:
+        return {}
+    out: dict[uuid.UUID, set[str]] = {}
+    rows = await session.execute(
+        select(TransactionEvidence.transaction_id, TransactionEvidence.rrn).where(
+            TransactionEvidence.transaction_id.in_(tx_ids),
+            TransactionEvidence.kind != "receipt",
+            TransactionEvidence.separated.is_(False),
+            TransactionEvidence.rrn.is_not(None),
+        )
+    )
+    for tx_id, rrn in rows:
+        out.setdefault(tx_id, set()).add(rrn)
+    return {k: frozenset(v) for k, v in out.items()}
 
 
 async def find_candidates(
@@ -123,10 +210,10 @@ async def find_candidates(
     currency: str | None = None,
     account_id: uuid.UUID | None = None,
 ) -> list[MatchCandidate]:
-    """The single candidate query: the user's expenses inside the amount/date window,
-    not already carrying a receipt."""
-    start = datetime.combine(receipt_date - timedelta(days=DATE_TOLERANCE_DAYS), time.min, tzinfo=IST)
-    end = datetime.combine(receipt_date + timedelta(days=DATE_TOLERANCE_DAYS + 1), time.min, tzinfo=IST)
+    """The single candidate query: the user's expenses of EXACTLY this amount on the receipt's Indian day or a
+    neighbouring one, not already carrying a receipt."""
+    start = datetime.combine(receipt_date - timedelta(days=DAY_TOLERANCE), time.min, tzinfo=IST)
+    end = datetime.combine(receipt_date + timedelta(days=DAY_TOLERANCE + 1), time.min, tzinfo=IST)
     merged_elsewhere = exists().where(
         and_(
             AITask.type == "receipt",
@@ -135,23 +222,29 @@ async def find_candidates(
         )
     )
     has_splits = exists().where(Split.transaction_id == Transaction.id)
-    stmt = select(Transaction.id, Transaction.total_amount, Transaction.date, has_splits).where(
-        Transaction.user_id == user_id,
-        Transaction.type == "expense",
-        Transaction.status.in_(("confirmed", "pending_review")),
-        Transaction.ai_source != "receipt",  # created from a receipt: already carries its items
-        Transaction.total_amount >= receipt_total * (1 - AMOUNT_TOLERANCE),
-        Transaction.total_amount <= receipt_total * (1 + AMOUNT_TOLERANCE),
-        Transaction.date >= start,
-        Transaction.date < end,
-        ~merged_elsewhere,
+    stmt = (
+        select(Transaction.id, Transaction.total_amount, Transaction.date, has_splits, Transaction.time_precision, Account.last_four_digits)
+        .join(Account, Account.id == Transaction.source_account_id, isouter=True)
+        .where(
+            Transaction.user_id == user_id,
+            Transaction.type == "expense",
+            Transaction.status.in_(("confirmed", "pending_review")),
+            Transaction.ai_source != "receipt",  # created from a receipt: already carries its items
+            Transaction.total_amount == _q(Decimal(receipt_total)),
+            Transaction.date >= start,
+            Transaction.date < end,
+            ~merged_elsewhere,
+        )
     )
     if currency:
         stmt = stmt.where(Transaction.currency == currency)
     if account_id is not None:
         stmt = stmt.where(Transaction.source_account_id == account_id)
     rows = (await session.execute(stmt)).all()
-    return [MatchCandidate(r[0], Decimal(r[1]), r[2], bool(r[3])) for r in rows]
+    refs = await bank_references(session, [r[0] for r in rows])
+    return [
+        MatchCandidate(r[0], Decimal(r[1]), r[2], bool(r[3]), r[4], r[5], refs.get(r[0], frozenset())) for r in rows
+    ]
 
 
 # ------------------------------------------------------------------ component math
@@ -299,6 +392,8 @@ async def merge_receipt_into(
     task.parsed_result = parsed
     task.matched_transaction_id = target.id
     await session.flush()
+    # The receipt is evidence of the bank transaction now (its own transaction's evidence moves here too).
+    await receipt_evidence.attach_to_bank(session, task, target)
     return record
 
 
@@ -326,6 +421,8 @@ async def snapshot_transaction(session: AsyncSession, tx: Transaction) -> dict:
         "type": tx.type,
         "source_account_id": None if tx.source_account_id is None else str(tx.source_account_id),
         "ai_confidence": None if tx.ai_confidence is None else str(tx.ai_confidence),
+        "time_precision": tx.time_precision,
+        "time_source": tx.time_source,
     }
 
 
@@ -373,6 +470,8 @@ async def _restore_own_transaction(session: AsyncSession, task: AITask, snap: di
         ai_source="receipt",
         ai_confidence=None if snap.get("ai_confidence") is None else Decimal(snap["ai_confidence"]),
         ai_task_id=task.id,
+        time_precision=snap.get("time_precision") or "day",  # a snapshot from before 18.2 has none: a bare date
+        time_source=snap.get("time_source"),
     )
     session.add(tx)
     await session.flush()
@@ -453,6 +552,7 @@ async def unmerge_receipt(session: AsyncSession, task: AITask) -> Transaction:
     restored = None
     if record.get("reverse") and record.get("own_snapshot"):
         restored = await _restore_own_transaction(session, task, record["own_snapshot"])
+    await receipt_evidence.detach_from_bank(session, task, target.id, restored)
     if restored is not None:
         # A true undo: the receipt is its own pending/confirmed transaction again, with no match.
         parsed.pop("merge", None)

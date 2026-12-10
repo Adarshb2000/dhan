@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.ai import transaction_matcher as matcher
 from app.ai.parsing import day_stamp
 from app.ai.service import _default_category_id
+from app.ai import duplicates as dup
 from app.categories.kinds import category_kind
 from app.models import (
     Account, AITask, Category, Receipt, Split, StatementImport, Transaction, TransactionComponent, TransactionEvidence,
@@ -39,6 +40,7 @@ REASON_TEXT = {
     "missing_type": "Could not tell whether this was a debit or a credit.",
     "no_income_category": "This is a credit but you have no income category. Add one under Income, then create it from here.",
     "no_account": "No account could be identified for this receipt.",
+    "possible_duplicate": "This may be the same receipt as one already added.",
     "pdf_locked": "The PDF is password protected and could not be opened.",
     "holdings_statement": "Holdings statement ready to review in Portfolio.",
     "investment_document": "An investment document; holdings update from statements.",
@@ -416,7 +418,11 @@ async def list_pending(session: AsyncSession, user_id: uuid.UUID) -> list[schema
                         account_name=acct_names.get(f["account_id"]),
                         categories=f["categories"],
                         reason=reason,
-                        reason_text=REASON_TEXT.get(reason, reason) if reason else None,
+                        reason_text=(
+                            f"Possible duplicate: {(task.parsed_result or {}).get('possible_duplicate_reason') or REASON_TEXT[reason]}"
+                            if reason == "possible_duplicate"
+                            else REASON_TEXT.get(reason, reason) if reason else None
+                        ),
                         parsed=task.parsed_result,
                         transaction=summaries.get(task.matched_transaction_id) if kind == "potential_match" else None,
                     ),
@@ -680,6 +686,7 @@ async def edit_transaction(
 
 async def merge_task(session: AsyncSession, user_id: uuid.UUID, task_id: uuid.UUID) -> schemas.ActionResult:
     try:
+        await dup.lock_user(session, user_id)  # first, before any row lock: merging writes receipt evidence
         task, target = await _lock_task(session, user_id, task_id, with_target=True)
         if _classify(task) != "potential":
             raise ReviewConflict("Task is not a potential match")
@@ -763,6 +770,7 @@ async def merge_task(session: AsyncSession, user_id: uuid.UUID, task_id: uuid.UU
 
 async def unmerge_task(session: AsyncSession, user_id: uuid.UUID, task_id: uuid.UUID) -> schemas.ActionResult:
     try:
+        await dup.lock_user(session, user_id)
         task, target = await _lock_task(session, user_id, task_id, with_target=True)
         if _classify(task) != "merged":
             raise ReviewConflict("Receipt is not merged")
@@ -880,6 +888,7 @@ async def create_from_task(
     """Build a confirmed transaction from the parsed result + overrides, through
     ``create_transaction`` (commit=False), and link the task, in one commit."""
     try:
+        await dup.lock_user(session, user.id)  # a receipt booked here leaves evidence: same lock order as the worker
         task, _ = await _lock_task(session, user.id, task_id)
         await _refuse_locked(session, task)
         if _classify(task) not in ("potential", "unlinked"):
@@ -939,6 +948,20 @@ async def create_from_task(
             commit=False,
         )
         task.linked_transaction_id = tx.id
+        if receipt and tx_type == "expense":
+            # So a later copy of this receipt is recognised: its file hash, printed time and payment line.
+            from app.ai import receipt_evidence  # noqa: PLC0415
+
+            cand = receipt_evidence.candidate_from_result(task, parsed, account_id=account.id, currency=create.currency)
+            if cand is not None:
+                await dup.record_primary(session, tx.id, cand)
+            # A receipt booked here may never have been compared with bank transactions (no account at processing
+            # time, or held back as a possible duplicate). Do it now, as a possible match only, so a receipt and its
+            # SMS never stay two silent expenses. Skipped when the task already carries a match decision.
+            from app.review import duplicates as review_dup  # noqa: PLC0415
+
+            await session.flush()
+            await review_dup._compare_with_bank(session, user.id, tx)
         merge = (task.parsed_result or {}).get("merge")
         if merge and merge.get("reverse"):  # a reverse possible match without its own transaction: now it has one
             task.parsed_result = {**task.parsed_result, "merge": {k: v for k, v in merge.items() if k != "reverse"}}

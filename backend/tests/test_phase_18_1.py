@@ -171,7 +171,9 @@ async def test_ist_midnight_purchase_lands_on_the_right_day(client, maker, user_
     assert (tx.time_precision, tx.time_source) == ("minute", "sms_received")
     assert (tx.date + IST_OFFSET).date() == date(2025, 12, 9)
     assert matcher._utc_date(tx.date) == date(2025, 12, 9)
-    assert matcher.score_match(Decimal("250.00"), date(2025, 12, 9), Decimal("250.00"), tx.date) == matcher.SCORE_EXACT_SAME_DAY
+    receipt = matcher.ReceiptFacts(Decimal("250.00"), date(2025, 12, 9), datetime(2025, 12, 9, 0, 10, tzinfo=matcher.IST))
+    here = matcher.MatchCandidate(tx.id, Decimal("250.00"), tx.date, False, tx.time_precision)
+    assert matcher.decide(receipt, [here]).action == "auto_merge"  # the same Indian day, 10 minutes before the payment
     shown = (await client.get(f"/transactions/{tx.id}", headers=user_auth["headers"])).json()
     assert shown["time_precision"] == "minute" and shown["time_source"] == "sms_received"
 

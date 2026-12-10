@@ -703,10 +703,11 @@ class TransactionEvidence(Base):
         Index("ix_transaction_evidence_user_rrn", "user_id", "rrn", postgresql_where=text("rrn IS NOT NULL")),
         Index("ix_transaction_evidence_user_hash", "user_id", "content_hash", postgresql_where=text("content_hash IS NOT NULL")),
         Index("ix_transaction_evidence_user_amount", "user_id", "amount", "occurred_at"),
-        # The backstop for two copies booked at once: one live primary per UPI key.
+        # The backstop for two copies booked at once: one live primary per UPI key. A receipt's reference is read by
+        # OCR and is only ever compared for equality: it never owns the key.
         Index(
             "uq_transaction_evidence_upi_key", "user_id", "rrn", "amount", "direction", unique=True,
-            postgresql_where=text("rrn IS NOT NULL AND link = 'primary' AND NOT separated"),
+            postgresql_where=text("rrn IS NOT NULL AND link = 'primary' AND NOT separated AND kind <> 'receipt'"),
         ),
         CheckConstraint("kind IN ('sms', 'email', 'receipt', 'statement_row')", name="ck_transaction_evidence_kind"),
         CheckConstraint("link IN ('primary', 'duplicate')", name="ck_transaction_evidence_link"),
@@ -737,6 +738,7 @@ class TransactionEvidence(Base):
     rrn: Mapped[str | None] = mapped_column(String(12), nullable=True)
     content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     file_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)  # receipts (18.2)
+    method: Mapped[str | None] = mapped_column(String(7), nullable=True)  # receipts (18.2): card | upi | cash | unknown
     # A possible duplicate (bank to bank): the other transaction and the reason, until the user decides.
     possible_of: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True), ForeignKey("transactions.id", ondelete="SET NULL"), nullable=True)
     possible_reason: Mapped[str | None] = mapped_column(String(300), nullable=True)

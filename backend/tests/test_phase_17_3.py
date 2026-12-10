@@ -23,7 +23,10 @@ from tests.test_receipt_flow import add_receipt, comps, count_tx, leaf_id, llm_f
 from tests.test_phase_16_2 import csv_with, make_account, upload_ok
 
 DAY = date(2025, 12, 5)  # the day HDFC_DEBIT carries
-CARD_OCR = "Fresh Mart\nTotal 250.00\nCard XXXX1234"
+PRINTED = "16:20"  # 10 minutes before the first SMS of a test arrives (16:30 IST): inside the Phase 18.2 time gate
+NO_CARD_OCR = "Fresh Mart\nTotal 250.00\nTime " + PRINTED
+CARD_OCR = "Fresh Mart\nTotal 250.00\nCard XXXX1234\nTime " + PRINTED
+YESTERDAY = dict(day="2025-12-04", time=None, ocr="Fresh Mart\nTotal 250.00\nCard XXXX1234")  # no printed time: only a possible match
 GROCERIES = "expenses/essentials/groceries"
 
 
@@ -52,6 +55,7 @@ async def acct(client, user_auth):
 async def receipt(maker, user_auth, data_dir, *, ocr=CARD_OCR, name="r.jpg", **llm):
     """Process one receipt to completion (the receipt arrives first)."""
     llm.setdefault("day", DAY.isoformat())
+    llm.setdefault("time", PRINTED)
     tid = await add_receipt(maker, uid(user_auth), data_dir, filename=name)
     assert await run_once(maker, "w1", llm_for(**llm), MockOCRProvider(ocr)) is True
     await run_once(maker, "w1", llm_for(**llm), MockOCRProvider(ocr))
@@ -115,7 +119,7 @@ async def test_receipt_then_sms_auto_merges_into_the_bank_transaction(client, us
 
 
 async def test_no_account_receipt_without_transaction_merges_later(client, user_auth, acct, maker, data_dir):
-    rid = await receipt(maker, user_auth, data_dir, ocr="Fresh Mart\nTotal 250.00")  # no card number
+    rid = await receipt(maker, user_auth, data_dir, ocr=NO_CARD_OCR)  # no card number
     r = await task_of(maker, rid)
     assert r.parsed_result["unlinked_reason"] == "no_account" and r.linked_transaction_id is None
     assert await count_tx(maker) == 0
@@ -136,7 +140,8 @@ async def test_no_account_receipt_without_transaction_merges_later(client, user_
 
 
 async def test_one_day_off_is_a_potential_match_and_review_can_merge_it(client, user_auth, acct, maker, data_dir):
-    rid = await receipt(maker, user_auth, data_dir, day="2025-12-04")  # exact amount, 1 day: 0.95
+    # exact amount, the day before, no printed time: only a possible match
+    rid = await receipt(maker, user_auth, data_dir, day="2025-12-04", time=None, ocr="Fresh Mart\nTotal 250.00\nCard XXXX1234")
     own = (await task_of(maker, rid)).linked_transaction_id
     sid = await sms(maker, user_auth)
     bank = (await task_of(maker, sid)).linked_transaction_id
@@ -162,7 +167,7 @@ async def test_one_day_off_is_a_potential_match_and_review_can_merge_it(client, 
 
 
 async def test_reverse_potential_cannot_also_create_a_second_transaction(client, user_auth, acct, maker, data_dir):
-    rid = await receipt(maker, user_auth, data_dir, day="2025-12-04")
+    rid = await receipt(maker, user_auth, data_dir, **YESTERDAY)
     await sms(maker, user_auth)
     async with maker() as s:
         with pytest.raises(review.ReviewConflict):
@@ -242,7 +247,7 @@ async def test_other_users_receipt_is_never_linked(client, user_auth, acct, make
 
 
 async def test_unmerge_after_reverse_merge_restores_the_bank_transaction(client, user_auth, acct, maker, data_dir):
-    rid = await receipt(maker, user_auth, data_dir, ocr="Fresh Mart\nTotal 250.00")  # no own transaction
+    rid = await receipt(maker, user_auth, data_dir, ocr=NO_CARD_OCR)  # no own transaction
     sid = await sms(maker, user_auth)
     bank = (await task_of(maker, sid)).linked_transaction_id
     before_components = [(D("250.00"), None)]
@@ -266,9 +271,9 @@ async def test_unmerge_after_reverse_merge_restores_the_bank_transaction(client,
 
 
 async def test_sms_then_receipt_still_auto_merges(client, user_auth, acct, maker, data_dir):
-    sid = await sms(maker, user_auth)
+    sid = await sms(maker, user_auth)  # arrives 15:30 IST
     bank = (await task_of(maker, sid)).linked_transaction_id
-    rid = await receipt(maker, user_auth, data_dir)
+    rid = await receipt(maker, user_auth, data_dir, time="15:20", ocr=CARD_OCR.replace(PRINTED, "15:20"))
     r = await task_of(maker, rid)
     assert r.matched_transaction_id == bank and r.parsed_result["merge"]["merged"] is True
     assert "reverse" not in r.parsed_result["merge"]
@@ -279,7 +284,7 @@ async def test_sms_then_receipt_still_auto_merges(client, user_auth, acct, maker
 
 
 async def test_locked_receipt_is_skipped_not_double_merged(client, user_auth, acct, maker, data_dir):
-    rid = await receipt(maker, user_auth, data_dir, ocr="Fresh Mart\nTotal 250.00")  # unlinked, no tx
+    rid = await receipt(maker, user_auth, data_dir, ocr=NO_CARD_OCR)  # unlinked, no tx
     sid = None
     async with maker() as holder:
         await holder.execute(select(AITask).where(AITask.id == rid).with_for_update())  # someone holds the row
@@ -290,7 +295,7 @@ async def test_locked_receipt_is_skipped_not_double_merged(client, user_auth, ac
 
 
 async def test_two_bank_transactions_cannot_both_take_one_receipt(client, user_auth, acct, maker, data_dir):
-    rid = await receipt(maker, user_auth, data_dir, ocr="Fresh Mart\nTotal 250.00")
+    rid = await receipt(maker, user_auth, data_dir, ocr=NO_CARD_OCR)
     async with maker() as s1, maker() as s2:
         user = uid(user_auth)
         accounts = (await client.get("/accounts", headers=user_auth["headers"])).json()
@@ -299,8 +304,9 @@ async def test_two_bank_transactions_cannot_both_take_one_receipt(client, user_a
 
         async def bank(session):
             t = Transaction(
-                user_id=user, date=datetime(2025, 12, 5, tzinfo=timezone.utc), description="x", total_amount=D("250.00"),
+                user_id=user, date=datetime(2025, 12, 5, 11, 0, tzinfo=timezone.utc), description="x", total_amount=D("250.00"),
                 currency="INR", type="expense", source_account_id=account_id, status="pending_review", ai_source="sms",
+                time_precision="minute",
             )
             session.add(t)
             await session.flush()
@@ -344,11 +350,13 @@ async def test_statement_row_links_to_an_earlier_receipt(client, user_auth, sess
 
     session.expire_all()
     t = (await session.execute(select(AITask).where(AITask.id == task_id))).scalar_one()
-    assert t.linked_transaction_id is None and t.parsed_result["merge"]["merged"] is True
+    # A statement row has a date and no time of day, so the receipt can only be a possible match (Phase 18.2).
+    assert t.linked_transaction_id is None and t.parsed_result["merge"]["merged"] is False
+    assert t.parsed_result["merge"]["why_code"] == "no_printed_time"
     merged_into = (await session.execute(select(Transaction).where(Transaction.id == t.matched_transaction_id))).scalar_one()
     assert merged_into.ai_source == "statement" and D(merged_into.total_amount) == D("649.00")
     all_txs = (await session.execute(select(Transaction))).scalars().all()
-    assert len(all_txs) == 2  # the Netflix row (carrying the receipt) and the 77.00 row
+    assert len(all_txs) == 2  # the Netflix row and the 77.00 row
 
 
 # ------------------------------------------------------------------ review round 2
@@ -383,7 +391,7 @@ async def test_forward_potential_then_create_is_not_a_reverse_potential(client, 
 
 
 async def test_unmerge_then_create_is_not_reviewable_again(client, user_auth, acct, maker, data_dir):
-    rid = await receipt(maker, user_auth, data_dir, ocr="Fresh Mart\nTotal 250.00")  # no own transaction
+    rid = await receipt(maker, user_auth, data_dir, ocr=NO_CARD_OCR)  # no own transaction
     await sms(maker, user_auth)
     async with maker() as s:
         await review.unmerge_task(s, uid(user_auth), rid)
@@ -491,7 +499,7 @@ async def test_auto_merge_undo_brings_the_receipt_transaction_back(client, user_
 
 
 async def test_manual_merge_refuses_when_the_receipt_transaction_has_splits(client, user_auth, acct, maker, data_dir):
-    rid = await receipt(maker, user_auth, data_dir, day="2025-12-04")
+    rid = await receipt(maker, user_auth, data_dir, **YESTERDAY)
     own = (await task_of(maker, rid)).linked_transaction_id
     await set_status(maker, own, "confirmed")
     await sms(maker, user_auth)
@@ -508,7 +516,7 @@ async def test_manual_merge_refuses_when_the_receipt_transaction_has_splits(clie
 
 
 async def test_dismissing_a_reverse_potential_returns_to_a_plain_linked_receipt(client, user_auth, acct, maker, data_dir):
-    rid = await receipt(maker, user_auth, data_dir, day="2025-12-04")
+    rid = await receipt(maker, user_auth, data_dir, **YESTERDAY)
     own = (await task_of(maker, rid)).linked_transaction_id
     await sms(maker, user_auth)
     async with maker() as s:

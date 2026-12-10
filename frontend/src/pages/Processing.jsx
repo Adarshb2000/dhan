@@ -98,6 +98,8 @@ const DETAIL_LABELS = [
   ['merchant', 'Merchant'],
   ['date', 'Date'],
   ['time', 'Time'],
+  ['payment', 'Paid with'],
+  ['reference', 'Reference'],
   ['source', 'Read by'],
   ['confidence', 'Confidence'],
 ]

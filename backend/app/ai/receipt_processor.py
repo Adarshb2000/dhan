@@ -7,6 +7,7 @@ atomically with the task row.
 """
 
 import asyncio
+import hashlib
 import logging
 import os
 import re
@@ -16,18 +17,20 @@ import uuid
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import date as Date, datetime, timezone
+from datetime import date as Date, datetime, time as Time, timezone
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.ai import duplicates as dup
+from app.ai import receipt_evidence
 from app.ai import transaction_matcher as matcher
 from app.ai.categorizer import DEFAULT_CATEGORY_PATH, categorize_items, load_leaf_paths, store_default_category
 from app.ai.llm.base import LLMInvalidJSON, LLMProvider
 from app.ai.ocr.base import OCRProvider
-from app.ai.parsing import PROMPT_BODY_LIMIT, clean_currency, clean_text, parse_amount, parse_iso_date
+from app.ai.parsing import IST, PROMPT_BODY_LIMIT, clean_currency, clean_text, extract_rrn, parse_amount, parse_iso_date
 from app.models import AITask, Receipt, Transaction, User
 from app.secrets import service as secrets_service
 from app.transactions import service as tx_service
@@ -236,6 +239,9 @@ class ReceiptData:
     items: list[ReceiptItem] = field(default_factory=list)
     tax: Decimal | None = None
     discount: Decimal | None = None
+    time: Time | None = None  # the printed time of day, 24-hour, minute precision (India)
+    payment_method: str | None = None  # card | upi | cash | unknown
+    card_last_four: str | None = None
 
     def confidence(self) -> Decimal:
         present = sum(1 for v in (self.store_name, self.date, self.total, self.items or None) if v is not None)
@@ -246,9 +252,100 @@ _STRUCTURE_SYSTEM = "You extract structured data from shopping receipts."
 _STRUCTURE_PROMPT = (
     "Extract the receipt as JSON with exactly these keys: "
     '"store_name" (string), "date" (YYYY-MM-DD), "total_amount" (number), "currency" (ISO 4217 code), '
-    '"items" (list of {"name", "quantity", "unit_price", "total"}), "tax" (number), "discount" (number). '
+    '"items" (list of {"name", "quantity", "unit_price", "total"}), "tax" (number), "discount" (number), '
+    '"time" (the time printed on the receipt, as HH:MM in 24-hour form: add 12 hours ONLY when PM is printed, '
+    'so 08:47 PM is 20:47, and keep a time that has no AM or PM exactly as printed, so 9:14 is 09:14), '
+    '"payment_method" ("card", "upi", "cash" or "unknown"), '
+    '"card_last_four" (the last 4 digits of the card if printed). '
     "Use null for anything not present. Do not invent values."
 )
+
+# A clock time in receipt text: 8:47 PM, 08:47, 20:47:12. Only a colon counts (a dot is an amount).
+_CLOCK = re.compile(r"(?<![\d.])(?<!\d:)(\d{1,2}):(\d{2})(?::(\d{2}))?(?![\d:])[ \t]*(?:([AaPp])\.?[Mm]\b\.?)?")
+_METHODS = {
+    "card": "card", "credit card": "card", "debit card": "card", "credit": "card", "debit": "card",
+    "upi": "upi", "gpay": "upi", "google pay": "upi", "phonepe": "upi", "paytm": "upi", "bhim": "upi",
+    "cash": "cash", "unknown": "unknown",
+}
+
+
+def clean_print_time(value) -> Time | None:
+    """A real time of day from the model's "HH:MM" (or "H:MM AM"), else None. Seconds are dropped."""
+    if not isinstance(value, str):
+        return None
+    match = _CLOCK.fullmatch(value.strip())
+    if match is None:
+        return None
+    hour, minute, meridian = int(match[1]), int(match[2]), (match[4] or "").lower()
+    if meridian:
+        if not 1 <= hour <= 12:
+            return None
+        hour = hour % 12 + (12 if meridian == "p" else 0)
+    if hour > 23 or minute > 59:
+        return None
+    return Time(hour, minute)
+
+
+# A clock only counts as the print time when the line says so: it follows the receipt's date, or a Time / Bill /
+# Date label. A line that talks about a deadline, delivery, opening hours or a reprint is never a print time.
+_TIME_LABEL = re.compile(r"\b(?:time|date|dt|bill(?:ed)?|invoice|inv)\b[\s:.\-]*$", re.IGNORECASE)
+_AFTER_DATE = re.compile(r"(?:\d{4}-\d{2}-\d{2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{1,2}[ -]?[A-Za-z]{3,9}[ ,-]?\d{2,4})[\s,:@-]*(?:at\s+)?$")
+_NOT_A_PRINT_TIME = re.compile(
+    r"valid|till|until|\beta\b|deliver|expect|expir|reprint|printed\s+on|duplicate\s+copy|\bopen|\bclos|timing|between|\bby\b|\bwithin\b",
+    re.IGNORECASE,
+)
+
+
+def _anchored_clocks(text: str) -> list[tuple[int, int, str]]:
+    """(hour, minute, am/pm) of every clock in ``text`` that sits on a print-time line (see above)."""
+    found = []
+    for line in text[:OCR_TEXT_LIMIT].split("\n"):
+        line = line[:2000]
+        if _NOT_A_PRINT_TIME.search(line):
+            continue
+        for m in _CLOCK.finditer(line):
+            before = line[: m.start()]
+            if not (_TIME_LABEL.search(before) or _AFTER_DATE.search(before)):
+                continue
+            hour, minute, meridian = int(m[1]), int(m[2]), (m[4] or "").lower()
+            if minute > 59 or hour > 23 or (meridian and not 1 <= hour <= 12):
+                continue
+            found.append((hour, minute, meridian))
+    return found
+
+
+def verified_print_time(claimed: Time | None, text: str) -> Time | None:
+    """The model's time, only if the receipt text prints it as the print time (see ``_anchored_clocks``). A time
+    not there is invented or belongs to something else ("Offer valid till 23:59") and is dropped: the receipt then
+    has no printed time, so it can neither veto nor auto-merge, only be a possible match. When the text prints the
+    same digits with AM or PM, the text decides the half of the day (the model's 12-hour slips are its commonest
+    error). A time printed with no AM/PM that is not the model's reading is dropped (it may be a 12-hour print
+    whose AM/PM sits elsewhere): no time is better than a wrong one."""
+    if claimed is None:
+        return None
+    seen = _anchored_clocks(text)
+    for hour, minute, meridian in seen:
+        as_24h = hour % 12 + (12 if meridian == "p" else 0) if meridian else hour
+        if (as_24h, minute) == (claimed.hour, claimed.minute):
+            return claimed
+    for hour, minute, meridian in seen:
+        if meridian and minute == claimed.minute and hour % 12 == claimed.hour % 12:
+            return Time(hour % 12 + (12 if meridian == "p" else 0), minute)
+    return None
+
+
+def clean_method(value) -> str | None:
+    if not isinstance(value, str):
+        return None
+    return _METHODS.get(" ".join(value.casefold().split()))
+
+
+def clean_card_digits(value) -> str | None:
+    """Exactly four digits (a mask like XXXX1234 is fine), else None."""
+    if value is None or isinstance(value, bool):
+        return None
+    match = re.fullmatch(r"[xX*•\s.-]*(\d{4})", str(value).strip())
+    return match[1] if match else None
 
 
 def _item_total(raw: dict) -> Decimal | None:
@@ -284,6 +381,9 @@ def validate_structure(raw) -> ReceiptData:
         items=items,
         tax=parse_amount(raw.get("tax")),
         discount=parse_amount(raw.get("discount")),
+        time=clean_print_time(raw.get("time")),
+        payment_method=clean_method(raw.get("payment_method")),
+        card_last_four=clean_card_digits(raw.get("card_last_four")),
     )
 
 
@@ -353,10 +453,6 @@ def find_last_four(text: str) -> str | None:
 
 
 # ------------------------------------------------------------------ orchestration
-
-
-def _midnight(day: Date) -> datetime:
-    return datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
 
 
 async def _prepare_image(session: AsyncSession, receipt: Receipt) -> str:
@@ -494,21 +590,64 @@ async def process_receipt(
     ]
     task.parsed_result = result
 
+    # ---- the printed time, the payment line and the slip reference. The model's time must be in the text; the
+    # reference and the card digits come from the text by pattern, never from the model.
+    printed = verified_print_time(data.time, text) if data.date is not None else None
+    rrn = extract_rrn(text)
+    last_four = find_last_four(text)
+    if last_four is None and data.card_last_four and re.search(rf"(?<!\d){data.card_last_four}(?!\d)", text):
+        last_four = data.card_last_four
+    method = data.payment_method
+    if last_four and method in (None, "unknown"):
+        method = "card"  # a card number is printed on it
+    sha = await _file_sha256(receipt)
+    for key, value in (
+        ("printed_time", None if printed is None else printed.strftime("%H:%M")),
+        ("payment_method", method),
+        ("card_last_four", last_four),
+        ("rrn", rrn),
+        ("file_sha256", sha),
+    ):
+        if value is not None:
+            result[key] = value
+
     # ---- account (only from a card number printed on the receipt)
     account, _ = await _match_account(session, task.user_id, find_last_four(text))
     if account is not None:
         result["account_id"] = str(account.id)
 
-    receipt_date = data.date or (task.created_at.date() if task.created_at else datetime.now(timezone.utc).date())
+    receipt_date = data.date or (
+        task.created_at.astimezone(IST).date() if task.created_at else datetime.now(timezone.utc).astimezone(IST).date()
+    )
     if data.date is None:
         result["date_assumed"] = receipt_date.isoformat()
+    moment, precision, time_source = receipt_evidence.receipt_moment(receipt_date, printed)
+    currency = data.currency or (account.currency if account else None)
+
+    # Everything below reads and writes duplicate evidence: take the user's duplicate lock FIRST (held until the
+    # task's DB transaction ends), so two receipts or a receipt and a bank message booked at once go one by one.
+    await dup.lock_user(session, task.user_id, timeout=dup.WORKER_LOCK_TIMEOUT)
+    cand = receipt_evidence.candidate_from_result(
+        task, result, account_id=account.id if account else None, currency=currency or "INR"
+    )
+    twin = await receipt_evidence.find_twin(session, cand) if cand is not None else None
+    if twin is not None:
+        # Possibly the same receipt as one already added: it is never matched to a bank transaction on its own, and
+        # never dropped. Its own transaction waits in Review next to the other, for the user to answer.
+        result["possible_duplicate_reason"] = twin.reason
+        if twin.evidence.transaction_id is not None:
+            result["possible_duplicate_of"] = str(twin.evidence.transaction_id)
+        else:  # the other receipt is still waiting without a transaction: this one waits next to it
+            result["possible_duplicate_task"] = str(twin.evidence.task_id)
 
     # ---- match
-    currency = data.currency or (account.currency if account else None)
-    candidates = await matcher.find_candidates(
-        session, task.user_id, data.total, receipt_date, currency=data.currency, account_id=account.id if account else None
-    )
-    decision = matcher.decide(data.total, receipt_date, candidates)
+    decision = matcher.MatchDecision("none")
+    if twin is None:
+        candidates = await matcher.find_candidates(
+            session, task.user_id, data.total, receipt_date, currency=data.currency, account_id=account.id if account else None
+        )
+        facts = matcher.facts_from_result(result, data.total, receipt_date)
+        decision = matcher.decide(facts, candidates)
 
     if decision.action == "auto_merge":
         target = (await session.execute(select(Transaction).where(Transaction.id == decision.candidate.transaction_id))).scalar_one()
@@ -516,10 +655,11 @@ async def process_receipt(
             await matcher.merge_receipt_into(
                 session, task, target, auto=True, score=decision.score, fallback_category_id=fallback_id
             )
+            _note_why(task.parsed_result, decision)
             return task.parsed_result, float(decision.score), None
         except matcher.MergeConflict:
             # Lost a race (target merged/discarded meanwhile): fall back to review.
-            decision = matcher.MatchDecision("potential", decision.candidate, decision.score)
+            decision = matcher.MatchDecision("potential", decision.candidate, decision.score, code="race", why="the transaction changed")
     if decision.action == "potential":
         task.matched_transaction_id = decision.candidate.transaction_id
         result["merge"] = {
@@ -529,14 +669,18 @@ async def process_receipt(
             "candidate_ids": [str(i) for i in decision.tied_ids],
             "has_splits": decision.candidate.has_splits,
         }
+        _note_why(result, decision)
         return result, float(decision.score), None
 
-    # ---- new pending transaction
+    # ---- new pending transaction. A possible duplicate needs no account to be recognised: it waits in Review as one
+    # (the reason it names wins over "no account"), and is never matched or booked on the quiet.
+    if twin is not None and (account is None or twin.evidence.transaction_id is None):
+        return done("possible_duplicate", confidence)
     if account is None:
         return done("no_account", confidence)
     currency = currency or account.currency
     if currency != account.currency:
-        return done("currency_mismatch", confidence)
+        return done("possible_duplicate" if twin is not None else "currency_mismatch", confidence)
     components = matcher.build_components(
         [(uuid.UUID(i["category_id"]), Decimal(i["amount"]), i["description"]) for i in result["items"]],
         data.total,
@@ -546,7 +690,7 @@ async def process_receipt(
         session,
         task.user_id,
         TransactionCreate(
-            date=_midnight(receipt_date),
+            date=moment,
             description=(data.store_name or receipt.original_filename or "Receipt")[:500],
             total_amount=data.total,
             currency=currency,
@@ -559,6 +703,37 @@ async def process_receipt(
         ai_source="receipt",
         ai_confidence=Decimal(str(confidence)),
         ai_task_id=task.id,
+        time_precision=precision,
+        time_source=time_source,
         commit=False,
     )
-    return result, confidence, tx.id
+    tx_id = tx.id
+    cand = receipt_evidence.candidate_from_result(task, result, account_id=account.id, currency=currency)
+    if cand is not None:
+        await dup.record_primary(session, tx_id, cand, twin if twin is not None and twin.evidence.transaction_id else None)
+    return result, confidence, tx_id
+
+
+def _note_why(result: dict | None, decision: matcher.MatchDecision) -> None:
+    """Say, in the merge record, why the match was automatic or only possible (Processing shows it)."""
+    merge = (result or {}).get("merge")
+    if isinstance(merge, dict) and decision.code:
+        merge["why_code"], merge["why"] = decision.code, decision.why
+
+
+async def _file_sha256(receipt: Receipt) -> str | None:
+    """SHA-256 of the stored file (None when it is gone). Blocking read, in a thread."""
+    if not receipt.file_path:
+        return None
+
+    def read() -> str | None:
+        digest = hashlib.sha256()
+        try:
+            with open(receipt.file_path, "rb") as fh:
+                for chunk in iter(lambda: fh.read(1 << 20), b""):
+                    digest.update(chunk)
+        except OSError:
+            return None
+        return digest.hexdigest()
+
+    return await asyncio.to_thread(read)

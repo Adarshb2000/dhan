@@ -180,6 +180,7 @@ export default function ReviewCard({ item, accounts, categories, tags, error: se
   }
 
   const receiptTaskId = item.receipt_task_id
+  const isReceiptCopy = item.kind === 'possible_duplicate' && item.source === 'receipt' && item.duplicate?.this?.source === 'receipt' && item.duplicate?.other?.source === 'receipt'
   // A locked investment PDF links to Portfolio; a locked receipt stays an ordinary unlinked item.
   const linksToPortfolio =
     item.reason === 'holdings_statement' ||
@@ -197,7 +198,9 @@ export default function ReviewCard({ item, accounts, categories, tags, error: se
               ? 'Needs an income category'
               : linksToPortfolio
                 ? 'Investment document'
-                : 'Needs an account'}
+                : item.reason === 'possible_duplicate'
+                  ? 'Possible duplicate'
+                  : 'Needs an account'}
           </span>
         )}
       </div>
@@ -227,6 +230,11 @@ export default function ReviewCard({ item, accounts, categories, tags, error: se
       {item.kind === 'possible_duplicate' && item.duplicate && (
         <>
           <div className="review-card__notice">Possible duplicate: {item.duplicate.reason}</div>
+          {isReceiptCopy && (
+            <div className="review-card__notice">
+              If these are the same receipt, the copy with more items is kept and the other becomes a source you can undo.
+            </div>
+          )}
           <DuplicateSide title="This one" side={item.duplicate.this} />
           <DuplicateSide title="Already in your records" side={item.duplicate.other} />
         </>
@@ -294,10 +302,12 @@ export default function ReviewCard({ item, accounts, categories, tags, error: se
                 onClick={() => run((api) => api.duplicateSame(item.id), {
                     optimistic: true,
                     haptic: true,
-                    message: "Marked as the same. Undo it from the other transaction's Sources.",
+                    message: isReceiptCopy
+                      ? "Marked as the same. The receipt with more items was kept. Undo it from Sources."
+                      : "Marked as the same. Undo it from the other transaction's Sources.",
                   })}
               >
-                Same
+                {isReceiptCopy ? 'Same (keep the one with more items)' : 'Same'}
               </button>
               <button
                 type="button"
@@ -339,7 +349,7 @@ export default function ReviewCard({ item, accounts, categories, tags, error: se
           )}
           {item.kind === 'unlinked' && !linksToPortfolio && (
             <button type="button" className="btn btn-primary" disabled={busy} onClick={() => setMode('create')}>
-              Create
+              {item.reason === 'possible_duplicate' ? 'Different, add it' : 'Create'}
             </button>
           )}
           {item.kind !== 'transaction' && item.kind !== 'possible_duplicate' && (
@@ -349,7 +359,7 @@ export default function ReviewCard({ item, accounts, categories, tags, error: se
               disabled={busy}
               onClick={() => run((api) => api.dismiss(item.task_id), { optimistic: true })}
             >
-              Dismiss
+              {item.reason === 'possible_duplicate' ? 'Same, drop this' : 'Dismiss'}
             </button>
           )}
           {receiptTaskId && (

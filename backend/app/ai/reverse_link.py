@@ -3,8 +3,9 @@
 The forward path (``receipt_processor.process_receipt``) matches a receipt against bank
 transactions that already exist. This is the mirror: a new bank transaction (SMS, email or
 statement row) looks for receipts that were processed before it. The scoring and the
-auto-merge / potential / tie decision are the forward path's (``score_match`` / ``decide``),
-and the merge is ``merge_receipt_into``, so undo works as it always has.
+auto-merge / potential / tie decision are the forward path's (``judge`` / ``decide``: the same exact amount,
+the same time gate, the same payment-line conflicts), and the merge is ``merge_receipt_into``, so undo works as
+it always has.
 
 It runs on the caller's session, in the caller's DB transaction (flushes only; the caller commits
 with the bank transaction). Candidate rows are locked ``FOR UPDATE SKIP LOCKED``: a receipt another
@@ -22,12 +23,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai import transaction_matcher as matcher
 from app.ai.parsing import IST
-from app.models import AITask, Split, Transaction, TransactionTag
+from app.models import Account, AITask, Split, Transaction, TransactionTag
 
 logger = logging.getLogger(__name__)
 
 # A receipt that completed without a transaction, with its total known.
-UNLINKED_REASONS = ("no_account", "currency_mismatch")
+UNLINKED_REASONS = ("no_account", "currency_mismatch", "possible_duplicate")
 
 
 @dataclass
@@ -37,11 +38,12 @@ class _Candidate:
     total: Decimal
     day: Date
     touched: bool = False  # the user confirmed or edited the receipt's own transaction
+    flagged: bool = False  # waits as a possible duplicate of another receipt
 
 
 def _window(day: Date) -> tuple[datetime, datetime]:
-    start = datetime.combine(day - timedelta(days=matcher.DATE_TOLERANCE_DAYS), time.min, tzinfo=IST)
-    end = datetime.combine(day + timedelta(days=matcher.DATE_TOLERANCE_DAYS + 1), time.min, tzinfo=IST)
+    start = datetime.combine(day - timedelta(days=matcher.DAY_TOLERANCE), time.min, tzinfo=IST)
+    end = datetime.combine(day + timedelta(days=matcher.DAY_TOLERANCE + 1), time.min, tzinfo=IST)
     return start, end
 
 
@@ -51,14 +53,22 @@ def _is_open(task: AITask) -> bool:
     return task.matched_transaction_id is None and parsed.get("dismissed") is not True and "merge" not in parsed
 
 
+def _is_flagged(task: AITask) -> bool:
+    """The receipt waits as a possible duplicate of another: it still counts as a candidate (a second receipt
+    for one payment is a tie), but it is never merged on the quiet, at most a possible match."""
+    parsed = task.parsed_result or {}
+    return bool(
+        parsed.get("possible_duplicate_of") or parsed.get("possible_duplicate_task") or parsed.get("unlinked_reason") == "possible_duplicate"
+    )
+
+
 async def _candidates(session: AsyncSession, tx: Transaction) -> tuple[list[_Candidate], bool]:
     """(candidates, skipped): ``skipped`` is True when a fitting receipt was locked by someone else."""
     tx_day = matcher._utc_date(tx.date)
     tx_total = Decimal(tx.total_amount)
     start, end = _window(tx_day)
-    # The receipt total may differ from the bank amount by the tolerance, so widen the amount filter both ways.
-    low = tx_total / (1 + matcher.AMOUNT_TOLERANCE)
-    high = tx_total / (1 - matcher.AMOUNT_TOLERANCE)
+    # The amount must be equal to the paisa: there is no fuzzy window.
+    low = high = matcher._q(tx_total)
     found: list[_Candidate] = []
     skipped = False
 
@@ -125,7 +135,7 @@ async def _candidates(session: AsyncSession, tx: Transaction) -> tuple[list[_Can
                     or own.notes is not None
                     or own.id in tagged
                 )
-                found.append(_Candidate(task, own, Decimal(own.total_amount), matcher._utc_date(own.date), touched))
+                found.append(_Candidate(task, own, Decimal(own.total_amount), matcher._utc_date(own.date), touched, _is_flagged(task)))
 
     # 2. Receipts that completed with a total but no transaction.
     total_text = AITask.parsed_result["total_amount"].astext
@@ -164,11 +174,22 @@ async def _candidates(session: AsyncSession, tx: Transaction) -> tuple[list[_Can
             continue
         if parsed.get("account_id") and parsed["account_id"] != str(tx.source_account_id):
             continue
-        found.append(_Candidate(task, None, total, day))
+        found.append(_Candidate(task, None, total, day, flagged=_is_flagged(task)))
     return found, skipped
 
 
-def _flag_potential(c: _Candidate, score: Decimal, tie: bool, tx_id: uuid.UUID) -> None:
+async def _here(session: AsyncSession, tx: Transaction) -> matcher.MatchCandidate:
+    """The bank transaction as the matcher sees it: its time precision, its account's last four, its references."""
+    last_four = (
+        await session.execute(select(Account.last_four_digits).where(Account.id == tx.source_account_id))
+    ).scalar_one_or_none()
+    refs = await matcher.bank_references(session, [tx.id])
+    return matcher.MatchCandidate(
+        tx.id, Decimal(tx.total_amount), tx.date, False, tx.time_precision, last_four, refs.get(tx.id, frozenset())
+    )
+
+
+def _flag_potential(c: _Candidate, score: Decimal, tie: bool, tx_id: uuid.UUID, code: str | None = None, why: str | None = None) -> None:
     # The shape the forward path writes, so the Review "possible match" card needs nothing new.
     parsed = dict(c.task.parsed_result or {})
     parsed["merge"] = {
@@ -179,19 +200,23 @@ def _flag_potential(c: _Candidate, score: Decimal, tie: bool, tx_id: uuid.UUID) 
         "has_splits": False,
         "reverse": True,
     }
+    if code:
+        parsed["merge"]["why_code"], parsed["merge"]["why"] = code, why
     if c.own is None:
         parsed.pop("unlinked_reason", None)  # it now waits as a possible match, not as unlinked
     c.task.parsed_result = parsed
     c.task.matched_transaction_id = tx_id
 
 
-async def _auto_merge(session: AsyncSession, c: _Candidate, tx: Transaction, score: Decimal) -> None:
+async def _auto_merge(session: AsyncSession, c: _Candidate, tx: Transaction, score: Decimal, code: str | None, why: str | None) -> None:
     # Raises MergeConflict before writing anything, so the caller can fall back to a possible match.
     snapshot = await matcher.snapshot_transaction(session, c.own) if c.own is not None else None
     await matcher.merge_receipt_into(session, c.task, tx, auto=True, score=score)
     parsed = dict(c.task.parsed_result or {})
     parsed.pop("unlinked_reason", None)
     record = {**parsed["merge"], "reverse": True}
+    if code:
+        record["why_code"], record["why"] = code, why
     if c.own is not None:
         record["replaced_transaction_id"] = str(c.own.id)
         record["own_snapshot"] = snapshot  # so undo can bring the receipt's own transaction back
@@ -228,37 +253,37 @@ async def _link(session: AsyncSession, tx: Transaction) -> uuid.UUID | None:
     candidates, skipped = await _candidates(session, tx)
     if not candidates:
         return None
-    here = matcher.MatchCandidate(tx.id, Decimal(tx.total_amount), tx.date, False)
+    here = await _here(session, tx)
     scored = []
     for c in candidates:
-        decision = matcher.decide(c.total, c.day, [here])
+        decision = matcher.decide(matcher.facts_from_result(c.task.parsed_result or {}, c.total, c.day), [here])
+        if decision.action == "auto_merge" and c.flagged:  # a possible duplicate is never merged on the quiet
+            decision = matcher.MatchDecision(
+                "potential", decision.candidate, matcher.SCORE_POTENTIAL, code="possible_duplicate", why="the receipt may be a copy of another"
+            )
         if decision.action != "none":
             scored.append((c, decision))
     if not scored:
         return None
-    best = max(d.score for _, d in scored)
-    top = sorted(
-        (pair for pair in scored if pair[1].score == best),
-        key=lambda p: (
-            abs(Decimal(tx.total_amount) - p[0].total),
-            abs((matcher._utc_date(tx.date) - p[0].day).days),
-            str(p[0].task.id),
-        ),
-    )
-    if len(top) > 1:  # several receipts fit one bank transaction equally: never guess
-        for c, d in top:
-            _flag_potential(c, d.score, True, tx.id)
+    # A receipt that names this very payment (its reference equals the bank's) is the one, if only one does.
+    by_reference = [p for p in scored if p[1].code == "same_reference"]
+    if len(by_reference) == 1:
+        scored = by_reference
+    scored.sort(key=lambda p: (str(p[0].task.id),))
+    if len(scored) > 1:  # several receipts fit one bank transaction: never guess, whatever the time says
+        for c, d in scored:
+            _flag_potential(c, d.score, True, tx.id, "tie", "more than one receipt fits")
         await session.flush()
         return None
-    c, d = top[0]
+    c, d = scored[0]
     # Never auto-merge a receipt transaction the user confirmed or edited (status, edit time, notes, tags), nor
     # when a fitting receipt was locked by someone else (it might be a tie partner we cannot see).
     if d.action == "auto_merge" and not c.touched and not skipped:
         try:
-            await _auto_merge(session, c, tx, d.score)
+            await _auto_merge(session, c, tx, d.score, d.code, d.why)
             return c.task.id
         except matcher.MergeConflict:
             pass  # fall back to a possible match
-    _flag_potential(c, d.score, False, tx.id)
+    _flag_potential(c, d.score, False, tx.id, d.code, d.why)
     await session.flush()
     return None
