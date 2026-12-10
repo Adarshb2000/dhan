@@ -134,6 +134,9 @@ def task_outcome(task: AITask, *, needs_password: bool = False, tx_confirmed: bo
         return "needs_password"
     if (task.parsed_result or {}).get("dismissed") is True:
         return "dismissed"
+    deposit = (task.parsed_result or {}).get("deposit")
+    if isinstance(deposit, dict):  # a fixed deposit advice (Phase 19.2): never an expense, never a receipt
+        return "review" if deposit.get("state") in ("review", "awaiting_source") else "deposit"
     if task.linked_transaction_id is not None:
         if (task.parsed_result or {}).get("duplicate_of"):  # the same as a transaction that already exists
             return "duplicate"
@@ -493,6 +496,36 @@ async def list_pending(session: AsyncSession, user_id: uuid.UUID) -> list[schema
                 ),
             )
         )
+    from app.deposits import service as deposits_service  # noqa: PLC0415 - it imports the transaction service
+
+    for fd, info in await deposits_service.list_review(session, user_id):
+        items.append(
+            (
+                fd.created_at,
+                schemas.ReviewItem(
+                    kind="fixed_deposit",
+                    id=fd.id,
+                    task_id=fd.advice_task_id,
+                    receipt_task_id=None,
+                    source=None,
+                    confidence=None,
+                    low_confidence=False,
+                    created_at=fd.created_at,
+                    amount=fd.principal,
+                    currency=fd.currency,
+                    date=None if fd.start_date is None else fd.start_date.isoformat(),
+                    description="Fixed deposit" + (f" {fd.bank_name}" if fd.bank_name else ""),
+                    account_id=fd.account_id,
+                    account_name=info.account_name,
+                    categories=[],
+                    reason="fixed_deposit",
+                    reason_text=info.reason,
+                    parsed=None,
+                    transaction=None,
+                    deposit=info,
+                ),
+            )
+        )
     items.sort(key=lambda pair: pair[0], reverse=True)
     return [item for _, item in items]
 
@@ -507,7 +540,9 @@ async def count_pending(session: AsyncSession, user_id: uuid.UUID) -> int:
         total += (await session.execute(select(func.count()).select_from(model).where(*where))).scalar_one()
     from app.review import transfers as review_transfers  # noqa: PLC0415 - it imports this module
 
-    return total + await review_transfers.count_open(session, user_id)
+    from app.deposits import service as deposits_service  # noqa: PLC0415
+
+    return total + await review_transfers.count_open(session, user_id) + await deposits_service.count_review(session, user_id)
 
 
 async def list_auto_merged(session: AsyncSession, user_id: uuid.UUID, days: int) -> list[schemas.AutoMergedItem]:

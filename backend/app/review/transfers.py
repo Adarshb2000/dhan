@@ -241,6 +241,20 @@ async def undo(session: AsyncSession, user_id: uuid.UUID, tx_id: uuid.UUID) -> s
             )
         ).scalar_one_or_none()
         snap = dict(keep.pair_snapshot or {}) if keep is not None else {}
+        if keep is not None and snap.get("fd_id"):  # a fixed deposit's funding or maturity (Phase 19.2)
+            undone_task_id = keep.ai_task_id
+            from app.deposits import service as deposits_service  # noqa: PLC0415
+
+            try:
+                restored = await deposits_service.undo(session, user_id, tx_id)
+            except deposits_service.DepositNotFound as exc:
+                raise ReviewNotFound(str(exc)) from exc
+            except deposits_service.DepositConflict as exc:
+                raise ReviewConflict(str(exc)) from exc
+            await session.commit()
+            if restored is None:
+                return schemas.ActionResult(task_id=None, transaction=None)
+            return await _commit_result(session, restored, undone_task_id)
         if keep is None or not snap.get("original"):
             raise ReviewNotFound("Nothing to undo")
         gone = snap.get("gone")
@@ -337,7 +351,7 @@ async def undo(session: AsyncSession, user_id: uuid.UUID, tx_id: uuid.UUID) -> s
 async def pair_info(session: AsyncSession, user_id: uuid.UUID, tx_id: uuid.UUID) -> schemas.PairInfo | None:
     tx = (await session.execute(select(Transaction).where(Transaction.id == tx_id, Transaction.user_id == user_id))).scalar_one_or_none()
     snap = (tx.pair_snapshot or {}) if tx is not None else {}
-    if not snap.get("original"):
+    if not snap.get("original") and not snap.get("fd_id"):
         return None
     return schemas.PairInfo(
         rule=snap["rule"], reason=snap["reason"], auto=bool(snap.get("auto")),

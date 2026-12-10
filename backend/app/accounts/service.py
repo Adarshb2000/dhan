@@ -219,6 +219,14 @@ async def update_account(
         ).scalar_one()
         if held:
             raise AccountValidationError("A brokerage account with holdings cannot change type")
+    if account.type == "deposit" and updates.get("type", "deposit") != "deposit":
+        from app.models import FixedDeposit  # noqa: PLC0415
+
+        has_terms = (
+            await session.execute(select(func.count()).select_from(FixedDeposit).where(FixedDeposit.account_id == account.id))
+        ).scalar_one()
+        if has_terms:
+            raise AccountValidationError("A fixed deposit account made from an advice cannot change type")
     previous_last_four = account.last_four_digits
     for field, value in updates.items():
         setattr(account, field, value)

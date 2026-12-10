@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { getAiStatus, listAiTasks, reprocessAiTask, retryAiTask, sendAiTaskToReview, undoDuplicateTask, undoTransferTask } from '../api/ai.js'
+import { restoreReceiptExpense } from '../api/deposits.js'
 import EmptyState from '../components/ui/EmptyState.jsx'
 import Skeleton from '../components/ui/Skeleton.jsx'
 import { useToast } from '../context/ToastContext.jsx'
 import { formatWhen } from '../mail/format.js'
+import { formatDate } from '../utils/format.js'
 import { formatMoney } from '../utils/money.js'
 import './Processing.css'
 
@@ -61,6 +63,8 @@ export function describe(task) {
     }
     case 'duplicate':
       return { text: task.reason || 'Same as an existing transaction', tone: 'ok' }
+    case 'deposit':
+      return { text: task.reason || 'Fixed deposit', tone: 'ok' }
     case 'review':
       return { text: task.reason ? `In Review: ${task.reason}` : 'In Review', tone: 'attention' }
     case 'merged':
@@ -85,6 +89,7 @@ export function describe(task) {
 function linkFor(task) {
   if (task.outcome === 'statement' && task.parsed_result?.import_id) return `/upload/statement/${task.parsed_result.import_id}`
   if (task.outcome === 'review' || task.outcome === 'needs_password') return '/review'
+  if (task.outcome === 'deposit' && task.parsed_result?.deposit?.account_id) return `/accounts/${task.parsed_result.deposit.account_id}`
   if ((task.outcome === 'transaction' || task.outcome === 'merged' || task.outcome === 'duplicate') && task.transaction_id) {
     return `/transactions/${task.transaction_id}`
   }
@@ -114,10 +119,35 @@ function detailValue(key, value, details) {
   return String(value)
 }
 
+const DEPOSIT_STATE = {
+  review: 'Waiting in Review',
+  awaiting_source: 'Waiting for the bank debit',
+  open: 'Open',
+  matured: 'Paid out',
+  closed: 'Closed',
+  renewed: 'Applied as a renewal',
+  duplicate: 'Same as a deposit already added',
+}
+
+// The fixed deposit an advice made (Phase 19.2): what was read, as label and value pairs.
+function depositRows(deposit) {
+  if (!deposit) return []
+  const cur = deposit.currency || 'INR'
+  const rows = []
+  if (deposit.principal) rows.push(['Deposit amount', formatMoney(deposit.principal, cur)])
+  if (deposit.start_date) rows.push(['Start date', formatDate(deposit.start_date)])
+  if (deposit.maturity_date) rows.push(['Maturity date', formatDate(deposit.maturity_date)])
+  if (deposit.maturity_amount) rows.push(['Maturity amount', formatMoney(deposit.maturity_amount, cur)])
+  if (deposit.rate) rows.push(['Interest rate', `${Number(deposit.rate)}% a year`])
+  if (deposit.state) rows.push(['Status', DEPOSIT_STATE[deposit.state] || deposit.state])
+  return rows
+}
+
 // What was read from a finished item. Parsed fields only: the server never sends the message itself.
 function Details({ task, id, shownText }) {
   const details = task.details || {}
-  const rows = DETAIL_LABELS.filter(([key]) => details[key] != null && details[key] !== '')
+  const deposit = depositRows(details.deposit)
+  const rows = [...DETAIL_LABELS.filter(([key]) => details[key] != null && details[key] !== '').map(([key, label]) => [label, detailValue(key, details[key], details), key]), ...deposit]
   // The collapsed row already says the reason: repeat it only when it is not there.
   const why = details.reason && !shownText.includes(details.reason) ? details.reason : null
   return (
@@ -125,10 +155,10 @@ function Details({ task, id, shownText }) {
       {why && <p className="processing-row__why">{why}</p>}
       {rows.length > 0 ? (
         <dl className="processing-row__fields">
-          {rows.map(([key, label]) => (
-            <div key={key}>
+          {rows.map(([label, value]) => (
+            <div key={label}>
               <dt>{label}</dt>
-              <dd>{detailValue(key, details[key], details)}</dd>
+              <dd>{value}</dd>
             </div>
           ))}
         </dl>
@@ -223,6 +253,14 @@ function Row({ task, onRetry, onAction, busy }) {
               onClick={() => onAction('undo_transfer', task)}
             >
               Undo the transfer
+            </button>
+          )}
+          {actions.includes('restore_expense') && (
+            <button type="button" className="btn btn-ghost" disabled={busy}
+              aria-label={`Bring back the receipt expense that ${task.summary} was set aside from`}
+              onClick={() => onAction('restore_expense', task)}
+            >
+              Bring back the expense
             </button>
           )}
           {actions.includes('reprocess') && (
@@ -323,14 +361,16 @@ export default function Processing() {
   async function handleAction(kind, task) {
     setRetrying(task.id)
     try {
-      const call = { to_review: sendAiTaskToReview, undo_duplicate: undoDuplicateTask, undo_transfer: undoTransferTask }[kind] || reprocessAiTask
-      const next = await call(task.id)
+      const call = { to_review: sendAiTaskToReview, undo_duplicate: undoDuplicateTask, undo_transfer: undoTransferTask, restore_expense: restoreReceiptExpense }[kind] || reprocessAiTask
+      let next = await call(task.id)
+      if (kind === 'restore_expense') next = (await listAiTasks({ limit: 100 })).find((t) => t.id === task.id) || task
       setTasks((list) => list.map((t) => (t.id === task.id ? next : t)))
       getAiStatus().then(setStatus).catch(() => {})
       toast.success({
         to_review: 'Sent to Review',
         undo_duplicate: 'Kept as its own transaction, check it in Review',
         undo_transfer: 'Separated from the transfer, check it in Review',
+        restore_expense: 'The expense is back, check it in Review',
       }[kind] || 'Queued again')
     } catch (err) {
       toast.fromError(err, 'Could not do that.')

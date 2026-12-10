@@ -5,6 +5,7 @@ receipt: filename; typed email: subject). Mail from the Inbox is sealed, so it s
 """
 
 import asyncio
+import json
 import logging
 import time
 import uuid
@@ -16,6 +17,7 @@ from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.dialects.postgresql import array, insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.ai import deposit_advice
 from app.ai import duplicates as dup
 from app.ai import service
 from app.ai.wake_retry import is_local_server
@@ -112,6 +114,39 @@ def transfer_text(record: dict) -> str:
     return f"Paired as a transfer with {with_}{amount}: {(record.get('reason') or '').rstrip('.')}"
 
 
+def deposit_text(deposit: dict) -> str:
+    """What became of a fixed deposit advice, in plain words (Phase 19.2)."""
+    from app.ai.transfers import _money  # noqa: PLC0415
+
+    cur = deposit.get("currency") or "INR"
+    what = f"Fixed deposit of {_money(Decimal(deposit['principal']), cur)}" if deposit.get("principal") else "Fixed deposit advice"
+    state = deposit.get("state")
+    if state == "duplicate":
+        text = f"{deposit.get('reason') or 'The same fixed deposit as one already added.'}"
+    elif state == "review":
+        text = deposit.get("reason") or "Fixed deposit advice, check the amounts."
+        text += " Nothing was booked; it waits in Review."
+    elif state == "awaiting_source":
+        text = f"{what} read and checked. Waiting in Review: which account paid for it?"
+        if deposit.get("reason"):
+            text += f" {deposit['reason']}"
+    elif state == "renewed":
+        text = deposit.get("reason") or "Applied as a renewal."
+    elif state == "matured":
+        text = f"{what} was paid out."
+    elif state == "closed":
+        text = f"{what} was closed."
+    else:
+        funding = deposit.get("funding") or {}
+        text = f"{what}, not an expense."
+        if funding.get("with"):
+            text += f" Paid into {funding['with']}: {(funding.get('reason') or '').rstrip('.')}."
+    removed = deposit.get("removed_expense")
+    if removed and not removed.get("restored"):
+        text += f" The receipt expense of {_money(Decimal(removed['amount']), removed.get('currency') or cur)} was set aside; it was not spending."
+    return text
+
+
 def outcome_reason(task: AITask, outcome: str | None, accounts: frozenset = frozenset()) -> str | None:
     """Why a finished message ended where it did, in plain words. None for failures (see failure_reason),
     statement pages and anything still waiting."""
@@ -124,6 +159,10 @@ def outcome_reason(task: AITask, outcome: str | None, accounts: frozenset = froz
         )
     if _tx_deleted(task, outcome):
         return "Its transaction was deleted"
+    if isinstance(parsed.get("deposit"), dict) and outcome in ("deposit", "review"):
+        return deposit_text(parsed["deposit"])
+    if parsed.get("deposit_closure") and outcome in ("transaction", "review"):
+        return "Looks like a fixed deposit paying out, but the amount or the date does not match. Waiting in Review for your answer."
     if outcome == "duplicate":
         return duplicate_text(parsed["duplicate_of"])
     if parsed.get("transfer_pair") and outcome in ("transaction", "review"):
@@ -212,6 +251,8 @@ def _details(task: AITask, reason: str | None) -> dict | None:
         out["duplicate_of"] = parsed["duplicate_of"]
     if parsed.get("transfer_pair"):
         out["transfer_pair"] = parsed["transfer_pair"]
+    if isinstance(parsed.get("deposit"), dict):
+        out["deposit"] = {k: v for k, v in parsed["deposit"].items() if k in ("fd_id", "state", "principal", "maturity_amount", "start_date", "maturity_date", "rate", "currency")}
     if parsed.get("time_source"):
         out["time_source"] = parsed["time_source"]
     out["reason"] = reason
@@ -250,8 +291,30 @@ def can_reprocess(task: AITask, outcome: str | None) -> bool:
     )
 
 
-def _actions(task: AITask, outcome: str | None, accounts: frozenset = frozenset()) -> list[str]:
+def can_reprocess_advice(task: AITask, receipt: Receipt | None) -> bool:
+    """A finished receipt task whose stored text is a fixed deposit advice that was booked the old way (as a receipt
+    expense): Process again makes the deposit instead and sets that expense aside (Phase 19.2). Never one already
+    read as a deposit, never one merged into a bank transaction (undo that merge first)."""
+    parsed = task.parsed_result or {}
+    return (
+        task.type == "receipt"
+        and task.status == "completed"
+        and receipt is not None
+        and bool(receipt.ocr_text)
+        and not parsed.get("deposit")
+        and not parsed.get("dismissed")
+        and (parsed.get("merge") or {}).get("merged") is not True
+        and deposit_advice.detect(receipt.ocr_text)
+    )
+
+
+def _actions(task: AITask, outcome: str | None, accounts: frozenset = frozenset(), receipt: Receipt | None = None) -> list[str]:
     actions = []
+    deposit = (task.parsed_result or {}).get("deposit")
+    if isinstance(deposit, dict) and deposit.get("removed_expense") and not deposit["removed_expense"].get("restored"):
+        actions.append("restore_expense")
+    if can_reprocess_advice(task, receipt):
+        actions.append("reprocess")
     if outcome == "duplicate":
         actions.append("undo_duplicate")
     if (task.parsed_result or {}).get("transfer_pair") and task.linked_transaction_id is not None and not (task.parsed_result or {}).get("transfer_undone"):
@@ -398,7 +461,7 @@ async def decorate(session: AsyncSession, user_id: uuid.UUID, tasks: list[AITask
             t, needs_password=needs_pw, tx_confirmed=tx_status.get(t.linked_transaction_id, "confirmed") == "confirmed"
         )
         reason = outcome_reason(t, outcome, accounts)
-        actions = _actions(t, outcome, accounts)
+        actions = _actions(t, outcome, accounts, receipt)
         out.append(
             {
                 "id": t.id,
@@ -589,13 +652,31 @@ async def reprocess_task(session: AsyncSession, user_id: uuid.UUID, task_id: uui
     """Run a finished SMS/email through the pipeline again from its stored input. Priority stays as it was.
     Same hourly limit as retry. Refused when it already has a transaction, or the input was erased."""
     task = await _lock_overridable(session, user_id, task_id)
-    if not can_reprocess(task, await _outcome_of(session, user_id, task)):
+    receipt = None
+    if task.type == "receipt":
+        receipt = (await session.execute(select(Receipt).where(Receipt.ai_task_id == task.id))).scalar_one_or_none()
+        allowed = can_reprocess_advice(task, receipt)
+    else:
+        allowed = can_reprocess(task, await _outcome_of(session, user_id, task))
+    if not allowed:
         await session.rollback()
         raise NotOverridable("This item cannot be processed again")
     if not await _claim_retry_slot(session, user_id, datetime.now(timezone.utc)):
         await session.rollback()
         raise RetryLimited("Too many retries. Try again later.")
-    for key, value in _REQUEUE.items():
+    values = dict(_REQUEUE)
+    if receipt is not None:  # the stored text is read again by the text model: no second OCR pass
+        # (and "Not a fixed deposit" / "Not a renewal" no longer apply: the user may change their mind)
+        values.update(ocr_text=receipt.ocr_text, matched_transaction_id=None, raw_input=None)
+    elif task.raw_input and not service.is_mail_origin(task):
+        try:
+            raw = service.load_raw_input(task.raw_input)
+            for flag in ("skip_deposit", "not_renewal"):
+                raw.pop(flag, None)
+            values["raw_input"] = json.dumps(raw)
+        except Exception:  # noqa: BLE001 - leave the input as it is
+            pass
+    for key, value in values.items():
         setattr(task, key, value)
     task.queued_at = func.now()  # the DB clock, the one claim_next compares against
     await session.commit()

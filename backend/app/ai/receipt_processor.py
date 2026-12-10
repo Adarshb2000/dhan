@@ -8,6 +8,7 @@ atomically with the task row.
 
 import asyncio
 import hashlib
+import json
 import logging
 import os
 import re
@@ -24,6 +25,7 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.ai import deposits
 from app.ai import duplicates as dup
 from app.ai import receipt_evidence
 from app.ai import transaction_matcher as matcher
@@ -540,6 +542,21 @@ async def process_receipt(
         if not text.strip():
             return done("no_text")
         return StageDone("text", {"ocr_text": text})
+
+    # ---- a fixed deposit advice is savings, never a receipt: decided by text rules before the receipt prompt
+    flags: dict = {}
+    if task.raw_input:  # "Not a fixed deposit" / "Not a renewal" in Review put it back here with that rule off for it
+        try:
+            flags = json.loads(task.raw_input)
+            flags = flags if isinstance(flags, dict) else {}
+        except ValueError:
+            flags = {}
+    booked = None if flags.get("skip_deposit") else await deposits.process_text(
+        session, task, text, llm, source_hash=await _file_sha256(receipt), extra={"filename": receipt.original_filename},
+        not_renewal=bool(flags.get("not_renewal")),
+    )
+    if booked is not None:
+        return booked.result, booked.confidence, booked.linked
 
     # ---- LLM pass 1 + 2
     data = await extract_structure(llm, text)

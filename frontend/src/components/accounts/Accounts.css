@@ -297,3 +297,49 @@
   white-space: normal;
   text-align: right;
 }
+
+/* Fixed deposits (Phase 19.2) */
+.account-card--deposit .account-card__icon {
+  color: var(--chart-3, var(--accent-cyan));
+}
+.account-hero--deposit .account-hero__icon {
+  color: var(--chart-3, var(--accent-cyan));
+}
+.account-card__matures {
+  font-size: var(--font-size-sm);
+  color: var(--text-secondary);
+  margin-top: 2px;
+}
+.deposit-panel {
+  margin: var(--space-4) 0;
+  padding: var(--space-4);
+  display: grid;
+  gap: var(--space-2);
+}
+.deposit-panel__row {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-3);
+  font-size: var(--font-size-sm);
+}
+.deposit-panel__row span:first-child {
+  color: var(--text-secondary);
+}
+.deposit-panel__row span:last-child {
+  text-align: right;
+  font-weight: 600;
+}
+.deposit-panel__matures {
+  font-weight: 700;
+  color: var(--accent-cyan);
+}
+.deposit-panel__form {
+  display: grid;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.review-card__target input[type='radio'] {
+  float: left;
+  margin: 3px 8px 0 0;
+}

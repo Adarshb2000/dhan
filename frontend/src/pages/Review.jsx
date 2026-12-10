@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import Modal from '../components/ui/Modal.jsx'
 import * as reviewApi from '../api/review.js'
+import * as depositsApi from '../api/deposits.js'
 import { approveAllStatement } from '../api/statements.js'
 import { listAccounts } from '../api/accounts.js'
 import { listCategories } from '../api/categories.js'
@@ -31,6 +32,11 @@ const ACTIONS = {
   transferPair: reviewApi.transferPair,
   transferNotATransfer: reviewApi.transferNotATransfer,
   transferToCard: reviewApi.transferToCard,
+  depositConfirm: depositsApi.confirmDeposit,
+  depositFund: depositsApi.fundDeposit,
+  depositDismiss: depositsApi.dismissDeposit,
+  depositClosure: depositsApi.answerClosure,
+  depositApplyRenewal: depositsApi.applyRenewal,
 }
 
 function keyOf(item) {

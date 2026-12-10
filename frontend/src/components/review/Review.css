@@ -283,3 +283,9 @@
   gap: var(--space-3);
   font-size: var(--font-size-sm);
 }
+
+.review-card__check {
+  display: block;
+  font-size: var(--font-size-sm);
+  color: var(--text-secondary);
+}

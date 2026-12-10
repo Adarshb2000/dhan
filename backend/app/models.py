@@ -112,7 +112,7 @@ class Account(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     type: Mapped[str] = mapped_column(
-        Enum("bank", "credit_card", "wallet", "cash", "splits", "brokerage", name="account_type"),
+        Enum("bank", "credit_card", "wallet", "cash", "splits", "brokerage", "deposit", name="account_type"),
         nullable=False,
     )
     currency: Mapped[str] = mapped_column(String(3), nullable=False, default="INR")
@@ -774,6 +774,61 @@ class TransferSuggestion(Base):
     reason: Mapped[str] = mapped_column(String(300), nullable=False)
     reward_amount: Mapped[Decimal | None] = mapped_column(Numeric(15, 2), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class FixedDeposit(Base):
+    """A fixed deposit (Phase 19.2): the terms read from an FD advice, and where it stands.
+
+    ``status``: ``review`` (the advice failed a check, or could be a deposit already added: nothing is booked and no
+    account exists yet), ``awaiting_source`` (read and checked, the deposit account exists, the bank debit that funded
+    it is not known yet), ``open`` (funded), ``matured`` (the maturity credit was booked) or ``closed`` (the user
+    closed it). Its money lives on its own ``deposit`` account: the balance comes from transfers, never from here.
+    ``pair_snapshot`` on the funding and the maturity transaction holds what undo needs. ``review_fields`` is
+    what the advice said (editable in Review); ``validated_by`` says who vouched for the amounts."""
+
+    __tablename__ = "fixed_deposits"
+    __table_args__ = (
+        Index("ix_fixed_deposits_user", "user_id"),
+        Index("uq_fixed_deposits_account", "account_id", unique=True, postgresql_where=text("account_id IS NOT NULL")),
+        Index("ix_fixed_deposits_task", "advice_task_id"),
+        CheckConstraint("status IN ('review', 'awaiting_source', 'open', 'matured', 'closed')", name="ck_fixed_deposits_status"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=_uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    account_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True), ForeignKey("accounts.id", ondelete="SET NULL"), nullable=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="review", server_default=text("'review'"))
+    validated_by: Mapped[str | None] = mapped_column(String(8), nullable=True)  # advice | user
+    review_reason: Mapped[str | None] = mapped_column(String(600), nullable=True)
+    currency: Mapped[str] = mapped_column(String(3), nullable=False, default="INR", server_default=text("'INR'"))
+    bank_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    number_last4: Mapped[str | None] = mapped_column(String(4), nullable=True)
+    principal: Mapped[Decimal | None] = mapped_column(Numeric(15, 2), nullable=True)
+    start_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    maturity_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    maturity_amount: Mapped[Decimal | None] = mapped_column(Numeric(15, 2), nullable=True)
+    rate: Mapped[Decimal | None] = mapped_column(Numeric(6, 3), nullable=True)
+    period_text: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    maturity_instruction: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    renew: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
+    # Interest is paid out during the term (monthly, quarterly...): the maturity amount is the principal.
+    interest_payout: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
+    # A renewal advice (it moves no money, never a new deposit): ``renewal_of`` is the open deposit it renews, if known.
+    is_renewal: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
+    renewal_of: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True), ForeignKey("fixed_deposits.id", ondelete="SET NULL"), nullable=True)
+    renewals: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
+    # What undo of the last renewal or of a close needs: {"renew": {previous terms, interest_tx_id}, "closed": {"from": status}}.
+    undo_state: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    source_account_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True), ForeignKey("accounts.id", ondelete="SET NULL"), nullable=True)
+    funding_tx_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True), ForeignKey("transactions.id", ondelete="SET NULL"), nullable=True)
+    maturity_tx_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True), ForeignKey("transactions.id", ondelete="SET NULL"), nullable=True)
+    # A credit that looks like this deposit closing early or off its date: Review asks, nothing is booked.
+    closure_tx_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True), ForeignKey("transactions.id", ondelete="SET NULL"), nullable=True)
+    advice_task_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True), ForeignKey("ai_tasks.id", ondelete="SET NULL"), nullable=True)
+    source_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)  # the advice's file (or mail text), to recognise a copy
+    review_fields: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
 class DuplicatePair(Base):

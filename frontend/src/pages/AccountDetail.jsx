@@ -4,6 +4,7 @@ import { deleteAccount, getAccount } from '../api/accounts.js'
 import Skeleton from '../components/ui/Skeleton.jsx'
 import { useAuth } from '../context/AuthContext.jsx'
 import AccountForm from '../components/accounts/AccountForm.jsx'
+import DepositPanel from '../components/accounts/DepositPanel.jsx'
 import { accountTypeMeta } from '../components/accounts/accountTypes.js'
 import { formatDate } from '../utils/format.js'
 import { formatDefaultEquivalent, formatMoney } from '../utils/money.js'
@@ -87,6 +88,8 @@ export default function AccountDetail() {
           {account.last_four_digits ? ` · ••••${account.last_four_digits}` : ''}
         </div>
       </div>
+
+      <DepositPanel account={account} onChanged={load} />
 
       <div className="account-actions">
         <button type="button" className="btn btn-ghost" onClick={() => setShowForm(true)}>

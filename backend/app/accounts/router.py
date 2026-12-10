@@ -15,6 +15,7 @@ from app.accounts.schemas import (
     TransactionSummary,
 )
 from app.database import get_db
+from app.deposits.service import deposits_by_account
 from app.investments.service import account_holdings_values
 from app.dependencies import get_active_user
 from app.models import Account, User
@@ -32,6 +33,7 @@ def _to_out(
     balance: Decimal,
     balance_in_default: Decimal | None,
     holdings_value: Decimal | None = None,
+    deposit=None,
 ) -> AccountOut:
     """Build the response — balances are computed, never read from a column."""
     return AccountOut(
@@ -47,6 +49,7 @@ def _to_out(
         balance=balance,
         balance_in_default=balance_in_default,
         holdings_value=holdings_value,
+        deposit=deposit,
     )
 
 
@@ -81,8 +84,9 @@ async def list_accounts(
     # Persist any FX rates fetched while resolving (reads must cache them).
     await session.commit()
     held = await _holdings(session, current_user.id, accounts)
+    deposits = await deposits_by_account(session, current_user.id, [a.id for a in accounts if a.type == "deposit"])
     return [
-        _to_out(account, balances[account.id], in_default[account.id], held.get(account.id))
+        _to_out(account, balances[account.id], in_default[account.id], held.get(account.id), deposits.get(account.id))
         for account in accounts
     ]
 
@@ -105,7 +109,8 @@ async def get_account(
     # Persist any FX rates fetched while resolving (reads must cache them).
     await session.commit()
     held = await _holdings(session, current_user.id, [account])
-    out = _to_out(account, balance, in_default[account.id], held.get(account.id))
+    deposits = await deposits_by_account(session, current_user.id, [account.id] if account.type == "deposit" else [])
+    out = _to_out(account, balance, in_default[account.id], held.get(account.id), deposits.get(account.id))
     return AccountDetailOut(
         **out.model_dump(),
         recent_transactions=[TransactionSummary.model_validate(tx) for tx in recent],

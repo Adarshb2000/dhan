@@ -1,9 +1,12 @@
 import { Link } from 'react-router-dom'
-import { accountTypeMeta } from './accountTypes.js'
+import { accountTypeMeta, maturesText } from './accountTypes.js'
+import { formatDate } from '../../utils/format.js'
 import { formatDefaultEquivalent, formatMoney } from '../../utils/money.js'
 
 export default function AccountCard({ account, defaultCurrency }) {
   const meta = accountTypeMeta(account.type)
+  const deposit = account.deposit
+  const matures = maturesText(deposit)
   return (
     <Link to={`/accounts/${account.id}`} className={`account-card glass account-card--${account.type}`}>
       <div className="account-card__icon" aria-hidden="true">
@@ -14,7 +17,14 @@ export default function AccountCard({ account, defaultCurrency }) {
         <div className="account-card__meta">
           {meta.label}
           {account.last_four_digits ? ` · ••••${account.last_four_digits}` : ''}
+          {deposit?.rate ? ` · ${Number(deposit.rate)}%` : ''}
         </div>
+        {matures && (
+          <div className="account-card__matures">
+            {matures}
+            {deposit?.status === 'open' && deposit.maturity_date ? ` (${formatDate(deposit.maturity_date)})` : ''}
+          </div>
+        )}
       </div>
       <div className="account-card__balance">
         {account.type === 'brokerage' ? (

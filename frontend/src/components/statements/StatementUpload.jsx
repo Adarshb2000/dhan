@@ -5,6 +5,7 @@ import { uploadStatement } from '../../api/statements.js'
 import './Statements.css'
 
 const ALLOWED = /\.(csv|xlsx|pdf)$/i
+// Only these can import a statement. A fixed deposit, cash and a brokerage account have none (the server refuses them too).
 const ACCOUNT_TYPES = ['bank', 'credit_card', 'wallet']
 
 function errorMessage(err) {

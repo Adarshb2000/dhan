@@ -32,6 +32,8 @@ from app.ai.email_parser import is_receipt_attachment, parse_email, strip_html
 from app.ai.merchant_rules import CLEARING, account_matches_broker, broker_for_message
 from app.ai.llm.base import LLMProvider
 from app.ai.ocr.base import OCRProvider
+from app.ai import deposit_advice
+from app.ai import deposits
 from app.ai import duplicates as dup
 from app.ai import reverse_link
 from app.ai import transfers
@@ -472,7 +474,7 @@ async def _match_account(session: AsyncSession, user_id: uuid.UUID, last_four: s
         await session.execute(
             select(Account).where(
                 Account.user_id == user_id,
-                Account.type != "splits",
+                Account.type.notin_(("splits", "deposit")),  # a deposit's number is not a card or account number
                 Account.is_active.is_(True),
                 Account.last_four_digits == last_four,
             )
@@ -828,6 +830,23 @@ async def _process_message(
         if investment is not None:
             return investment, 0.0, None
 
+    if task.type == "email" and not payload.get("skip_deposit"):
+        # A mail that announces a fixed deposit: the same fixed text rules as an advice PDF, on the body. Never an expense.
+        # A bank's maturity or interest NOTICE ("has matured", "interest credited") is not an advice: it is booked as the
+        # credit it is (the deposit's payout rules take it from there). A mail that opens a deposit is an advice even
+        # when it says the money was debited.
+        attachments = payload.get("attachments", [])
+        body_text = f"{payload.get('subject', '')}\n{strip_html(payload.get('body', ''))}"
+        booked = None if deposit_advice.is_payout_notice(body_text) else await deposits.process_text(
+            session, task, body_text, llm, source_hash=deposits.text_hash(body_text), not_renewal=bool(payload.get("not_renewal")),
+            extra={
+                "source": "rule", "is_transaction": False, "attachments": attachments,
+                "has_receipt_attachment": any(is_receipt_attachment(a) for a in attachments),
+            },
+        )
+        if booked is not None:
+            return booked.result, booked.confidence, booked.linked
+
     known_alert = task.type == "sms" and regex_parse(raw_description) is not None  # never an OTP
     if not known_alert and is_otp_message(raw_description):
         # Deterministic: an OTP / verification message means no money has moved. No LLM call.
@@ -983,6 +1002,7 @@ async def _process_message(
     )
     result["account_id"] = str(account.id)
     tx_id = tx.id  # read before the lookup: a failed attempt expires loaded objects
+    tx_status = status
     await dup.record_primary(session, tx_id, cand, hit)
     if hit is None:
         # Under the same lock: is this the other side of a move between the user's own accounts?
@@ -995,6 +1015,15 @@ async def _process_message(
                 str(settled.suggested.other.id) if settled.suggested.other is not None else None
             )
             result["possible_transfer_reason"] = settled.suggested.reason
+        if settled is None and tx_status == "confirmed":
+            # Not a move between two of the user's accounts: is it a fixed deposit's funding or payout (Phase 19.2)?
+            await session.refresh(tx)
+            record = await (deposits.link_debit if is_debit else deposits.link_credit)(session, tx, raw_description)
+            if record is not None and "closure_of" in record:
+                result["deposit_closure"] = record
+            elif record is not None:
+                result["transfer_pair"] = record
+                return result, confidence, tx_id  # the same transaction, now a transfer
     if is_debit:
         # A receipt that arrived before this message links to it now, in this same DB transaction.
         merged = await reverse_link.link_receipts(session, tx)

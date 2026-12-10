@@ -10,14 +10,16 @@ from decimal import Decimal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.deposits.schemas import DepositOut
+
 # Types a user may create. "splits" is system-only (created by the
 # registration seeder) and rejected at the schema boundary (422).
-USER_ACCOUNT_TYPES = frozenset({"bank", "credit_card", "wallet", "cash", "brokerage"})
+USER_ACCOUNT_TYPES = frozenset({"bank", "credit_card", "wallet", "cash", "brokerage", "deposit"})
 
 
 def _reject_system_type(value: str | None) -> str | None:
     if value is not None and value not in USER_ACCOUNT_TYPES:
-        raise ValueError("type must be one of: bank, credit_card, wallet, cash, brokerage")
+        raise ValueError("type must be one of: bank, credit_card, wallet, cash, brokerage, deposit")
     return value
 
 
@@ -60,6 +62,7 @@ class AccountOut(BaseModel):
     balance: Decimal
     balance_in_default: Decimal | None  # None when no FX rate is available
     holdings_value: Decimal | None = None  # brokerage accounts only; balance stays the cash
+    deposit: DepositOut | None = None  # deposit accounts made from an FD advice: terms, maturity, "matures in N days"
 
 
 class TransactionSummary(BaseModel):

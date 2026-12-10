@@ -112,7 +112,7 @@ export default function AccountForm({ account, initialLastFour = '', onClose, on
           placeholder="1234"
         />
 
-        {form.type === 'bank' && (
+        {(form.type === 'bank' || form.type === 'deposit') && (
           <>
             <label htmlFor="account-bank">Bank name</label>
             <input

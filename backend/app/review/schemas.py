@@ -7,6 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from app.deposits.schemas import ReviewDeposit
 from app.transactions.schemas import ComponentCreate
 
 
@@ -92,7 +93,7 @@ class PickCard(BaseModel):
 
 
 class ReviewItem(BaseModel):
-    kind: Literal["transaction", "potential_match", "unlinked", "possible_duplicate", "possible_transfer"]
+    kind: Literal["transaction", "potential_match", "unlinked", "possible_duplicate", "possible_transfer", "fixed_deposit"]
     id: uuid.UUID  # transaction id for kind=transaction, else the task id
     task_id: uuid.UUID | None
     receipt_task_id: uuid.UUID | None
@@ -115,6 +116,7 @@ class ReviewItem(BaseModel):
     statement_label: str | None = None  # "HDFC statement": the group heading
     duplicate: DuplicateInfo | None = None  # kind=possible_duplicate: both sides and why
     transfer: TransferInfo | None = None  # kind=possible_transfer: both sides, why, the reward line, the card picker
+    deposit: ReviewDeposit | None = None  # kind=fixed_deposit: check the amounts, what paid for it, or did a credit close it
 
 
 class AutoMergedItem(BaseModel):

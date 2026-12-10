@@ -4,6 +4,7 @@ import { useAuth } from '../../context/AuthContext.jsx'
 import { dateKey, formatDate, formatTime } from '../../utils/format.js'
 import { formatMoney } from '../../utils/money.js'
 import ReviewEditForm from './ReviewEditForm.jsx'
+import DepositReview from './DepositReview.jsx'
 
 const SOURCE_LABEL = { sms: 'SMS', email: 'Email', receipt: 'Receipt', statement: 'Statement' }
 
@@ -269,6 +270,8 @@ export default function ReviewCard({ item, accounts, categories, tags, error: se
         </>
       )}
 
+      {item.kind === 'fixed_deposit' && item.deposit && <DepositReview item={item} run={run} busy={busy} />}
+
       {mode === 'edit' && item.kind === 'transaction' && (
         <ReviewEditForm
           transaction={item.transaction}
@@ -420,7 +423,7 @@ export default function ReviewCard({ item, accounts, categories, tags, error: se
               {item.reason === 'possible_duplicate' ? 'Different, add it' : 'Create'}
             </button>
           )}
-          {item.kind !== 'transaction' && item.kind !== 'possible_duplicate' && item.kind !== 'possible_transfer' && (
+          {item.kind !== 'transaction' && item.kind !== 'possible_duplicate' && item.kind !== 'possible_transfer' && item.kind !== 'fixed_deposit' && (
             <button
               type="button"
               className="btn btn-ghost"

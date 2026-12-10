@@ -202,6 +202,7 @@ async def find_twin(session: AsyncSession, c: dup.Candidate) -> dup.Hit | None:
                 TransactionEvidence.user_id == c.user_id,
                 TransactionEvidence.kind == "receipt",
                 TransactionEvidence.separated.is_(False),
+                TransactionEvidence.method.is_distinct_from("deposit"),  # a fixed deposit advice is no receipt (Phase 19.2)
                 TransactionEvidence.task_id.is_distinct_from(c.task_id),
                 Transaction.status != "discarded",
                 wanted,
