@@ -21,8 +21,8 @@ export default function More() {
         {user && (
           <>
             <p style={{ fontWeight: 700 }}>{user.name}</p>
-            <p style={{ color: 'var(--text-secondary)', fontSize: 'var(--font-size-sm)' }}>@{user.username}</p>
-            <p style={{ color: 'var(--text-muted)', fontSize: 'var(--font-size-xs)', marginTop: 'var(--space-1)' }}>
+            <p style={{ color: 'var(--text-2)', fontSize: 'var(--fs-sm)' }}>@{user.username}</p>
+            <p style={{ color: 'var(--text-3)', fontSize: 'var(--fs-xs)', marginTop: 'var(--space-1)' }}>
               {user.default_currency} · since {new Date(user.created_at).toLocaleDateString()}
             </p>
           </>

@@ -18,23 +18,23 @@
   justify-content: space-between;
   gap: var(--space-3);
   padding: var(--space-3) var(--space-4);
-  font-size: var(--font-size-sm);
-  font-weight: 500;
-  border-left: 3px solid var(--accent-cyan);
-  animation: slide-up 0.3s cubic-bezier(0.16, 1, 0.3, 1) both;
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+  border-left: 3px solid var(--accent);
+  animation: slide-up var(--dur-base) var(--ease) both;
 }
 
-.toast--success {
-  border-left-color: var(--success);
+.toast--positive {
+  border-left-color: var(--positive);
 }
 
 .toast--error {
-  border-left-color: var(--danger);
+  border-left-color: var(--negative);
 }
 
 .toast__close {
-  color: var(--text-secondary);
-  font-size: var(--font-size-lg);
+  color: var(--text-2);
+  font-size: var(--fs-lg);
   line-height: 1;
   padding: 0 var(--space-1);
 }

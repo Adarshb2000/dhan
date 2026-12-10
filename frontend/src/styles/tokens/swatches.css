@@ -1,0 +1,49 @@
+/* Preview swatches for the Appearance picker (components/settings/ThemePicker.jsx).
+   A swatch shows one theme in both modes at once, so it cannot read the active theme's tokens. These values
+   are copies of each theme's surface-0, text-1 and accent; frontend/scripts/check-contrast.mjs fails if one
+   drifts from its theme file. */
+
+.theme-swatch[data-theme='ledger'] {
+  --sw-light-bg: #f5f0e4;
+  --sw-light-ink: #1d1b16;
+  --sw-light-accent: #1e5a3c;
+  --sw-dark-bg: #1a1814;
+  --sw-dark-ink: #efe8d6;
+  --sw-dark-accent: #86c79d;
+}
+
+.theme-swatch[data-theme='fintech'] {
+  --sw-light-bg: #f2f3f5;
+  --sw-light-ink: #0a0a0c;
+  --sw-light-accent: #c6f432;
+  --sw-dark-bg: #09090b;
+  --sw-dark-ink: #f6f6f7;
+  --sw-dark-accent: #c6f432;
+}
+
+.theme-swatch[data-theme='swiss'] {
+  --sw-light-bg: #f4f4f4;
+  --sw-light-ink: #0a0a0a;
+  --sw-light-accent: #c70019;
+  --sw-dark-bg: #0b0b0b;
+  --sw-dark-ink: #f2f2f2;
+  --sw-dark-accent: #ff4d5e;
+}
+
+.theme-swatch[data-theme='soft'] {
+  --sw-light-bg: #f5f0fa;
+  --sw-light-ink: #2a2340;
+  --sw-light-accent: #6a4bc4;
+  --sw-dark-bg: #1c202c;
+  --sw-dark-ink: #ecebf7;
+  --sw-dark-accent: #c4b6f9;
+}
+
+.theme-swatch[data-theme='classic'] {
+  --sw-light-bg: #f4f4fb;
+  --sw-light-ink: #14141f;
+  --sw-light-accent: #0c6a85;
+  --sw-dark-bg: #0a0a0f;
+  --sw-dark-ink: #f5f5fa;
+  --sw-dark-accent: #22d3ee;
+}

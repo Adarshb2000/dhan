@@ -11,8 +11,8 @@
 }
 
 .sync-intro {
-  color: var(--text-secondary);
-  font-size: var(--font-size-sm);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
   margin-top: calc(var(--space-2) * -1);
 }
 
@@ -26,25 +26,25 @@
 }
 
 .sync-card__title {
-  font-size: var(--font-size-lg);
+  font-size: var(--fs-lg);
 }
 
 .sync-card__lead {
-  color: var(--text-secondary);
-  font-size: var(--font-size-sm);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
   line-height: 1.5;
 }
 
 .sync-card__reach {
-  color: var(--text-muted);
-  font-size: var(--font-size-xs);
+  color: var(--text-3);
+  font-size: var(--fs-xs);
   line-height: 1.5;
   margin-top: calc(var(--space-2) * -1);
 }
 
 .sync-hint {
-  color: var(--text-muted);
-  font-size: var(--font-size-xs);
+  color: var(--text-3);
+  font-size: var(--fs-xs);
   line-height: 1.5;
 }
 
@@ -56,9 +56,9 @@
 }
 
 .sync-field label {
-  font-size: var(--font-size-sm);
-  font-weight: 500;
-  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+  color: var(--text-2);
 }
 
 .sync-field select,
@@ -80,7 +80,7 @@
 
 /* How-to-export steps stay folded until asked for. */
 .sync-how {
-  border-top: 1px solid var(--border-subtle);
+  border-top: 1px solid var(--border-1);
   padding-top: var(--space-2);
 }
 
@@ -89,9 +89,9 @@
   display: flex;
   align-items: center;
   cursor: pointer;
-  font-size: var(--font-size-sm);
-  font-weight: 600;
-  color: var(--text-primary);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-bold);
+  color: var(--text-1);
 }
 
 .sync-how ol,
@@ -101,8 +101,8 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  color: var(--text-secondary);
-  font-size: var(--font-size-sm);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
   line-height: 1.5;
 }
 
@@ -121,9 +121,9 @@
   justify-content: space-between;
   gap: var(--space-3);
   padding: var(--space-3);
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--border-1);
   border-radius: var(--radius-md);
-  font-size: var(--font-size-sm);
+  font-size: var(--fs-sm);
 }
 
 .sync-cancel {
@@ -141,7 +141,7 @@
 }
 
 .sync-recent li + li {
-  border-top: 1px solid var(--border-subtle);
+  border-top: 1px solid var(--border-1);
 }
 
 .sync-recent__row {
@@ -151,7 +151,7 @@
   gap: var(--space-3);
   min-height: 44px;
   padding: var(--space-3) 0;
-  color: var(--text-primary);
+  color: var(--text-1);
 }
 
 .sync-recent__main {
@@ -161,25 +161,25 @@
 }
 
 .sync-recent__name {
-  font-size: var(--font-size-sm);
-  font-weight: 600;
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-bold);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .sync-recent__status {
-  font-size: var(--font-size-xs);
-  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  color: var(--text-2);
   text-align: right;
 }
 
 .sync-kind {
   min-width: 68px;
   padding: 2px var(--space-2);
-  border-radius: var(--radius-full);
-  border: 1px solid var(--border-strong);
-  font-size: var(--font-size-xs);
-  color: var(--text-secondary);
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-2);
+  font-size: var(--fs-xs);
+  color: var(--text-2);
   text-align: center;
 }

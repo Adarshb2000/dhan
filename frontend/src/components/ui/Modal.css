@@ -6,8 +6,8 @@
   align-items: center;
   justify-content: center;
   padding: var(--space-4);
-  background: rgba(10, 10, 15, 0.72);
-  animation: fade-in 0.2s ease both;
+  background: var(--scrim);
+  animation: fade-in var(--dur-fast) var(--ease) both;
 }
 
 .modal {
@@ -24,12 +24,12 @@
   align-items: center;
   justify-content: space-between;
   padding: var(--space-4) var(--space-5);
-  border-bottom: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border-1);
   flex-shrink: 0;
 }
 
 .modal__title {
-  font-size: var(--font-size-lg);
+  font-size: var(--fs-lg);
 }
 
 .modal__close {
@@ -39,14 +39,14 @@
   align-items: center;
   justify-content: center;
   border-radius: var(--radius-sm);
-  font-size: var(--font-size-xl);
-  color: var(--text-muted);
-  transition: color 0.15s ease, background 0.15s ease;
+  font-size: var(--fs-xl);
+  color: var(--text-3);
+  transition: color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
 }
 
 .modal__close:hover {
-  color: var(--text-primary);
-  background: var(--bg-elevated);
+  color: var(--text-1);
+  background: var(--surface-2);
 }
 
 .modal__body {

@@ -2,10 +2,16 @@
 
 import uuid
 from datetime import date, datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 from app.auth.usernames import normalize_username
+
+
+# The looks the frontend ships (frontend/src/styles/tokens/*.css) and the modes it can apply.
+ThemeName = Literal["ledger", "fintech", "swiss", "soft", "classic"]
+ThemeMode = Literal["light", "dark", "system"]
 
 
 class AuthConfig(BaseModel):
@@ -45,6 +51,10 @@ class UserOut(BaseModel):
     must_change_password: bool
     created_at: datetime
     setup_completed: bool
+    # Plain strings on purpose: a value that was valid once and is later removed from the lists must not turn
+    # GET /auth/me into a 500. ProfileUpdate (below) is where the lists are enforced.
+    theme_name: str | None = None
+    theme_mode: str | None = None
 
 
 class MailKeyOut(BaseModel):
@@ -71,6 +81,9 @@ class ProfileUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=100)
     date_of_birth: date | None = None
     default_currency: str | None = Field(default=None, min_length=3, max_length=3, pattern="^[A-Za-z]{3}$")
+    # Present and null clears the saved choice; absent leaves it alone.
+    theme_name: ThemeName | None = None
+    theme_mode: ThemeMode | None = None
 
     @field_validator("name")
     @classmethod

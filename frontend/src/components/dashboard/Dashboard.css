@@ -12,12 +12,12 @@
 }
 
 .dash__title {
-  font-size: var(--font-size-base);
+  font-size: var(--fs-base);
 }
 
 .dash__aside {
-  font-size: var(--font-size-xs);
-  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  color: var(--text-2);
 }
 
 .dash-card {
@@ -25,8 +25,8 @@
 }
 
 .dash-error {
-  color: var(--danger);
-  font-size: var(--font-size-sm);
+  color: var(--negative);
+  font-size: var(--fs-sm);
 }
 
 /* Hero */
@@ -38,31 +38,31 @@
   display: inline-flex;
   padding: 2px;
   margin-bottom: var(--space-4);
-  background: var(--bg-elevated);
-  border-radius: var(--radius-full);
+  background: var(--surface-2);
+  border-radius: var(--radius-pill);
 }
 
 .hero__tab {
   padding: var(--space-1) var(--space-4);
-  font-size: var(--font-size-xs);
-  font-weight: 600;
-  color: var(--text-secondary);
-  border-radius: var(--radius-full);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-bold);
+  color: var(--text-2);
+  border-radius: var(--radius-pill);
 }
 
 .hero__tab--active {
-  background: var(--accent-gradient);
-  color: #fff;
+  background: var(--accent-fill);
+  color: var(--accent-contrast);
 }
 
 .hero__label {
-  font-size: var(--font-size-sm);
-  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  color: var(--text-2);
 }
 
 .hero__value {
-  font-size: var(--font-size-3xl);
-  font-weight: 800;
+  font-size: var(--fs-3xl);
+  font-weight: var(--fw-bold);
   line-height: 1.15;
   font-variant-numeric: tabular-nums;
 }
@@ -70,22 +70,22 @@
 .hero__change {
   display: inline-block;
   margin-top: var(--space-1);
-  font-size: var(--font-size-sm);
-  font-weight: 600;
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-bold);
 }
 
 .hero__change--up {
-  color: var(--danger);
+  color: var(--negative);
 }
 
 .hero__change--down {
-  color: var(--success);
+  color: var(--positive);
 }
 
 .hero__change--flat,
 .hero__change--none {
-  color: var(--text-secondary);
-  font-weight: 500;
+  color: var(--text-2);
+  font-weight: var(--fw-medium);
 }
 
 .hero__row {
@@ -93,21 +93,21 @@
   gap: var(--space-8);
   margin-top: var(--space-4);
   padding-top: var(--space-3);
-  border-top: 1px solid var(--border-subtle);
+  border-top: 1px solid var(--border-1);
 }
 
 .hero__row dt {
-  font-size: var(--font-size-xs);
-  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  color: var(--text-2);
 }
 
 .hero__row dd {
-  font-weight: 700;
+  font-weight: var(--fw-bold);
   font-variant-numeric: tabular-nums;
 }
 
 .hero__neg {
-  color: var(--danger);
+  color: var(--negative);
 }
 
 /* Account strip */
@@ -133,22 +133,22 @@
   flex-direction: column;
   gap: 2px;
   scroll-snap-align: start;
-  color: var(--text-primary);
+  color: var(--text-1);
 }
 
 .account-chip__name {
-  font-size: var(--font-size-xs);
-  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  color: var(--text-2);
 }
 
 .account-chip__balance {
-  font-weight: 700;
+  font-weight: var(--fw-bold);
   font-variant-numeric: tabular-nums;
 }
 
 .account-chip__sub {
-  font-size: var(--font-size-xs);
-  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  color: var(--text-3);
 }
 
 /* Charts */
@@ -187,20 +187,20 @@
 }
 
 .donut__center-name {
-  font-size: var(--font-size-xs);
-  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  color: var(--text-2);
   max-width: 100px;
 }
 
 .donut__center-value {
-  font-weight: 700;
-  font-size: var(--font-size-sm);
+  font-weight: var(--fw-bold);
+  font-size: var(--fs-sm);
   font-variant-numeric: tabular-nums;
 }
 
 .donut__center-pct {
-  font-size: var(--font-size-xs);
-  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  color: var(--text-2);
 }
 
 .donut__legend {
@@ -216,12 +216,12 @@
   gap: var(--space-2);
   padding: var(--space-2) var(--space-2);
   border-radius: var(--radius-sm);
-  font-size: var(--font-size-sm);
+  font-size: var(--fs-sm);
   text-align: left;
 }
 
 .donut__item--active {
-  background: var(--bg-elevated);
+  background: var(--surface-2);
 }
 
 .donut__swatch {
@@ -241,7 +241,7 @@
 
 .donut__amt {
   font-variant-numeric: tabular-nums;
-  color: var(--text-secondary);
+  color: var(--text-2);
 }
 
 /* Budget bars */
@@ -256,26 +256,26 @@
 .budget-bar__top {
   display: flex;
   justify-content: space-between;
-  font-size: var(--font-size-sm);
-  font-weight: 600;
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-bold);
 }
 
 .budget-bar__track {
   height: 8px;
   margin: var(--space-2) 0 var(--space-1);
-  background: var(--bg-elevated);
-  border-radius: var(--radius-full);
+  background: var(--surface-2);
+  border-radius: var(--radius-pill);
   overflow: hidden;
 }
 
 .budget-bar__fill {
   height: 100%;
-  border-radius: var(--radius-full);
-  transition: width 0.5s cubic-bezier(0.16, 1, 0.3, 1);
+  border-radius: var(--radius-pill);
+  transition: width 0.5s var(--ease);
 }
 
 .budget-bar__fill--ok {
-  background: var(--success);
+  background: var(--positive);
 }
 
 .budget-bar__fill--warning {
@@ -283,11 +283,11 @@
 }
 
 .budget-bar__fill--over {
-  background: var(--danger);
+  background: var(--negative);
 }
 
 .budget-bar__pct--ok {
-  color: var(--success);
+  color: var(--positive);
 }
 
 .budget-bar__pct--warning {
@@ -295,12 +295,12 @@
 }
 
 .budget-bar__pct--over {
-  color: var(--danger);
+  color: var(--negative);
 }
 
 .budget-bar__sub {
-  font-size: var(--font-size-xs);
-  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  color: var(--text-2);
 }
 
 /* Recent */
@@ -314,8 +314,8 @@
   justify-content: space-between;
   gap: var(--space-3);
   padding: var(--space-3) 0;
-  color: var(--text-primary);
-  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-1);
+  border-bottom: 1px solid var(--border-1);
 }
 
 .recent li:last-child .recent__row {
@@ -335,8 +335,8 @@
 }
 
 .recent__desc {
-  font-size: var(--font-size-sm);
-  font-weight: 600;
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-bold);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -344,22 +344,22 @@
 
 .recent__meta,
 .recent__sub {
-  font-size: var(--font-size-xs);
-  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  color: var(--text-2);
 }
 
 .recent__amount {
-  font-size: var(--font-size-sm);
-  font-weight: 700;
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-bold);
   font-variant-numeric: tabular-nums;
 }
 
 .recent__amount--in {
-  color: var(--success);
+  color: var(--positive);
 }
 
 .recent__amount--out {
-  color: var(--text-primary);
+  color: var(--text-1);
 }
 
 .dash-empty {

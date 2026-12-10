@@ -13,8 +13,8 @@ export default function EmptyState({ title, hint, actionLabel, onAction }) {
       >
         <defs>
           <linearGradient id="empty-grad" x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0" stopColor="#22d3ee" />
-            <stop offset="1" stopColor="#a78bfa" />
+            <stop offset="0" stopColor="var(--chart-1)" />
+            <stop offset="1" stopColor="var(--chart-2)" />
           </linearGradient>
         </defs>
         <circle cx="48" cy="48" r="40" stroke="url(#empty-grad)" strokeWidth="2" strokeDasharray="4 6" />

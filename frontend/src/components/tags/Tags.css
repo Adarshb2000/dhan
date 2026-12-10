@@ -1,13 +1,13 @@
 /* Tags page + components. Tokens only — no new colour literals. */
 
 .form-error {
-  background: rgba(231, 76, 60, 0.12);
-  border: 1px solid rgba(231, 76, 60, 0.35);
-  color: var(--danger);
+  background: var(--negative-soft);
+  border: 1px solid color-mix(in srgb, var(--negative) 35%, transparent);
+  color: var(--negative);
   padding: var(--space-3) var(--space-4);
   border-radius: var(--radius-md);
-  font-size: var(--font-size-sm);
-  animation: fade-in 0.2s ease both;
+  font-size: var(--fs-sm);
+  animation: fade-in var(--dur-fast) var(--ease) both;
 }
 
 .form-field {
@@ -15,8 +15,8 @@
 }
 
 .muted {
-  color: var(--text-muted);
-  font-size: var(--font-size-sm);
+  color: var(--text-3);
+  font-size: var(--fs-sm);
   padding: var(--space-2) 0;
 }
 
@@ -40,9 +40,9 @@
   justify-content: space-between;
   gap: var(--space-2);
   padding: var(--space-3);
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--border-1);
   border-radius: var(--radius-md);
-  background: var(--bg-elevated);
+  background: var(--surface-2);
 }
 
 .tag-badge__main {
@@ -51,18 +51,18 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  font-size: var(--font-size-sm);
+  font-size: var(--fs-sm);
   text-align: left;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--text-primary);
+  color: var(--text-1);
 }
 
 .tag-badge__dot {
   width: 12px;
   height: 12px;
-  border-radius: var(--radius-full);
+  border-radius: var(--radius-pill);
   flex-shrink: 0;
 }
 
@@ -79,38 +79,38 @@
   align-items: center;
   justify-content: center;
   border-radius: var(--radius-sm);
-  font-size: var(--font-size-base);
-  color: var(--text-muted);
+  font-size: var(--fs-base);
+  color: var(--text-3);
 }
 
 .tag-badge__action:hover {
-  color: var(--text-primary);
-  background: var(--bg-elevated);
+  color: var(--text-1);
+  background: var(--surface-2);
 }
 
-.tag-badge__action--danger:hover {
-  color: var(--danger);
+.tag-badge__action--negative:hover {
+  color: var(--negative);
 }
 
 .tag-badge--confirming {
-  background: var(--bg-elevated);
-  border-color: var(--danger);
+  background: var(--surface-2);
+  border-color: var(--negative);
 }
 
 .tag-badge__prompt {
-  font-size: var(--font-size-sm);
-  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  color: var(--text-2);
 }
 
 .tag-badge__confirm {
-  font-size: var(--font-size-sm);
-  font-weight: 700;
-  color: var(--danger);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-bold);
+  color: var(--negative);
 }
 
 .tag-badge__cancel {
-  font-size: var(--font-size-sm);
-  color: var(--text-muted);
+  font-size: var(--fs-sm);
+  color: var(--text-3);
 }
 
 /* ---------- TagForm ---------- */
@@ -140,8 +140,8 @@
 }
 
 .tag-form__hint {
-  font-size: var(--font-size-xs);
-  color: var(--danger);
+  font-size: var(--fs-xs);
+  color: var(--negative);
   margin-top: var(--space-2);
 }
 
@@ -154,9 +154,9 @@
 .tag-form__swatch {
   width: 28px;
   height: 28px;
-  border-radius: var(--radius-full);
+  border-radius: var(--radius-pill);
   border: 2px solid transparent;
-  transition: transform 0.15s ease, border-color 0.15s ease;
+  transition: transform var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
 }
 
 .tag-form__swatch:hover {
@@ -164,5 +164,5 @@
 }
 
 .tag-form__swatch--active {
-  border-color: var(--text-primary);
+  border-color: var(--text-1);
 }

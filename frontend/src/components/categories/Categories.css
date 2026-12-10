@@ -1,13 +1,13 @@
 /* Categories page + tree components. Tokens only — no new colour literals. */
 
 .form-error {
-  background: rgba(231, 76, 60, 0.12);
-  border: 1px solid rgba(231, 76, 60, 0.35);
-  color: var(--danger);
+  background: var(--negative-soft);
+  border: 1px solid color-mix(in srgb, var(--negative) 35%, transparent);
+  color: var(--negative);
   padding: var(--space-3) var(--space-4);
   border-radius: var(--radius-md);
-  font-size: var(--font-size-sm);
-  animation: fade-in 0.2s ease both;
+  font-size: var(--fs-sm);
+  animation: fade-in var(--dur-fast) var(--ease) both;
 }
 
 .form-row {
@@ -21,8 +21,8 @@
 }
 
 .muted {
-  color: var(--text-muted);
-  font-size: var(--font-size-sm);
+  color: var(--text-3);
+  font-size: var(--fs-sm);
   padding: var(--space-2) 0;
 }
 
@@ -61,7 +61,7 @@
 }
 
 .category-node__row:hover {
-  background: var(--bg-elevated);
+  background: var(--surface-2);
 }
 
 .category-node__row--dragging {
@@ -69,15 +69,15 @@
 }
 
 .category-node__row--drop-target {
-  background: var(--bg-elevated);
-  box-shadow: inset 0 0 0 2px var(--accent-cyan);
+  background: var(--surface-2);
+  box-shadow: inset 0 0 0 2px var(--accent);
 }
 
 .category-node__caret {
   width: 20px;
   flex-shrink: 0;
-  color: var(--text-muted);
-  font-size: var(--font-size-xs);
+  color: var(--text-3);
+  font-size: var(--fs-xs);
 }
 
 .category-node__name {
@@ -90,14 +90,14 @@
 }
 
 .category-node__spent {
-  font-size: var(--font-size-sm);
+  font-size: var(--fs-sm);
   font-variant-numeric: tabular-nums;
-  color: var(--text-secondary);
+  color: var(--text-2);
   white-space: nowrap;
 }
 
 .category-node__spent--ok {
-  color: var(--success);
+  color: var(--positive);
 }
 
 .category-node__spent--warning {
@@ -105,12 +105,12 @@
 }
 
 .category-node__spent--over {
-  color: var(--danger);
+  color: var(--negative);
 }
 
 .category-node__limit {
-  color: var(--text-muted);
-  font-size: var(--font-size-xs);
+  color: var(--text-3);
+  font-size: var(--fs-xs);
 }
 
 .category-node__actions {
@@ -126,10 +126,10 @@
   align-items: center;
   justify-content: center;
   border-radius: var(--radius-sm);
-  font-size: var(--font-size-base);
-  color: var(--text-muted);
+  font-size: var(--fs-base);
+  color: var(--text-3);
   opacity: 0;
-  transition: opacity 0.15s ease, color 0.15s ease, background 0.15s ease;
+  transition: opacity var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
 }
 
 .category-node__row:hover .category-node__action,
@@ -138,12 +138,12 @@
 }
 
 .category-node__action:hover {
-  color: var(--text-primary);
-  background: var(--bg-elevated);
+  color: var(--text-1);
+  background: var(--surface-2);
 }
 
-.category-node__action--danger:hover {
-  color: var(--danger);
+.category-node__action--negative:hover {
+  color: var(--negative);
 }
 
 .category-node__children {
@@ -155,12 +155,12 @@
 .category-drop-zone {
   height: 6px;
   border-radius: var(--radius-sm);
-  transition: background 0.15s ease, height 0.15s ease;
+  transition: background var(--dur-fast) var(--ease), height var(--dur-fast) var(--ease);
 }
 
 .category-drop-zone--active {
   height: 12px;
-  background: var(--accent-gradient);
+  background: var(--accent-fill);
 }
 
 /* ---------- Progress bar ---------- */
@@ -168,20 +168,20 @@
 .category-progress {
   width: 100%;
   height: 6px;
-  background: var(--bg-elevated);
-  border-radius: var(--radius-full);
+  background: var(--surface-2);
+  border-radius: var(--radius-pill);
   overflow: hidden;
   margin: var(--space-2) 0 0;
 }
 
 .category-progress__fill {
   height: 100%;
-  border-radius: var(--radius-full);
+  border-radius: var(--radius-pill);
   transition: width 0.3s ease;
 }
 
 .category-progress--ok .category-progress__fill {
-  background: var(--success);
+  background: var(--positive);
 }
 
 .category-progress--warning .category-progress__fill {
@@ -189,7 +189,7 @@
 }
 
 .category-progress--over .category-progress__fill {
-  background: var(--danger);
+  background: var(--negative);
 }
 
 /* ---------- CategoryForm modal ---------- */
@@ -201,17 +201,17 @@
 }
 
 .cat-form__hint {
-  font-size: var(--font-size-xs);
-  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  color: var(--text-3);
   margin-top: var(--space-2);
 }
 
 .cat-form__hint--error {
-  color: var(--danger);
+  color: var(--negative);
 }
 
 .cat-empty {
   padding: var(--space-8);
   text-align: center;
-  color: var(--text-muted);
+  color: var(--text-3);
 }

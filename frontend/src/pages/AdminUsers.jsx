@@ -168,7 +168,7 @@ export default function AdminUsers() {
                     </div>
                     <div className="admin-badges">
                       {u.is_admin && <span className="admin-badge">admin</span>}
-                      {u.disabled && <span className="admin-badge admin-badge--danger">disabled</span>}
+                      {u.disabled && <span className="admin-badge admin-badge--negative">disabled</span>}
                       {u.must_change_password && <span className="admin-badge admin-badge--warn">temp password</span>}
                       {isSelf && <span className="admin-badge">you</span>}
                     </div>

@@ -3,8 +3,8 @@
   align-items: center;
   justify-content: center;
   overflow: hidden;
-  color: var(--accent-cyan);
-  font-size: var(--font-size-xl);
+  color: var(--accent);
+  font-size: var(--fs-xl);
 }
 
 .ptr__indicator--spin .ptr__icon {

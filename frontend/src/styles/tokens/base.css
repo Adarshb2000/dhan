@@ -1,0 +1,32 @@
+/* Tokens shared by every theme: spacing, layout and the two "document" colours.
+
+   Everything that differs per theme (colour, type, radius, shadow, motion) lives in
+   ledger.css, fintech.css, swiss.css, soft.css and classic.css. The full token set every theme must
+   define is listed in frontend/scripts/check-contrast.mjs (REQUIRED), which fails the build check if a
+   theme or mode leaves one out. */
+
+:root {
+  /* Spacing scale */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+
+  /* Layout */
+  --bottom-nav-height: 64px;
+  /* Global quick-actions toggle sits here; page-level FABs stack above it. */
+  --fab-size: 56px;
+  --fab-offset-bottom: calc(var(--bottom-nav-height) + env(safe-area-inset-bottom) + var(--space-4));
+  --fab-stack-bottom: calc(var(--fab-offset-bottom) + var(--fab-size) + var(--space-3));
+  --page-max-width: 480px;
+
+  /* Fixed surfaces: a rendered email or receipt is a white document and a camera preview is black,
+     whatever the theme. */
+  --media-light: #ffffff;
+  --media-dark: #000000;
+}

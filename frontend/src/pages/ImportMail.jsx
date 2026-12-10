@@ -325,7 +325,7 @@ export default function ImportMail({ onChange }) {
               </div>
               <button
                 type="button"
-                className="inbox-link-btn inbox-link-btn--danger sync-cancel"
+                className="inbox-link-btn inbox-link-btn--negative sync-cancel"
                 disabled={cancelling === imp.id}
                 onClick={() => cancel(imp.id)}
               >

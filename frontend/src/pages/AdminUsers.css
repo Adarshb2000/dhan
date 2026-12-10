@@ -2,16 +2,16 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  font-size: var(--font-size-sm);
+  font-size: var(--fs-sm);
 }
 
 .admin-code {
   display: block;
   padding: var(--space-2) var(--space-3);
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  border: 1px solid var(--border-2);
   border-radius: var(--radius-sm);
-  font-size: var(--font-size-base);
+  font-size: var(--fs-base);
   word-break: break-all;
   user-select: all;
 }
@@ -38,7 +38,7 @@
   gap: var(--space-2);
   width: fit-content;
   margin-bottom: 0;
-  font-size: var(--font-size-sm);
+  font-size: var(--fs-sm);
 }
 
 /* The global input rule makes inputs full width; a checkbox must stay next to its label. */
@@ -60,7 +60,7 @@
 
 .admin-user {
   padding: var(--space-3);
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--border-1);
   border-radius: var(--radius-md);
   display: flex;
   flex-direction: column;
@@ -90,19 +90,19 @@
 }
 
 .admin-badge {
-  font-size: var(--font-size-xs);
+  font-size: var(--fs-xs);
   line-height: 1.4;
   white-space: nowrap;
   padding: 2px var(--space-2);
-  border-radius: var(--radius-full);
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-strong);
-  color: var(--text-secondary);
+  border-radius: var(--radius-pill);
+  background: var(--surface-2);
+  border: 1px solid var(--border-2);
+  color: var(--text-2);
 }
 
-.admin-badge--danger {
-  color: var(--danger);
-  border-color: var(--danger);
+.admin-badge--negative {
+  color: var(--negative);
+  border-color: var(--negative);
 }
 
 .admin-badge--warn {
@@ -118,15 +118,15 @@
 
 .admin-actions .btn {
   padding: var(--space-2) var(--space-3);
-  font-size: var(--font-size-sm);
+  font-size: var(--fs-sm);
 }
 
 .admin-danger {
-  color: var(--danger);
+  color: var(--negative);
 }
 
 .admin-danger-solid {
-  background: var(--danger);
+  background: var(--negative);
   box-shadow: none;
 }
 

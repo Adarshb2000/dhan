@@ -36,30 +36,30 @@
 
 .portfolio-stat__label {
   display: block;
-  font-size: var(--font-size-xs);
-  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  color: var(--text-3);
 }
 
 .portfolio-stat__value {
-  font-weight: 700;
-  font-size: var(--font-size-lg);
+  font-weight: var(--fw-bold);
+  font-size: var(--fs-lg);
 }
 
 .portfolio-summary__main .portfolio-stat__value {
-  font-size: var(--font-size-2xl);
+  font-size: var(--fs-2xl);
 }
 
 .positive {
-  color: var(--success);
+  color: var(--positive);
 }
 
 .negative {
-  color: var(--danger);
+  color: var(--negative);
 }
 
 .portfolio-snapshot {
-  font-size: var(--font-size-sm);
-  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  color: var(--text-2);
 }
 
 .portfolio-snapshot--old {
@@ -80,7 +80,7 @@
 }
 
 .holding__name {
-  font-weight: 600;
+  font-weight: var(--fw-bold);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -88,17 +88,17 @@
 }
 
 .holding__value {
-  font-weight: 700;
+  font-weight: var(--fw-bold);
   text-align: right;
 }
 
 .holding__meta {
-  font-size: var(--font-size-xs);
-  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  color: var(--text-3);
 }
 
 .holding__gain {
-  font-size: var(--font-size-xs);
+  font-size: var(--fs-xs);
   text-align: right;
 }
 
@@ -106,15 +106,15 @@
   display: inline-block;
   margin-left: var(--space-2);
   padding: 0 var(--space-2);
-  border-radius: var(--radius-full);
+  border-radius: var(--radius-pill);
   border: 1px solid var(--warning);
   color: var(--warning);
-  font-size: var(--font-size-xs);
+  font-size: var(--fs-xs);
 }
 
 .import-steps {
-  color: var(--text-secondary);
-  font-size: var(--font-size-sm);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
   padding-left: var(--space-5);
 }
 
@@ -127,21 +127,21 @@
 }
 
 .import-diff h3 {
-  font-size: var(--font-size-sm);
+  font-size: var(--fs-sm);
   margin-bottom: var(--space-1);
 }
 
 .import-diff ul {
   list-style: none;
-  font-size: var(--font-size-sm);
-  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  color: var(--text-2);
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
 }
 
 .import-warnings {
-  font-size: var(--font-size-xs);
+  font-size: var(--fs-xs);
   color: var(--warning);
 }
 
@@ -150,16 +150,16 @@
   flex-direction: column;
   gap: 2px;
   padding: var(--space-4);
-  color: var(--text-primary);
+  color: var(--text-1);
 }
 
 .invest-tile__value {
-  font-size: var(--font-size-xl);
-  font-weight: 700;
+  font-size: var(--fs-xl);
+  font-weight: var(--fw-bold);
 }
 
 .invest-tile__gain {
-  font-size: var(--font-size-sm);
+  font-size: var(--fs-sm);
 }
 
 .statements {
@@ -176,13 +176,13 @@
 }
 
 .statement__title {
-  font-weight: 700;
+  font-weight: var(--fw-bold);
 }
 
 .statement__meta,
 .statement__remember {
-  font-size: var(--font-size-xs);
-  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  color: var(--text-2);
 }
 
 .statement__remember {

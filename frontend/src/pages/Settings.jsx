@@ -1,13 +1,14 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { changeCredentials, countTransactions, updateProfile } from '../api/auth.js'
 import DocumentPasswords from '../components/settings/DocumentPasswords.jsx'
 import ResetDataModal from '../components/settings/ResetDataModal.jsx'
+import ThemePicker from '../components/settings/ThemePicker.jsx'
 import CurrencyPicker from '../components/ui/CurrencyPicker.jsx'
 import { useAuth } from '../context/AuthContext.jsx'
 import { useReviewCount } from '../context/ReviewCountContext.jsx'
 import { usePwa } from '../context/PwaContext.jsx'
-import { useTheme } from '../context/ThemeContext.jsx'
+import { MODES, useTheme } from '../context/ThemeContext.jsx'
 import { useToast } from '../context/ToastContext.jsx'
 import '../components/settings/Settings.css'
 
@@ -22,12 +23,13 @@ function Section({ title, children }) {
 
 export default function Settings() {
   const { user, updateUser, applySession, logout } = useAuth()
-  const { theme, toggle } = useTheme()
+  const { name: themeName, mode: themeMode, setChoice } = useTheme()
   const { canInstall, promptInstall, showIosHint, dismissIosHint } = usePwa()
   const toast = useToast()
   const navigate = useNavigate()
   const { refresh: refreshReviewCount } = useReviewCount()
   const [showReset, setShowReset] = useState(false)
+  const themeRequest = useRef(0)
 
   const [name, setName] = useState(user?.name || '')
   const [dob, setDob] = useState(user?.date_of_birth || '')
@@ -60,6 +62,20 @@ export default function Settings() {
       toast.fromError(err, 'Could not save profile.')
     } finally {
       setSavingProfile(false)
+    }
+  }
+
+  // Applies at once, then saves to the account so it follows the user to other devices.
+  // Only the answer to the LATEST change is used, so a slow reply to an earlier one cannot undo it.
+  async function chooseTheme(next) {
+    setChoice(next)
+    const mine = ++themeRequest.current
+    try {
+      const fresh = await updateProfile({ theme_name: next.name, theme_mode: next.mode })
+      if (mine === themeRequest.current) updateUser(fresh)
+    } catch (err) {
+      if (mine !== themeRequest.current) return
+      toast.fromError(err, 'Applied on this device, but could not be saved to your account.')
     }
   }
 
@@ -174,11 +190,33 @@ export default function Settings() {
       </Section>
 
       <Section title="Appearance">
-        <div className="settings-row">
-          <span>{theme === 'dark' ? 'Dark theme' : 'Light theme'}</span>
-          <button type="button" className="btn btn-ghost" onClick={toggle} aria-label="Toggle theme">
-            Switch to {theme === 'dark' ? 'light' : 'dark'}
-          </button>
+        <div className="appearance">
+          <div className="form-field">
+            <label id="set-theme-label">Theme</label>
+            <ThemePicker
+              value={themeName}
+              labelledBy="set-theme-label"
+              onChange={(id) => chooseTheme({ name: id, mode: themeMode })}
+            />
+          </div>
+          <div className="form-field">
+            <label id="set-mode-label">Mode</label>
+            <div className="segmented" role="radiogroup" aria-labelledby="set-mode-label">
+              {MODES.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={themeMode === m.id}
+                  className="segmented__option"
+                  onClick={() => chooseTheme({ name: themeName, mode: m.id })}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+            <p className="settings-hint">System follows your device and switches with it.</p>
+          </div>
         </div>
       </Section>
 

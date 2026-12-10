@@ -10,8 +10,8 @@
   align-items: center;
   justify-content: space-between;
   padding: 0 var(--space-4);
-  font-size: var(--font-size-sm);
-  font-weight: 600;
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-bold);
   opacity: 0;
 }
 
@@ -20,20 +20,20 @@
 }
 
 .swipe-row__bg-edit {
-  color: var(--accent-cyan);
+  color: var(--accent);
 }
 
 .swipe-row__bg-delete {
-  color: var(--danger);
+  color: var(--negative);
 }
 
 .swipe-row__content {
   position: relative;
   display: flex;
   align-items: center;
-  background: var(--bg-base);
+  background: var(--surface-1);
   touch-action: pan-y;
-  transition: transform 0.2s ease;
+  transition: transform var(--dur-fast) var(--ease);
 }
 
 .swipe-row__content--dragging {
@@ -64,19 +64,19 @@
 
 .swipe-row__btn {
   padding: var(--space-1) var(--space-2);
-  font-size: var(--font-size-xs);
-  color: var(--text-secondary);
-  border: 1px solid var(--border-subtle);
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+  border: 1px solid var(--border-1);
   border-radius: var(--radius-sm);
 }
 
 .swipe-row__btn:hover {
-  color: var(--text-primary);
-  border-color: var(--border-strong);
+  color: var(--text-1);
+  border-color: var(--border-2);
 }
 
-.swipe-row__btn--danger:hover {
-  color: var(--danger);
+.swipe-row__btn--negative:hover {
+  color: var(--negative);
 }
 
 @media (prefers-reduced-motion: reduce) {

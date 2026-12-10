@@ -23,24 +23,24 @@
 }
 
 .split-compare__label {
-  font-size: var(--font-size-xs);
-  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  color: var(--text-3);
 }
 
 .split-compare__value {
-  font-size: var(--font-size-xl);
-  font-weight: 700;
+  font-size: var(--fs-xl);
+  font-weight: var(--fw-bold);
 }
 
 .split-compare__projected {
-  font-size: var(--font-size-xs);
+  font-size: var(--fs-xs);
   color: var(--warning);
 }
 
 .split-compare__explain {
   grid-column: 1 / -1;
-  font-size: var(--font-size-xs);
-  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  color: var(--text-2);
 }
 
 .split-list {
@@ -53,7 +53,7 @@
   align-items: center;
   gap: var(--space-3);
   padding: var(--space-3) var(--space-4);
-  border-top: 1px solid var(--border-subtle);
+  border-top: 1px solid var(--border-1);
 }
 
 .split-item:first-child {
@@ -70,37 +70,37 @@
 }
 
 .split-item__name {
-  font-weight: 500;
+  font-weight: var(--fw-medium);
 }
 
 .split-item__meta {
-  font-size: var(--font-size-xs);
-  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  color: var(--text-3);
 }
 
 .split-item__amount {
-  font-weight: 600;
+  font-weight: var(--fw-bold);
 }
 
 .split-item__amount--owed_to_me {
-  color: var(--success);
+  color: var(--positive);
 }
 
 .split-item__amount--i_owe {
-  color: var(--danger);
+  color: var(--negative);
 }
 
 .split-item__remove {
   width: 28px;
   height: 28px;
   border-radius: var(--radius-sm);
-  color: var(--text-muted);
-  font-size: var(--font-size-lg);
+  color: var(--text-3);
+  font-size: var(--fs-lg);
 }
 
 .split-item__remove:hover {
-  color: var(--danger);
-  background: var(--bg-elevated);
+  color: var(--negative);
+  background: var(--surface-2);
 }
 
 .split-row {
@@ -119,14 +119,14 @@
 
 .split-row__error {
   margin-top: var(--space-1);
-  font-size: var(--font-size-xs);
-  color: var(--danger);
+  font-size: var(--fs-xs);
+  color: var(--negative);
 }
 
 .split-row__remove {
   align-self: flex-start;
   padding: var(--space-1) var(--space-3);
-  font-size: var(--font-size-sm);
+  font-size: var(--fs-sm);
 }
 
 .split-actions {
@@ -156,12 +156,12 @@
 
 .splits-totals__label {
   display: block;
-  font-size: var(--font-size-xs);
-  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  color: var(--text-3);
 }
 
 .splits-totals__value {
-  font-weight: 700;
+  font-weight: var(--fw-bold);
 }
 
 .person-list {
@@ -181,26 +181,26 @@
 
 .person-card__name {
   flex: 1;
-  font-weight: 600;
+  font-weight: var(--fw-bold);
 }
 
 .person-card__count {
-  font-size: var(--font-size-xs);
-  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  color: var(--text-3);
 }
 
 .person-card__net--pos {
-  color: var(--success);
-  font-weight: 700;
+  color: var(--positive);
+  font-weight: var(--fw-bold);
 }
 
 .person-card__net--neg {
-  color: var(--danger);
-  font-weight: 700;
+  color: var(--negative);
+  font-weight: var(--fw-bold);
 }
 
 .person-card__splits {
-  border-top: 1px solid var(--border-subtle);
+  border-top: 1px solid var(--border-1);
 }
 
 .person-split {
@@ -208,7 +208,7 @@
   align-items: center;
   gap: var(--space-3);
   padding: var(--space-3) var(--space-4);
-  border-top: 1px solid var(--border-subtle);
+  border-top: 1px solid var(--border-1);
 }
 
 .person-split:first-child {
@@ -225,20 +225,20 @@
 }
 
 .person-split__desc {
-  font-size: var(--font-size-sm);
+  font-size: var(--fs-sm);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .person-split__meta {
-  font-size: var(--font-size-xs);
-  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  color: var(--text-3);
 }
 
 .person-split__settle {
   padding: var(--space-1) var(--space-3);
-  font-size: var(--font-size-sm);
+  font-size: var(--fs-sm);
 }
 
 .settle-picker {

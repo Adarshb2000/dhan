@@ -35,7 +35,7 @@ export default function TagBadge({ tag, onEdit, onDelete, onConfirmDelete, confi
         <button type="button" className="tag-badge__action" onClick={() => onEdit(tag)} aria-label={`Edit ${tag.name}`}>
           ✎
         </button>
-        <button type="button" className="tag-badge__action tag-badge__action--danger" onClick={() => onDelete(tag)} aria-label={`Delete ${tag.name}`}>
+        <button type="button" className="tag-badge__action tag-badge__action--negative" onClick={() => onDelete(tag)} aria-label={`Delete ${tag.name}`}>
           ×
         </button>
       </div>

@@ -9,7 +9,7 @@
 }
 
 .settings-card__title {
-  font-size: var(--font-size-base);
+  font-size: var(--fs-base);
   margin-bottom: var(--space-3);
 }
 
@@ -20,13 +20,13 @@
 }
 
 .settings-email {
-  font-size: var(--font-size-sm);
-  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  color: var(--text-2);
 }
 
 .settings-hint {
-  font-size: var(--font-size-xs);
-  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  color: var(--text-2);
   margin-top: var(--space-1);
 }
 
@@ -36,11 +36,11 @@
   justify-content: space-between;
   gap: var(--space-3);
   padding: var(--space-2) 0;
-  font-size: var(--font-size-sm);
+  font-size: var(--fs-sm);
 }
 
 .settings-subtitle {
-  font-size: var(--font-size-sm);
+  font-size: var(--fs-sm);
   margin-top: var(--space-3);
 }
 
@@ -51,36 +51,206 @@
 }
 
 .settings-danger {
-  border-color: var(--danger);
+  border-color: var(--negative);
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
 }
 
 .settings-danger .settings-card__title {
-  color: var(--danger);
+  color: var(--negative);
   margin-bottom: 0;
 }
 
 .btn-danger {
-  background: var(--danger);
-  color: #fff;
+  background: var(--negative);
+  color: var(--negative-contrast);
   min-height: 44px;
 }
 
 .reset-list__title {
-  font-size: var(--font-size-sm);
+  font-size: var(--fs-sm);
   margin-bottom: var(--space-1);
 }
 
 .reset-list__title--goes {
-  color: var(--danger);
+  color: var(--negative);
 }
 
 .reset-list {
   margin: 0;
   padding-left: var(--space-5);
-  color: var(--text-secondary);
-  font-size: var(--font-size-sm);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
   line-height: 1.5;
+}
+
+/* Appearance: theme dropdown and the Light / Dark / System control */
+.appearance {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.theme-picker {
+  position: relative;
+}
+
+.theme-picker__button,
+.theme-picker__option {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  min-height: 44px;
+  padding: var(--space-2) var(--space-3);
+  text-align: left;
+}
+
+.theme-picker__button {
+  background: var(--surface-2);
+  border: 1px solid var(--border-input);
+  border-radius: var(--radius-md);
+  color: var(--text-1);
+}
+
+.theme-picker__button:hover {
+  border-color: var(--border-2);
+}
+
+.theme-picker__list {
+  position: absolute;
+  z-index: 60;
+  left: 0;
+  right: 0;
+  top: calc(100% + var(--space-1));
+  padding: var(--space-1);
+  list-style: none;
+  outline: none;
+}
+
+.theme-picker__option {
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+}
+
+.theme-picker__option--active {
+  background: var(--accent-soft);
+}
+
+.theme-picker__text {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+}
+
+.theme-picker__name {
+  font-weight: var(--fw-medium);
+  font-size: var(--fs-sm);
+}
+
+.theme-picker__hint {
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+}
+
+.theme-picker__chevron {
+  color: var(--text-2);
+}
+
+.theme-picker__check {
+  color: var(--accent);
+  font-weight: var(--fw-bold);
+}
+
+.theme-swatch {
+  display: inline-flex;
+  flex: none;
+  width: 48px;
+  height: 30px;
+  overflow: hidden;
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius-sm);
+}
+
+.theme-swatch__half {
+  position: relative;
+  flex: 1;
+}
+
+.theme-swatch__half--light {
+  background: var(--sw-light-bg);
+}
+
+.theme-swatch__half--dark {
+  background: var(--sw-dark-bg);
+}
+
+.theme-swatch__ink {
+  position: absolute;
+  left: 5px;
+  top: 7px;
+  width: 55%;
+  height: 2px;
+}
+
+.theme-swatch__half--light .theme-swatch__ink {
+  background: var(--sw-light-ink);
+}
+
+.theme-swatch__half--dark .theme-swatch__ink {
+  background: var(--sw-dark-ink);
+}
+
+.theme-swatch__dot {
+  position: absolute;
+  left: 5px;
+  bottom: 6px;
+  width: 9px;
+  height: 9px;
+  border-radius: var(--radius-pill);
+}
+
+.theme-swatch__half--light .theme-swatch__dot {
+  background: var(--sw-light-accent);
+}
+
+.theme-swatch__half--dark .theme-swatch__dot {
+  background: var(--sw-dark-accent);
+}
+
+.segmented {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: var(--space-1);
+  padding: var(--space-1);
+  background: var(--surface-2);
+  border: 1px solid var(--border-input);
+  border-radius: var(--radius-md);
+}
+
+.segmented__option {
+  min-height: 40px;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+  color: var(--text-2);
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+
+.segmented__option:hover {
+  color: var(--text-1);
+}
+
+.segmented__option[aria-checked='true'] {
+  background: var(--accent-fill);
+  color: var(--accent-contrast);
+}
+
+/* The open theme list must paint over the cards below it (a card with a blur or shadow is its own layer). */
+.settings-card:has(.theme-picker__list) {
+  position: relative;
+  z-index: 5;
 }

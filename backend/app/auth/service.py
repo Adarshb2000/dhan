@@ -256,6 +256,11 @@ async def update_profile(session: AsyncSession, user: User, data: ProfileUpdate)
             raise ProfileValidationError("date_of_birth must be a real date in the past")
         user.date_of_birth = dob
 
+    if "theme_name" in updates:
+        user.theme_name = updates["theme_name"]
+    if "theme_mode" in updates:
+        user.theme_mode = updates["theme_mode"]
+
     if "default_currency" in updates and updates["default_currency"] is not None:
         new_currency = updates["default_currency"].upper()
         if new_currency != user.default_currency:

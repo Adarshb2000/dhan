@@ -20,6 +20,10 @@ export function AuthProvider({ children }) {
     }
   })
   const [loading, setLoading] = useState(false)
+  // True once `user` came from the server in this page load (GET /auth/me, a sign-in, or a saved profile).
+  // The copy kept in localStorage can be stale (a theme chosen on another device since), so anything that
+  // acts on server-owned fields must wait for this.
+  const [userFresh, setUserFresh] = useState(false)
   // null until GET /auth/config answers; the sign-up link stays hidden meanwhile.
   const [allowSignup, setAllowSignup] = useState(null)
 
@@ -61,6 +65,7 @@ export function AuthProvider({ children }) {
     deleteMailKeys()
     setToken(null)
     setUser(null)
+    setUserFresh(false)
   }
 
   async function login(username, password) {
@@ -93,6 +98,7 @@ export function AuthProvider({ children }) {
   function updateUser(next) {
     localStorage.setItem(USER_KEY, JSON.stringify(next))
     setUser(next)
+    setUserFresh(true)
   }
 
   // `password` is the one the user just typed. It is used once, in memory, to unwrap the mail key in the
@@ -103,12 +109,14 @@ export function AuthProvider({ children }) {
     localStorage.setItem(USER_KEY, JSON.stringify(data.user))
     setToken(data.access_token)
     setUser(data.user)
+    setUserFresh(true)
   }
 
   const value = useMemo(
     () => ({
       token,
       user,
+      userFresh,
       loading,
       allowSignup,
       login,
@@ -121,7 +129,7 @@ export function AuthProvider({ children }) {
       isAuthenticated: Boolean(token),
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [token, user, loading, allowSignup],
+    [token, user, userFresh, loading, allowSignup],
   )
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>

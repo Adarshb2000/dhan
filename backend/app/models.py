@@ -93,6 +93,10 @@ class User(Base):
     defaults_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
     # Set when the Budgets page first tried to make starter budgets for this user (done once, never again).
     budgets_auto_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Phase 21. The look the user chose (allowed values: ThemeName / ThemeMode in app/auth/schemas.py). NULL = never chose:
+    # the app then shows Ledger in System mode. Stored here so the choice follows the user across devices.
+    theme_name: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    theme_mode: Mapped[str | None] = mapped_column(String(8), nullable=True)
 
     @property
     def setup_completed(self) -> bool:

@@ -153,7 +153,7 @@ function MessageView({ mailKey }) {
       <div className="inbox-actions">
         {confirmDelete ? (
           <>
-            <button type="button" className="inbox-link-btn inbox-link-btn--danger" onClick={remove}>
+            <button type="button" className="inbox-link-btn inbox-link-btn--negative" onClick={remove}>
               Confirm delete
             </button>
             <button type="button" className="inbox-link-btn" onClick={() => setConfirmDelete(false)}>
@@ -161,7 +161,7 @@ function MessageView({ mailKey }) {
             </button>
           </>
         ) : (
-          <button type="button" className="inbox-link-btn inbox-link-btn--danger" onClick={() => setConfirmDelete(true)}>
+          <button type="button" className="inbox-link-btn inbox-link-btn--negative" onClick={() => setConfirmDelete(true)}>
             Delete message
           </button>
         )}

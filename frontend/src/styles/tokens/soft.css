@@ -1,0 +1,146 @@
+/* SOFT. Rounded and friendly.
+   Intent: calm and approachable. Large radii, pastel lavender surfaces in light mode and muted pastels on
+   slate in dark mode, a rounded sans (Nunito) with Manrope for figures, long gentle shadows tinted with the
+   accent hue and slightly slower, springier motion. Nothing has a hard edge or a hard black.
+   Contrast (WCAG ratio, from scripts/check-contrast.mjs):
+     light  text-1 on page   13.3
+            text-3 on inset  4.8   violet on card 6.1   white on violet 6.1   amounts, worst 5.0
+     dark   text-1 on page   13.8
+            text-3 on inset  5.3   lilac on card 7.8   slate on lilac 8.8   amounts, worst 5.4 */
+
+:root[data-theme-name='soft'] {
+  --font-body: 'Nunito', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans', sans-serif;
+  --font-display: 'Nunito', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans', sans-serif;
+  --font-num: 'Manrope', 'Nunito', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+
+  --fs-xs: 12px;
+  --fs-sm: 14px;
+  --fs-base: 16px;
+  --fs-lg: 18px;
+  --fs-xl: 24px;
+  --fs-2xl: 32px;
+  --fs-3xl: 40px;
+  --fw-regular: 400;
+  --fw-medium: 600;
+  --fw-bold: 800;
+  --tracking-display: 0em;
+
+  --radius-sm: 12px;
+  --radius-md: 18px;
+  --radius-lg: 24px;
+  --radius-pill: 9999px;
+
+  --surface-blur: 0px;
+  --surface-backdrop: none;
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-fast: 180ms;
+  --dur-base: 300ms;
+  --auth-backdrop: none;
+  --focus-ring: 3px solid var(--accent);
+}
+
+:root[data-theme-name='soft'][data-mode='light'] {
+  color-scheme: light;
+  --surface-0: #f5f0fa;
+  --surface-1: #ffffff;
+  --surface-2: #ede6f6;
+  --surface-3: #ffffff;
+
+  --text-1: #2a2340;
+  --text-2: #504769;
+  --text-3: #685f84;
+
+  --accent: #6a4bc4;
+  --accent-fill: #6a4bc4;
+  --accent-contrast: #ffffff;
+  --accent-soft: rgba(106, 75, 196, 0.066);
+  --accent-text-fill: var(--accent); /* what .accent-text paints: the hero figure, "Paisa" in headings */
+
+  --positive: #266f4d;
+  --negative: #b2304c;
+  --warning: #85520a;
+  --info: #31639a;
+  --positive-soft: rgba(38, 111, 77, 0.066);
+  --negative-soft: rgba(178, 48, 76, 0.055);
+  --warning-soft: rgba(133, 82, 10, 0.066);
+  --info-soft: rgba(49, 99, 154, 0.055);
+  --negative-contrast: #ffffff;
+  --warning-contrast: #ffffff;
+
+  --border-1: rgba(106, 75, 196, 0.12);
+  --border-2: rgba(106, 75, 196, 0.26);
+  --border-input: #867f96; /* field outlines: 3:1 on every surface */
+
+  --shadow-1: 0 2px 8px rgba(106, 75, 196, 0.08);
+  --shadow-2: 0 10px 28px rgba(106, 75, 196, 0.12);
+  --shadow-3: 0 24px 56px rgba(60, 40, 120, 0.22);
+  --shadow-accent: 0 10px 22px -6px rgba(106, 75, 196, 0.5);
+
+  --chart-1: #6a4bc4;
+  --chart-2: #cf4a6e;
+  --chart-3: #1f7f8e;
+  --chart-4: #b36b0e;
+  --chart-5: #3b8d5d;
+  --chart-6: #3a72c4;
+  --chart-7: #a24fb5;
+  --chart-8: #c4553a;
+  --chart-other: #8a82a0;
+  --chart-grid: rgba(106, 75, 196, 0.12);
+
+  --scrim: rgba(42, 35, 64, 0.5);
+  --scrim-soft: rgba(42, 35, 64, 0.28);
+  --scrim-strong: rgba(42, 35, 64, 0.8);
+}
+
+:root[data-theme-name='soft'][data-mode='dark'] {
+  color-scheme: dark;
+  --surface-0: #1c202c;
+  --surface-1: #252a3a;
+  --surface-2: #2e3447;
+  --surface-3: #373e54;
+
+  --text-1: #ecebf7;
+  --text-2: #bcbcd3;
+  --text-3: #a8a8c2;
+
+  --accent: #c4b6f9;
+  --accent-fill: #c4b6f9;
+  --accent-contrast: #1c202c;
+  --accent-soft: rgba(196, 182, 249, 0.088);
+  --accent-text-fill: var(--accent); /* what .accent-text paints: the hero figure, "Paisa" in headings */
+
+  --positive: #8fd6b2;
+  --negative: #f2a2b4;
+  --warning: #f0cb8c;
+  --info: #9fc6f0;
+  --positive-soft: rgba(143, 214, 178, 0.077);
+  --negative-soft: rgba(242, 162, 180, 0.077);
+  --warning-soft: rgba(240, 203, 140, 0.077);
+  --info-soft: rgba(159, 198, 240, 0.077);
+  --negative-contrast: #1c202c;
+  --warning-contrast: #1c202c;
+
+  --border-1: rgba(255, 255, 255, 0.07);
+  --border-2: rgba(255, 255, 255, 0.16);
+  --border-input: #898c9b; /* field outlines: 3:1 on every surface */
+
+  --shadow-1: 0 2px 10px rgba(6, 8, 18, 0.3);
+  --shadow-2: 0 10px 28px rgba(6, 8, 18, 0.4);
+  --shadow-3: 0 24px 56px rgba(6, 8, 18, 0.55);
+  --shadow-accent: 0 10px 22px -6px rgba(196, 182, 249, 0.4);
+
+  --chart-1: #b8a7f7;
+  --chart-2: #f2a2b4;
+  --chart-3: #8fd6b2;
+  --chart-4: #f0cb8c;
+  --chart-5: #9fc6f0;
+  --chart-6: #e9a8e0;
+  --chart-7: #8fd6d6;
+  --chart-8: #f5b997;
+  --chart-other: #8b8fa8;
+  --chart-grid: rgba(255, 255, 255, 0.09);
+
+  --scrim: rgba(10, 12, 24, 0.68);
+  --scrim-soft: rgba(10, 12, 24, 0.42);
+  --scrim-strong: rgba(10, 12, 24, 0.88);
+}

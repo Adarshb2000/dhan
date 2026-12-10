@@ -1,122 +1,9 @@
 /* ============================================================
-   Paisa Design System — dark glassmorphism, vanilla CSS only
-   Tokens per docs/plan/00-architecture.md §Design System
+   Paisa base styles, vanilla CSS only.
+   Every colour, font, radius, shadow and motion value comes from the theme tokens in
+   src/styles/tokens/ (see src/styles/theme.css). Nothing in this file or any component
+   stylesheet may contain a colour literal; frontend/scripts/check-tokens.mjs enforces that.
    ============================================================ */
-
-:root {
-  /* Palette */
-  --bg-deep: #0a0a0f;
-  --bg-base: #12121a;
-  --bg-elevated: #1a1a2e;
-  --bg-glass: rgba(26, 26, 46, 0.55);
-
-  --text-primary: #f5f5fa;
-  --text-secondary: #a3a3b5;
-  --text-muted: #6b6b7d;
-
-  /* Accent gradient: cyan -> purple */
-  --accent-cyan: #22d3ee;
-  --accent-purple: #a78bfa;
-  --accent-gradient: linear-gradient(135deg, #22d3ee 0%, #a78bfa 100%);
-
-  /* Semantic */
-  --success: #2ecc71;
-  --danger: #e74c3c;
-  --warning: #f7dc6f;
-
-  /* Borders */
-  --border-subtle: rgba(255, 255, 255, 0.08);
-  --border-strong: rgba(255, 255, 255, 0.14);
-
-  /* Spacing scale */
-  --space-1: 4px;
-  --space-2: 8px;
-  --space-3: 12px;
-  --space-4: 16px;
-  --space-5: 20px;
-  --space-6: 24px;
-  --space-8: 32px;
-  --space-10: 40px;
-  --space-12: 48px;
-
-  /* Radius */
-  --radius-sm: 8px;
-  --radius-md: 12px;
-  --radius-lg: 16px;
-  --radius-xl: 24px;
-  --radius-full: 9999px;
-
-  /* Shadows */
-  --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.3);
-  --shadow-md: 0 6px 20px rgba(0, 0, 0, 0.4);
-  --shadow-lg: 0 12px 40px rgba(0, 0, 0, 0.5);
-
-  /* Typography */
-  --font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-  --font-size-xs: 12px;
-  --font-size-sm: 14px;
-  --font-size-base: 16px;
-  --font-size-lg: 18px;
-  --font-size-xl: 22px;
-  --font-size-2xl: 28px;
-  --font-size-3xl: 36px;
-
-  /* Layout */
-  --bottom-nav-height: 64px;
-  /* Global quick-actions toggle sits here; page-level FABs stack above it. */
-  --fab-size: 56px;
-  --fab-offset-bottom: calc(var(--bottom-nav-height) + env(safe-area-inset-bottom) + var(--space-4));
-  --fab-stack-bottom: calc(var(--fab-offset-bottom) + var(--fab-size) + var(--space-3));
-  --page-max-width: 480px;
-
-  /* Chart palette (categorical; readable on dark and light surfaces) */
-  --chart-1: #22d3ee;
-  --chart-2: #a78bfa;
-  --chart-3: #f472b6;
-  --chart-4: #fbbf24;
-  --chart-5: #34d399;
-  --chart-6: #60a5fa;
-  --chart-other: #8b8ba0;
-  --chart-grid: rgba(255, 255, 255, 0.08);
-  --glass-strong-bg: rgba(26, 26, 46, 0.75);
-}
-
-/* Light theme: token overrides only. Toggled from Settings via ThemeContext. */
-:root[data-theme='light'] {
-  --bg-deep: #f4f4fb;
-  --bg-base: #ffffff;
-  --bg-elevated: #ececf6;
-  --bg-glass: rgba(255, 255, 255, 0.8);
-  --glass-strong-bg: rgba(255, 255, 255, 0.92);
-
-  --text-primary: #14141f;
-  --text-secondary: #4a4a60;
-  --text-muted: #6b6b80;
-
-  --accent-cyan: #0891b2;
-  --accent-purple: #7c3aed;
-  --accent-gradient: linear-gradient(135deg, #0891b2 0%, #7c3aed 100%);
-
-  --success: #15803d;
-  --danger: #c0392b;
-  --warning: #b7791f;
-
-  --border-subtle: rgba(0, 0, 0, 0.1);
-  --border-strong: rgba(0, 0, 0, 0.18);
-
-  --shadow-sm: 0 2px 8px rgba(20, 20, 60, 0.08);
-  --shadow-md: 0 6px 20px rgba(20, 20, 60, 0.1);
-  --shadow-lg: 0 12px 40px rgba(20, 20, 60, 0.14);
-
-  --chart-1: #0891b2;
-  --chart-2: #7c3aed;
-  --chart-3: #db2777;
-  --chart-4: #b45309;
-  --chart-5: #059669;
-  --chart-6: #2563eb;
-  --chart-other: #6b7280;
-  --chart-grid: rgba(0, 0, 0, 0.1);
-}
 
 /* ---------- Reset & base ---------- */
 *,
@@ -133,11 +20,11 @@ body {
 }
 
 body {
-  font-family: var(--font-family);
-  font-size: var(--font-size-base);
+  font-family: var(--font-body);
+  font-size: var(--fs-base);
   line-height: 1.5;
-  color: var(--text-primary);
-  background: var(--bg-deep);
+  color: var(--text-1);
+  background: var(--surface-0);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   overscroll-behavior-y: none;
@@ -148,7 +35,7 @@ body {
 }
 
 a {
-  color: var(--accent-cyan);
+  color: var(--accent);
   text-decoration: none;
 }
 
@@ -163,25 +50,31 @@ button {
 input,
 select {
   font-family: inherit;
-  font-size: var(--font-size-base);
-  color: var(--text-primary);
+  font-size: var(--fs-base);
+  color: var(--text-1);
   width: 100%;
   padding: var(--space-3) var(--space-4);
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-subtle);
+  background: var(--surface-2);
+  border: 1px solid var(--border-input);
   border-radius: var(--radius-md);
   outline: none;
-  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+  transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
 }
 
 input:focus,
 select:focus {
-  border-color: var(--accent-cyan);
-  box-shadow: 0 0 0 3px rgba(34, 211, 238, 0.15);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+/* One keyboard focus ring for everything focusable, from the theme's --focus-ring. */
+:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
 }
 
 input::placeholder {
-  color: var(--text-muted);
+  color: var(--text-3);
 }
 
 /* Checkboxes and radios keep their natural size; the full-width rule above is for text fields. */
@@ -195,56 +88,92 @@ input[type='radio'] {
 
 label {
   display: block;
-  font-size: var(--font-size-sm);
-  font-weight: 500;
-  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+  color: var(--text-2);
   margin-bottom: var(--space-2);
 }
 
 h1,
 h2,
-h3 {
+h3,
+.section-title {
+  font-family: var(--font-display);
+  letter-spacing: var(--tracking-display);
   line-height: 1.2;
-  font-weight: 700;
+  font-weight: var(--fw-bold);
+}
+
+/* Money is set in the theme's figure font with tabular figures so columns of amounts line up.
+   (Phase 21.3 replaces this list with one shared amount class.) */
+.hero__value,
+.account-chip__balance,
+.account-card__balance,
+.account-hero__balance,
+.accounts-header__total,
+.recent__amount,
+.recent-row__amount,
+.transaction-row__amount,
+.txn-detail__amount,
+.component-row__amount,
+.statement-table__amount,
+.donut__center-value,
+.donut__amt,
+.holding__value,
+.portfolio-stat__value,
+.invest-tile__value,
+.budget-card__spent,
+.budget-card__amounts,
+.budget-progress__value,
+.suggest-row__amount,
+.review-card__amount,
+.split-compare__value,
+.split-item__amount,
+.splits-totals__value,
+.person-card__net--pos,
+.person-card__net--neg,
+.category-node__spent {
+  font-family: var(--font-num);
+  font-variant-numeric: tabular-nums lining-nums;
 }
 
 /* ---------- Utility classes ---------- */
 
 .glass {
-  background: var(--bg-glass);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  border: 1px solid var(--border-subtle);
+  background: var(--surface-1);
+  backdrop-filter: var(--surface-backdrop);
+  -webkit-backdrop-filter: var(--surface-backdrop);
+  border: 1px solid var(--border-1);
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-md);
+  box-shadow: var(--shadow-2);
 }
 
 .glass-strong {
-  background: var(--glass-strong-bg);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
-  border: 1px solid var(--border-strong);
+  background: var(--surface-3);
+  backdrop-filter: var(--surface-backdrop);
+  -webkit-backdrop-filter: var(--surface-backdrop);
+  border: 1px solid var(--border-2);
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-lg);
+  box-shadow: var(--shadow-3);
 }
 
 .accent-text {
-  background: var(--accent-gradient);
+  background: var(--accent-text-fill);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
 }
 
 .accent-gradient-bg {
-  background: var(--accent-gradient);
+  background: var(--accent-fill);
 }
 
 .gradient-border {
   position: relative;
   border: 1px solid transparent;
   background:
-    linear-gradient(var(--bg-elevated), var(--bg-elevated)) padding-box,
-    var(--accent-gradient) border-box;
+    linear-gradient(var(--surface-2), var(--surface-2)) padding-box,
+    var(--accent-fill) border-box;
 }
 
 .page-container {
@@ -253,7 +182,7 @@ h3 {
   padding: var(--space-6) var(--space-4) calc(var(--bottom-nav-height) + var(--space-8));
   /* Page transition: CSS-only, reuses the slide-up token on every route mount.
      Inside the app shell the directional .route-view animation replaces it. */
-  animation: slide-up 0.35s cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: slide-up var(--dur-base) var(--ease) both;
 }
 
 /* ---------- Directional page transitions (forward/back) ---------- */
@@ -268,11 +197,11 @@ h3 {
 /* `backwards` fill only: no lingering transform after the animation ends, so
    position: fixed children (modals, FABs) are not trapped in a containing block. */
 .route-view--forward {
-  animation: route-in-forward 0.28s cubic-bezier(0.16, 1, 0.3, 1) backwards;
+  animation: route-in-forward var(--dur-base) var(--ease) backwards;
 }
 
 .route-view--back {
-  animation: route-in-back 0.28s cubic-bezier(0.16, 1, 0.3, 1) backwards;
+  animation: route-in-back var(--dur-base) var(--ease) backwards;
 }
 
 @keyframes route-in-forward {
@@ -290,8 +219,8 @@ h3 {
 }
 
 .section-title {
-  font-size: var(--font-size-lg);
-  font-weight: 700;
+  font-size: var(--fs-lg);
+  font-weight: var(--fw-bold);
   margin-bottom: var(--space-4);
 }
 
@@ -304,9 +233,9 @@ h3 {
   gap: var(--space-2);
   padding: var(--space-3) var(--space-6);
   border-radius: var(--radius-md);
-  font-size: var(--font-size-base);
-  font-weight: 600;
-  transition: transform 0.15s ease, box-shadow 0.2s ease, opacity 0.2s ease;
+  font-size: var(--fs-base);
+  font-weight: var(--fw-bold);
+  transition: transform var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease), opacity var(--dur-fast) var(--ease);
 }
 
 .btn:active {
@@ -314,19 +243,20 @@ h3 {
 }
 
 .btn-primary {
-  background: var(--accent-gradient);
-  color: #fff;
-  box-shadow: 0 4px 16px rgba(34, 211, 238, 0.3);
+  background: var(--accent-fill);
+  color: var(--accent-contrast);
+  box-shadow: var(--shadow-accent);
 }
 
 .btn-primary:hover {
-  box-shadow: 0 6px 24px rgba(167, 139, 250, 0.4);
+  box-shadow: var(--shadow-accent);
+  filter: brightness(1.06);
 }
 
 .btn-ghost {
-  background: var(--bg-elevated);
-  color: var(--text-primary);
-  border: 1px solid var(--border-subtle);
+  background: var(--surface-2);
+  color: var(--text-1);
+  border: 1px solid var(--border-1);
 }
 
 .btn-block {
@@ -376,11 +306,11 @@ h3 {
 }
 
 .animate-slide-up {
-  animation: slide-up 0.35s cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: slide-up var(--dur-base) var(--ease) both;
 }
 
 .animate-scale-in {
-  animation: scale-in 0.3s cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: scale-in var(--dur-base) var(--ease) both;
 }
 
 /* Respect reduced motion everywhere: animations/transitions collapse to instant. */

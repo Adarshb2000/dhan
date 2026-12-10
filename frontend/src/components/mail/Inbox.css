@@ -12,21 +12,21 @@
 }
 
 .inbox-note {
-  color: var(--text-secondary);
-  font-size: var(--font-size-sm);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
 }
 
 .inbox-note--error,
 .inbox-error {
-  color: var(--danger);
+  color: var(--negative);
 }
 
 .inbox-error {
-  background: rgba(231, 76, 60, 0.12);
-  border: 1px solid rgba(231, 76, 60, 0.35);
+  background: var(--negative-soft);
+  border: 1px solid color-mix(in srgb, var(--negative) 35%, transparent);
   padding: var(--space-3) var(--space-4);
   border-radius: var(--radius-md);
-  font-size: var(--font-size-sm);
+  font-size: var(--fs-sm);
 }
 
 .inbox-card {
@@ -39,13 +39,13 @@
 }
 
 .inbox-card__title {
-  font-size: var(--font-size-lg);
+  font-size: var(--fs-lg);
 }
 
 .inbox-card p,
 .inbox-card li {
-  color: var(--text-secondary);
-  font-size: var(--font-size-sm);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
   line-height: 1.5;
 }
 
@@ -58,14 +58,14 @@
 }
 
 .inbox-card--highlight {
-  border: 1px solid var(--accent-cyan);
+  border: 1px solid var(--accent);
 }
 
 .inbox-code {
   font-size: 32px;
-  font-weight: 700;
+  font-weight: var(--fw-bold);
   letter-spacing: 0.12em;
-  color: var(--text-primary);
+  color: var(--text-1);
   word-break: break-all;
 }
 
@@ -80,7 +80,7 @@
 .inbox-header .btn {
   width: auto;
   padding: var(--space-2) var(--space-4);
-  font-size: var(--font-size-sm);
+  font-size: var(--fs-sm);
 }
 
 .inbox-list {
@@ -101,23 +101,23 @@
 }
 
 .inbox-row__from {
-  font-weight: 600;
-  font-size: var(--font-size-sm);
+  font-weight: var(--fw-bold);
+  font-size: var(--fs-sm);
 }
 
 .inbox-row__subject {
-  color: var(--text-primary);
+  color: var(--text-1);
   text-decoration: none;
 }
 
 .inbox-row__meta {
-  color: var(--text-muted);
-  font-size: var(--font-size-xs);
+  color: var(--text-3);
+  font-size: var(--fs-xs);
 }
 
 .inbox-row__locked {
   color: var(--warning);
-  font-size: var(--font-size-sm);
+  font-size: var(--fs-sm);
 }
 
 .inbox-row__foot {
@@ -132,30 +132,30 @@
   display: inline-block;
   max-width: 100%;
   padding: 2px var(--space-3);
-  border-radius: var(--radius-full);
-  border: 1px solid var(--border-strong);
-  font-size: var(--font-size-xs);
-  color: var(--text-secondary);
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-2);
+  font-size: var(--fs-xs);
+  color: var(--text-2);
   text-decoration: none;
 }
 
 a.inbox-chip {
-  color: var(--accent-cyan);
-  border-color: var(--accent-cyan);
+  color: var(--accent);
+  border-color: var(--accent);
 }
 
 .inbox-link-btn {
   background: none;
   border: 0;
   padding: var(--space-2);
-  color: var(--text-secondary);
-  font-size: var(--font-size-xs);
+  color: var(--text-2);
+  font-size: var(--fs-xs);
   cursor: pointer;
   text-decoration: underline;
 }
 
-.inbox-link-btn--danger {
-  color: var(--danger);
+.inbox-link-btn--negative {
+  color: var(--negative);
 }
 
 .inbox-danger {
@@ -183,12 +183,12 @@ a.inbox-chip {
   display: grid;
   grid-template-columns: auto 1fr;
   gap: var(--space-1) var(--space-3);
-  font-size: var(--font-size-sm);
+  font-size: var(--fs-sm);
   margin: 0;
 }
 
 .inbox-headers dt {
-  color: var(--text-muted);
+  color: var(--text-3);
 }
 
 .inbox-headers dd {
@@ -201,16 +201,16 @@ a.inbox-chip {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font-family: inherit;
-  font-size: var(--font-size-sm);
+  font-size: var(--fs-sm);
   line-height: 1.5;
 }
 
 .inbox-frame {
   width: 100%;
   height: 60vh;
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--border-1);
   border-radius: var(--radius-md);
-  background: #fff;
+  background: var(--media-light);
 }
 
 .inbox-attachments {
@@ -233,10 +233,10 @@ a.inbox-chip {
 .inbox-query {
   display: block;
   padding: var(--space-3);
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  border: 1px solid var(--border-2);
   border-radius: var(--radius-sm);
-  font-size: var(--font-size-xs);
+  font-size: var(--fs-xs);
   max-height: 120px;
   overflow: auto;
   overflow-wrap: anywhere;
@@ -248,27 +248,27 @@ a.inbox-chip {
   flex-wrap: wrap;
   gap: var(--space-2) var(--space-4);
   margin: 0;
-  color: var(--text-primary);
-  font-size: var(--font-size-sm);
+  color: var(--text-1);
+  font-size: var(--fs-sm);
 }
 
 .import-reasons {
   margin: 0;
   padding-left: var(--space-5);
-  color: var(--text-secondary);
-  font-size: var(--font-size-xs);
+  color: var(--text-2);
+  font-size: var(--fs-xs);
 }
 
 .inbox-note-list {
   margin: 0 0 var(--space-5);
   padding-left: var(--space-5);
-  color: var(--text-secondary);
-  font-size: var(--font-size-sm);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
   line-height: 1.5;
 }
 
 .inbox-chip--import {
   margin-left: var(--space-2);
-  color: var(--accent-cyan);
-  border-color: var(--accent-cyan);
+  color: var(--accent);
+  border-color: var(--accent);
 }

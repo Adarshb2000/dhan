@@ -1,0 +1,147 @@
+/* FINTECH. Near-black with one signature colour.
+   Intent: a trading-app feel. Everything is quiet and near-black except electric lime, which is the only
+   saturated colour on a screen (buttons, active states, the one number that matters). Heavy grotesk display
+   type (Inter Tight), big figures, medium radius, soft elevation in light mode and a faint lime glow on the
+   primary action. Light mode keeps lime as the button fill but darkens it to olive when it is used as text.
+   Contrast (WCAG ratio, from scripts/check-contrast.mjs):
+     dark   text-1 on base   18.4
+            text-3 on raised 5.6   lime on card 14.6   black on lime 15.5   amounts, worst 5.5
+     light  text-1 on base   17.8
+            text-3 on raised 5.5   olive on card 7.1   black on lime 15.5   amounts, worst 4.9 */
+
+:root[data-theme-name='fintech'] {
+  --font-body: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans', sans-serif;
+  --font-display: 'Inter Tight', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-num: 'Inter Tight', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+
+  --fs-xs: 12px;
+  --fs-sm: 14px;
+  --fs-base: 16px;
+  --fs-lg: 18px;
+  --fs-xl: 24px;
+  --fs-2xl: 34px;
+  --fs-3xl: 48px;
+  --fw-regular: 400;
+  --fw-medium: 500;
+  --fw-bold: 700;
+  --tracking-display: -0.025em;
+
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 18px;
+  --radius-pill: 9999px;
+
+  --surface-blur: 0px;
+  --surface-backdrop: none;
+  --ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --dur-fast: 140ms;
+  --dur-base: 240ms;
+  --auth-backdrop: none;
+  --focus-ring: 2px solid var(--accent);
+}
+
+:root[data-theme-name='fintech'][data-mode='dark'] {
+  color-scheme: dark;
+  --surface-0: #09090b;
+  --surface-1: #121215;
+  --surface-2: #1b1b20;
+  --surface-3: #25252b;
+
+  --text-1: #f6f6f7;
+  --text-2: #b8b8c2;
+  --text-3: #92929e;
+
+  --accent: #c6f432; /* electric lime */
+  --accent-fill: #c6f432;
+  --accent-contrast: #09090b;
+  --accent-soft: rgba(198, 244, 50, 0.077);
+  --accent-text-fill: var(--accent); /* what .accent-text paints: the hero figure, "Paisa" in headings */
+
+  --positive: #34d399;
+  --negative: #ff6b7a;
+  --warning: #ffb84d;
+  --info: #7aa8ff;
+  --positive-soft: rgba(52, 211, 153, 0.077);
+  --negative-soft: rgba(255, 107, 122, 0.077);
+  --warning-soft: rgba(255, 184, 77, 0.077);
+  --info-soft: rgba(122, 168, 255, 0.077);
+  --negative-contrast: #09090b;
+  --warning-contrast: #09090b;
+
+  --border-1: rgba(255, 255, 255, 0.08);
+  --border-2: rgba(255, 255, 255, 0.18);
+  --border-input: #737376; /* field outlines: 3:1 on every surface */
+
+  --shadow-1: none;
+  --shadow-2: 0 8px 24px rgba(0, 0, 0, 0.45);
+  --shadow-3: 0 24px 56px rgba(0, 0, 0, 0.65);
+  --shadow-accent: 0 6px 24px -6px rgba(198, 244, 50, 0.45);
+
+  --chart-1: #c6f432;
+  --chart-2: #7aa8ff;
+  --chart-3: #ff6b7a;
+  --chart-4: #ffb84d;
+  --chart-5: #34d399;
+  --chart-6: #c084fc;
+  --chart-7: #22d3ee;
+  --chart-8: #fb923c;
+  --chart-other: #7a7a88;
+  --chart-grid: rgba(255, 255, 255, 0.08);
+
+  --scrim: rgba(0, 0, 0, 0.72);
+  --scrim-soft: rgba(0, 0, 0, 0.45);
+  --scrim-strong: rgba(0, 0, 0, 0.9);
+}
+
+:root[data-theme-name='fintech'][data-mode='light'] {
+  color-scheme: light;
+  --surface-0: #f2f3f5;
+  --surface-1: #ffffff;
+  --surface-2: #eaecef;
+  --surface-3: #ffffff;
+
+  --text-1: #0a0a0c;
+  --text-2: #43454d;
+  --text-3: #5b5e68;
+
+  --accent: #3f6212; /* lime, darkened enough to read as text */
+  --accent-fill: #c6f432; /* lime, as a fill with black text on it */
+  --accent-contrast: #09090b;
+  --accent-soft: rgba(198, 244, 50, 0.165);
+  --accent-text-fill: var(--accent); /* what .accent-text paints: the hero figure, "Paisa" in headings */
+
+  --positive: #09703f;
+  --negative: #c4213a;
+  --warning: #8a5300;
+  --info: #2150c8;
+  --positive-soft: rgba(9, 112, 63, 0.055);
+  --negative-soft: rgba(196, 33, 58, 0.044);
+  --warning-soft: rgba(138, 83, 0, 0.055);
+  --info-soft: rgba(33, 80, 200, 0.044);
+  --negative-contrast: #ffffff;
+  --warning-contrast: #ffffff;
+
+  --border-1: rgba(10, 10, 12, 0.09);
+  --border-2: rgba(10, 10, 12, 0.2);
+  --border-input: #838487; /* field outlines: 3:1 on every surface */
+
+  --shadow-1: 0 1px 2px rgba(10, 10, 12, 0.06);
+  --shadow-2: 0 4px 16px rgba(10, 10, 12, 0.08);
+  --shadow-3: 0 18px 44px rgba(10, 10, 12, 0.18);
+  --shadow-accent: 0 4px 14px -2px rgba(100, 140, 0, 0.35);
+
+  --chart-1: #4d7c0f;
+  --chart-2: #2150c8;
+  --chart-3: #c4213a;
+  --chart-4: #b45309;
+  --chart-5: #0b7a4b;
+  --chart-6: #7c3aed;
+  --chart-7: #0e7490;
+  --chart-8: #c2410c;
+  --chart-other: #6b6e78;
+  --chart-grid: rgba(10, 10, 12, 0.1);
+
+  --scrim: rgba(10, 10, 12, 0.55);
+  --scrim-soft: rgba(10, 10, 12, 0.3);
+  --scrim-strong: rgba(10, 10, 12, 0.82);
+}

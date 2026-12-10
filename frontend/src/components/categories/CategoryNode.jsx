@@ -102,7 +102,7 @@ export default function CategoryNode({
             ✎
           </button>
           {!isRoot && (
-            <button type="button" className="category-node__action category-node__action--danger" onClick={() => onDelete(node)} aria-label={`Delete ${node.name}`}>
+            <button type="button" className="category-node__action category-node__action--negative" onClick={() => onDelete(node)} aria-label={`Delete ${node.name}`}>
               ×
             </button>
           )}

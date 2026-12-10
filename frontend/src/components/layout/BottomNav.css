@@ -24,33 +24,33 @@
   align-items: center;
   justify-content: center;
   gap: 2px;
-  color: var(--text-muted);
+  color: var(--text-3);
   font-size: 11px;
-  transition: color 0.2s ease;
+  transition: color var(--dur-fast) var(--ease);
   -webkit-tap-highlight-color: transparent;
 }
 
 .bottom-nav__icon {
-  font-size: var(--font-size-lg);
+  font-size: var(--fs-lg);
   line-height: 1;
-  transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1), color 0.2s ease;
+  transition: transform var(--dur-base) var(--ease), color var(--dur-fast) var(--ease);
 }
 
 .bottom-nav__tab--active {
-  color: var(--accent-cyan);
+  color: var(--accent);
 }
 
 .bottom-nav__tab--active .bottom-nav__icon {
   transform: translateY(-3px) scale(1.15);
-  background: var(--accent-gradient);
+  background: var(--accent-text-fill);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
 }
 
 .bottom-nav__tab--active .bottom-nav__label {
-  font-weight: 600;
-  color: var(--text-primary);
+  font-weight: var(--fw-bold);
+  color: var(--text-1);
 }
 
 .bottom-nav__icon {

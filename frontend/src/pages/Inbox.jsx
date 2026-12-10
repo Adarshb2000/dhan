@@ -173,7 +173,7 @@ function InboxList({ mailKey }) {
               </button>
             </div>
           ) : (
-            <button type="button" className="inbox-link-btn inbox-link-btn--danger" onClick={() => setShowDeleteAll(true)}>
+            <button type="button" className="inbox-link-btn inbox-link-btn--negative" onClick={() => setShowDeleteAll(true)}>
               Delete all messages
             </button>
           )}
@@ -240,7 +240,7 @@ function MessageRow({ item, meta, confirming, onAskDelete, onCancel, onDelete })
         )}
         {confirming ? (
           <span className="inbox-actions">
-            <button type="button" className="inbox-link-btn inbox-link-btn--danger" onClick={onDelete}>
+            <button type="button" className="inbox-link-btn inbox-link-btn--negative" onClick={onDelete}>
               Confirm delete
             </button>
             <button type="button" className="inbox-link-btn" onClick={onCancel}>

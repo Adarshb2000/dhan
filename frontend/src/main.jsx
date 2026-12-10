@@ -4,8 +4,10 @@ import { BrowserRouter } from 'react-router-dom'
 import App from './App.jsx'
 import { AuthProvider } from './context/AuthContext.jsx'
 import { ThemeProvider } from './context/ThemeContext.jsx'
+import ThemeSync from './context/ThemeSync.jsx'
 import { ToastProvider } from './context/ToastContext.jsx'
 import { PwaProvider } from './context/PwaContext.jsx'
+import './styles/theme.css'
 import './index.css'
 
 createRoot(document.getElementById('root')).render(
@@ -15,6 +17,7 @@ createRoot(document.getElementById('root')).render(
         <PwaProvider>
           <ToastProvider>
             <AuthProvider>
+              <ThemeSync />
               <App />
             </AuthProvider>
           </ToastProvider>

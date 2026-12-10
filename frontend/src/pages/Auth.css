@@ -4,10 +4,7 @@
   align-items: center;
   justify-content: center;
   padding: var(--space-6) var(--space-4);
-  background:
-    radial-gradient(1200px 600px at 20% -10%, rgba(34, 211, 238, 0.12), transparent 60%),
-    radial-gradient(1000px 500px at 90% 110%, rgba(167, 139, 250, 0.14), transparent 60%),
-    var(--bg-deep);
+  background: var(--auth-backdrop), var(--surface-0);
 }
 
 .auth-card {
@@ -26,38 +23,38 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: var(--font-size-3xl);
-  font-weight: 800;
-  color: #fff;
+  font-size: var(--fs-3xl);
+  font-weight: var(--fw-bold);
+  color: var(--accent-contrast);
   margin-bottom: var(--space-2);
-  box-shadow: var(--shadow-lg);
+  box-shadow: var(--shadow-3);
 }
 
 .auth-title {
-  font-size: var(--font-size-2xl);
-  font-weight: 800;
+  font-size: var(--fs-2xl);
+  font-weight: var(--fw-bold);
 }
 
 .auth-subtitle {
-  color: var(--text-secondary);
+  color: var(--text-2);
   margin-bottom: var(--space-4);
 }
 
 .auth-error {
-  background: rgba(231, 76, 60, 0.12);
-  border: 1px solid rgba(231, 76, 60, 0.35);
-  color: var(--danger);
+  background: var(--negative-soft);
+  border: 1px solid color-mix(in srgb, var(--negative) 35%, transparent);
+  color: var(--negative);
   padding: var(--space-3) var(--space-4);
   border-radius: var(--radius-md);
-  font-size: var(--font-size-sm);
-  animation: scale-in 0.2s ease both;
+  font-size: var(--fs-sm);
+  animation: scale-in var(--dur-fast) var(--ease) both;
 }
 
 .auth-switch {
   margin-top: var(--space-4);
   text-align: center;
-  color: var(--text-secondary);
-  font-size: var(--font-size-sm);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
 }
 
 .setup-card {
@@ -72,13 +69,13 @@
 }
 
 .setup-section h2 {
-  font-size: var(--font-size-lg);
-  font-weight: 700;
+  font-size: var(--fs-lg);
+  font-weight: var(--fw-bold);
 }
 
 .setup-hint {
-  color: var(--text-secondary);
-  font-size: var(--font-size-sm);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
 }
 
 .setup-row {
@@ -86,11 +83,11 @@
   flex-direction: column;
   gap: var(--space-2);
   padding: var(--space-3);
-  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.1));
+  border: 1px solid var(--border-1);
   border-radius: var(--radius-md);
 }
 
 .setup-field-error {
-  color: var(--danger);
-  font-size: var(--font-size-sm);
+  color: var(--negative);
+  font-size: var(--fs-sm);
 }

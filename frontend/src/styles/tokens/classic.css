@@ -1,0 +1,152 @@
+/* CLASSIC. The dark glass look the app shipped with, kept so nobody loses it.
+   Intent: translucent glass cards over a deep indigo-black page, a cyan to purple gradient accent, Inter,
+   16px of backdrop blur. The light variant is the old light theme. Two values moved from the originals so
+   the theme meets AA: the muted text and the semantic colours were darkened or lightened a few steps, and
+   the light accent is one shade deeper so white text on the gradient reads.
+   Contrast (WCAG ratio, from scripts/check-contrast.mjs):
+     dark   text-1 on page   18.2
+            text-3 on raised 5.3   cyan on card 10.2   ink on gradient 7.0   amounts, worst 6.1
+     light  text-1 on page   16.7
+            text-3 on raised 5.0   teal on card 6.0   white on gradient 6.1   amounts, worst 4.9 */
+
+:root[data-theme-name='classic'] {
+  --font-body: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans', sans-serif;
+  --font-display: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans', sans-serif;
+  --font-num: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans', sans-serif;
+
+  --fs-xs: 12px;
+  --fs-sm: 14px;
+  --fs-base: 16px;
+  --fs-lg: 18px;
+  --fs-xl: 22px;
+  --fs-2xl: 28px;
+  --fs-3xl: 36px;
+  --fw-regular: 400;
+  --fw-medium: 500;
+  --fw-bold: 700;
+  --tracking-display: 0em;
+
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-pill: 9999px;
+
+  --surface-blur: 16px;
+  --surface-backdrop: blur(var(--surface-blur));
+  --ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --dur-fast: 150ms;
+  --dur-base: 300ms;
+  --focus-ring: 2px solid var(--accent);
+}
+
+:root[data-theme-name='classic'][data-mode='dark'] {
+  color-scheme: dark;
+  --surface-0: #0a0a0f;
+  --surface-1: rgba(26, 26, 46, 0.55); /* glass */
+  --surface-2: #1a1a2e;
+  --surface-3: rgba(26, 26, 46, 0.75); /* strong glass */
+
+  --text-1: #f5f5fa;
+  --text-2: #a9a9bc;
+  --text-3: #8d8da3;
+
+  --accent: #22d3ee;
+  --accent-fill: linear-gradient(135deg, #22d3ee 0%, #a78bfa 100%);
+  --accent-contrast: #0b1020;
+  --accent-soft: rgba(34, 211, 238, 0.066);
+  --accent-text-fill: linear-gradient(135deg, #22d3ee 0%, #a78bfa 100%); /* what .accent-text paints: the hero figure, "Paisa" in headings */
+
+  --positive: #2ecc71;
+  --negative: #ff6b5b;
+  --warning: #f7dc6f;
+  --info: #60a5fa;
+  --positive-soft: rgba(46, 204, 113, 0.066);
+  --negative-soft: rgba(231, 76, 60, 0.077);
+  --warning-soft: rgba(247, 220, 111, 0.066);
+  --info-soft: rgba(96, 165, 250, 0.066);
+  --negative-contrast: #0b1020;
+  --warning-contrast: #1a1405;
+
+  --border-1: rgba(255, 255, 255, 0.08);
+  --border-2: rgba(255, 255, 255, 0.14);
+  --border-input: #696977; /* field outlines: 3:1 on every surface */
+
+  --shadow-1: 0 2px 8px rgba(0, 0, 0, 0.3);
+  --shadow-2: 0 6px 20px rgba(0, 0, 0, 0.4);
+  --shadow-3: 0 12px 40px rgba(0, 0, 0, 0.5);
+  --shadow-accent: 0 6px 20px rgba(34, 211, 238, 0.35);
+
+  --chart-1: #22d3ee;
+  --chart-2: #a78bfa;
+  --chart-3: #f472b6;
+  --chart-4: #fbbf24;
+  --chart-5: #34d399;
+  --chart-6: #60a5fa;
+  --chart-7: #fb923c;
+  --chart-8: #e879f9;
+  --chart-other: #8b8ba0;
+  --chart-grid: rgba(255, 255, 255, 0.08);
+
+  --scrim: rgba(10, 10, 15, 0.72);
+  --scrim-soft: rgba(10, 10, 15, 0.45);
+  --scrim-strong: rgba(10, 10, 15, 0.9);
+  --auth-backdrop:
+    radial-gradient(1200px 600px at 20% -10%, rgba(34, 211, 238, 0.12), transparent 60%),
+    radial-gradient(1000px 500px at 90% 110%, rgba(167, 139, 250, 0.14), transparent 60%);
+}
+
+:root[data-theme-name='classic'][data-mode='light'] {
+  color-scheme: light;
+  --surface-0: #f4f4fb;
+  --surface-1: rgba(255, 255, 255, 0.8);
+  --surface-2: #ececf6;
+  --surface-3: rgba(255, 255, 255, 0.92);
+
+  --text-1: #14141f;
+  --text-2: #4a4a60;
+  --text-3: #62627a;
+
+  --accent: #0c6a85;
+  --accent-fill: linear-gradient(135deg, #0c6a85 0%, #6d28d9 100%);
+  --accent-contrast: #ffffff;
+  --accent-soft: rgba(12, 106, 133, 0.055);
+  --accent-text-fill: linear-gradient(135deg, #0c6a85 0%, #6d28d9 100%); /* what .accent-text paints: the hero figure, "Paisa" in headings */
+
+  --positive: #136f36;
+  --negative: #b5301f;
+  --warning: #8f5a0b;
+  --info: #1d4ed8;
+  --positive-soft: rgba(19, 111, 54, 0.055);
+  --negative-soft: rgba(181, 48, 31, 0.055);
+  --warning-soft: rgba(143, 90, 11, 0.055);
+  --info-soft: rgba(29, 78, 216, 0.044);
+  --negative-contrast: #ffffff;
+  --warning-contrast: #ffffff;
+
+  --border-1: rgba(0, 0, 0, 0.1);
+  --border-2: rgba(0, 0, 0, 0.18);
+  --border-input: #82828d; /* field outlines: 3:1 on every surface */
+
+  --shadow-1: 0 2px 8px rgba(20, 20, 60, 0.08);
+  --shadow-2: 0 6px 20px rgba(20, 20, 60, 0.1);
+  --shadow-3: 0 12px 40px rgba(20, 20, 60, 0.14);
+  --shadow-accent: 0 6px 20px rgba(12, 106, 133, 0.3);
+
+  --chart-1: #0891b2;
+  --chart-2: #7c3aed;
+  --chart-3: #db2777;
+  --chart-4: #b45309;
+  --chart-5: #059669;
+  --chart-6: #2563eb;
+  --chart-7: #c2410c;
+  --chart-8: #a21caf;
+  --chart-other: #6b7280;
+  --chart-grid: rgba(0, 0, 0, 0.1);
+
+  --scrim: rgba(10, 10, 15, 0.6);
+  --scrim-soft: rgba(10, 10, 15, 0.35);
+  --scrim-strong: rgba(10, 10, 15, 0.85);
+  --auth-backdrop:
+    radial-gradient(1200px 600px at 20% -10%, rgba(12, 106, 133, 0.1), transparent 60%),
+    radial-gradient(1000px 500px at 90% 110%, rgba(109, 40, 217, 0.1), transparent 60%);
+}

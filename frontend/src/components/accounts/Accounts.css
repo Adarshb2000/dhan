@@ -1,11 +1,11 @@
 .form-error {
-  background: rgba(231, 76, 60, 0.12);
-  border: 1px solid rgba(231, 76, 60, 0.35);
-  color: var(--danger);
+  background: var(--negative-soft);
+  border: 1px solid color-mix(in srgb, var(--negative) 35%, transparent);
+  color: var(--negative);
   padding: var(--space-3) var(--space-4);
   border-radius: var(--radius-md);
-  font-size: var(--font-size-sm);
-  animation: fade-in 0.2s ease both;
+  font-size: var(--fs-sm);
+  animation: fade-in var(--dur-fast) var(--ease) both;
 }
 
 .form-row {
@@ -31,8 +31,8 @@
 }
 
 .accounts-header__total {
-  font-size: var(--font-size-sm);
-  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  color: var(--text-2);
 }
 
 .accounts-grid {
@@ -46,12 +46,12 @@
   align-items: center;
   gap: var(--space-3);
   padding: var(--space-4);
-  transition: transform 0.15s ease, border-color 0.15s ease;
+  transition: transform var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
 }
 
 .account-card:hover {
   transform: translateY(-1px);
-  border-color: var(--border-strong);
+  border-color: var(--border-2);
 }
 
 .account-card__icon {
@@ -61,20 +61,20 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: var(--font-size-lg);
+  font-size: var(--fs-lg);
   flex-shrink: 0;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-subtle);
+  background: var(--surface-2);
+  border: 1px solid var(--border-1);
 }
 
 .account-card--bank .account-card__icon {
-  color: var(--accent-cyan);
+  color: var(--accent);
 }
 .account-card--credit_card .account-card__icon {
-  color: var(--accent-purple);
+  color: var(--accent);
 }
 .account-card--wallet .account-card__icon {
-  color: var(--success);
+  color: var(--positive);
 }
 .account-card--brokerage .account-card__icon {
   color: var(--chart-5);
@@ -89,32 +89,32 @@
 }
 
 .account-card__name {
-  font-weight: 600;
+  font-weight: var(--fw-bold);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .account-card__meta {
-  font-size: var(--font-size-sm);
-  color: var(--text-muted);
+  font-size: var(--fs-sm);
+  color: var(--text-3);
 }
 
 .account-card__balance {
-  font-weight: 700;
-  font-size: var(--font-size-base);
+  font-weight: var(--fw-bold);
+  font-size: var(--fs-base);
   white-space: nowrap;
 }
 
 .back-link {
   display: inline-block;
-  font-size: var(--font-size-sm);
-  color: var(--text-muted);
+  font-size: var(--fs-sm);
+  color: var(--text-3);
   margin-bottom: var(--space-3);
 }
 
 .back-link:hover {
-  color: var(--accent-cyan);
+  color: var(--accent);
 }
 
 .account-hero {
@@ -139,37 +139,37 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: var(--font-size-xl);
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-subtle);
+  font-size: var(--fs-xl);
+  background: var(--surface-2);
+  border: 1px solid var(--border-1);
 }
 
 .account-hero--bank .account-hero__icon {
-  color: var(--accent-cyan);
+  color: var(--accent);
 }
 .account-hero--credit_card .account-hero__icon {
-  color: var(--accent-purple);
+  color: var(--accent);
 }
 .account-hero--wallet .account-hero__icon {
-  color: var(--success);
+  color: var(--positive);
 }
 .account-hero--cash .account-hero__icon {
   color: var(--warning);
 }
 
 .account-hero__name {
-  font-size: var(--font-size-lg);
-  font-weight: 700;
+  font-size: var(--fs-lg);
+  font-weight: var(--fw-bold);
 }
 
 .account-hero__meta {
-  font-size: var(--font-size-sm);
-  color: var(--text-muted);
+  font-size: var(--fs-sm);
+  color: var(--text-3);
 }
 
 .account-hero__balance {
-  font-size: var(--font-size-2xl);
-  font-weight: 800;
+  font-size: var(--fs-2xl);
+  font-weight: var(--fw-bold);
   text-align: right;
 }
 
@@ -180,13 +180,13 @@
 }
 
 .btn-danger {
-  background: rgba(231, 76, 60, 0.12);
-  border: 1px solid rgba(231, 76, 60, 0.35);
-  color: var(--danger);
+  background: var(--negative-soft);
+  border: 1px solid color-mix(in srgb, var(--negative) 35%, transparent);
+  color: var(--negative);
 }
 
 .btn-danger:hover {
-  background: rgba(231, 76, 60, 0.2);
+  background: color-mix(in srgb, var(--negative) 20%, transparent);
 }
 
 .recent-list {
@@ -199,7 +199,7 @@
   align-items: center;
   gap: var(--space-3);
   padding: var(--space-3) var(--space-4);
-  border-top: 1px solid var(--border-subtle);
+  border-top: 1px solid var(--border-1);
 }
 
 .recent-row:first-child {
@@ -207,12 +207,12 @@
 }
 
 .recent-row:hover {
-  background: var(--bg-elevated);
+  background: var(--surface-2);
 }
 
 .recent-row__date {
-  font-size: var(--font-size-sm);
-  color: var(--text-muted);
+  font-size: var(--fs-sm);
+  color: var(--text-3);
   width: 64px;
   flex-shrink: 0;
 }
@@ -226,16 +226,16 @@
 }
 
 .recent-row__amount {
-  font-weight: 600;
+  font-weight: var(--fw-bold);
   white-space: nowrap;
 }
 
 .recent-row__amount--in {
-  color: var(--success);
+  color: var(--positive);
 }
 
 .recent-row__amount--out {
-  color: var(--danger);
+  color: var(--negative);
 }
 
 
@@ -245,22 +245,22 @@
   bottom: var(--fab-stack-bottom);
   width: var(--fab-size);
   height: var(--fab-size);
-  border-radius: var(--radius-full);
-  background: var(--accent-gradient);
-  color: var(--text-primary);
-  font-size: var(--font-size-2xl);
-  font-weight: 700;
+  border-radius: var(--radius-pill);
+  background: var(--accent-fill);
+  color: var(--text-1);
+  font-size: var(--fs-2xl);
+  font-weight: var(--fw-bold);
   display: flex;
   align-items: center;
   justify-content: center;
-  box-shadow: var(--shadow-lg);
+  box-shadow: var(--shadow-3);
   z-index: 50;
-  transition: transform 0.15s ease, box-shadow 0.2s ease;
+  transition: transform var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
 }
 
 .fab:hover {
   transform: scale(1.05);
-  box-shadow: 0 8px 30px rgba(34, 211, 238, 0.35);
+  box-shadow: var(--shadow-accent);
 }
 
 .fab:active {
@@ -268,8 +268,8 @@
 }
 
 .muted {
-  color: var(--text-muted);
-  font-size: var(--font-size-sm);
+  color: var(--text-3);
+  font-size: var(--fs-sm);
   padding: var(--space-2) 0;
 }
 
@@ -279,35 +279,35 @@
 
 .account-card__secondary {
   display: block;
-  font-size: var(--font-size-xs);
-  font-weight: 400;
-  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-regular);
+  color: var(--text-3);
   text-align: right;
 }
 
 .accounts-header__note {
-  font-size: var(--font-size-xs);
-  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  color: var(--text-3);
 }
 
 .account-card__split {
   display: block;
-  font-size: var(--font-size-sm);
-  font-weight: 600;
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-bold);
   white-space: normal;
   text-align: right;
 }
 
 /* Fixed deposits (Phase 19.2) */
 .account-card--deposit .account-card__icon {
-  color: var(--chart-3, var(--accent-cyan));
+  color: var(--chart-3);
 }
 .account-hero--deposit .account-hero__icon {
-  color: var(--chart-3, var(--accent-cyan));
+  color: var(--chart-3);
 }
 .account-card__matures {
-  font-size: var(--font-size-sm);
-  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  color: var(--text-2);
   margin-top: 2px;
 }
 .deposit-panel {
@@ -320,18 +320,18 @@
   display: flex;
   justify-content: space-between;
   gap: var(--space-3);
-  font-size: var(--font-size-sm);
+  font-size: var(--fs-sm);
 }
 .deposit-panel__row span:first-child {
-  color: var(--text-secondary);
+  color: var(--text-2);
 }
 .deposit-panel__row span:last-child {
   text-align: right;
-  font-weight: 600;
+  font-weight: var(--fw-bold);
 }
 .deposit-panel__matures {
-  font-weight: 700;
-  color: var(--accent-cyan);
+  font-weight: var(--fw-bold);
+  color: var(--accent);
 }
 .deposit-panel__form {
   display: grid;

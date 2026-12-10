@@ -1,24 +1,24 @@
 import { useState } from 'react'
 import { Cell, Pie, PieChart, ResponsiveContainer } from 'recharts'
+import { useChartColors } from '../../theme/useChartColors.js'
 import { formatMoney } from '../../utils/money.js'
 
-const COLORS = ['var(--chart-1)', 'var(--chart-2)', 'var(--chart-3)', 'var(--chart-4)', 'var(--chart-5)', 'var(--chart-6)']
-
 // Every category the API returns gets a slice (no frontend money arithmetic).
-// The first six get distinct palette colours, the tail shares the neutral one;
-// the legend gives the exact figures for all of them.
-function toSlices(items) {
+// The first eight get distinct palette colours (the active theme's --chart-1..8), the tail shares the
+// neutral one; the legend gives the exact figures for all of them.
+function toSlices(items, colors) {
   return items.map((item, i) => ({
     ...item,
     value: Number(item.spent),
-    color: i < COLORS.length ? COLORS[i] : 'var(--chart-other)',
+    color: i < colors.series.length ? colors.series[i] : colors.other,
   }))
 }
 
 export default function CategoryDonut({ data }) {
   const [selected, setSelected] = useState(null)
+  const colors = useChartColors()
   if (!data.items.length) return null
-  const slices = toSlices(data.items)
+  const slices = toSlices(data.items, colors)
   const active = slices.find((s) => s.category_id === selected) || null
   const summary = slices.map((s) => `${s.name} ${Number(s.percent).toFixed(0)}%`).join(', ')
 

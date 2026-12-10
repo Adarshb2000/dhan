@@ -1,0 +1,145 @@
+/* LEDGER (the default). Paper and ink.
+   Intent: an accountant's ledger book. Warm paper, near-black ink, one deep green. Rules are 1px hairlines,
+   never shadows, and nothing blurs. Headings and every amount are set in a serif (Source Serif 4, tabular
+   figures) so money reads like entries in a book; body text is IBM Plex Sans.
+   Contrast (WCAG ratio, from scripts/check-contrast.mjs):
+     light  text-1 on paper  15.1
+            text-3 on inset  5.0   accent on card 7.7   paper on accent 7.7   amounts, worst 5.0
+     dark   text-1 on paper  14.5
+            text-3 on inset  5.3   accent on card 8.3   ink on accent 8.5   amounts, worst 5.5 */
+
+:root[data-theme-name='ledger'] {
+  --font-body: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans', sans-serif;
+  --font-display: 'Source Serif 4', 'Iowan Old Style', Georgia, 'Times New Roman', serif;
+  --font-num: 'Source Serif 4', 'Iowan Old Style', Georgia, 'Times New Roman', serif;
+
+  --fs-xs: 12px;
+  --fs-sm: 14px;
+  --fs-base: 16px;
+  --fs-lg: 18px;
+  --fs-xl: 24px;
+  --fs-2xl: 32px;
+  --fs-3xl: 44px;
+  --fw-regular: 400;
+  --fw-medium: 500;
+  --fw-bold: 600;
+  --tracking-display: -0.01em;
+
+  --radius-sm: 3px;
+  --radius-md: 4px;
+  --radius-lg: 6px;
+  --radius-pill: 9999px;
+
+  --surface-blur: 0px;
+  --surface-backdrop: none;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --dur-fast: 120ms;
+  --dur-base: 200ms;
+  --auth-backdrop: none;
+  --shadow-accent: none;
+  --focus-ring: 2px solid var(--accent);
+}
+
+:root[data-theme-name='ledger'][data-mode='light'] {
+  color-scheme: light;
+  --surface-0: #f5f0e4; /* paper */
+  --surface-1: #fbf8f0; /* a page laid on the paper */
+  --surface-2: #ece5d4; /* inset: inputs, wells */
+  --surface-3: #fffdf7; /* sheets and dialogs */
+
+  --text-1: #1d1b16; /* ink */
+  --text-2: #4b463a;
+  --text-3: #675f50;
+
+  --accent: #1e5a3c;
+  --accent-fill: #1e5a3c;
+  --accent-contrast: #fbf8f0;
+  --accent-soft: rgba(30, 90, 60, 0.066);
+  --accent-text-fill: var(--accent); /* what .accent-text paints: the hero figure, "Paisa" in headings */
+
+  --positive: #25673a;
+  --negative: #9c2a2a;
+  --warning: #86550a;
+  --info: #28508a;
+  --positive-soft: rgba(37, 103, 58, 0.066);
+  --negative-soft: rgba(156, 42, 42, 0.055);
+  --warning-soft: rgba(134, 85, 10, 0.066);
+  --info-soft: rgba(40, 80, 138, 0.055);
+  --negative-contrast: #fbf8f0;
+  --warning-contrast: #fffdf7;
+
+  --border-1: #d8cfb8;
+  --border-2: #b9ae92;
+  --border-input: #827e73; /* field outlines: 3:1 on every surface */
+
+  --shadow-1: none;
+  --shadow-2: none;
+  --shadow-3: 0 18px 40px -16px rgba(29, 27, 22, 0.35);
+
+  --chart-1: #1e5a3c;
+  --chart-2: #9c2a2a;
+  --chart-3: #28508a;
+  --chart-4: #86550a;
+  --chart-5: #6b4a8a;
+  --chart-6: #2d7a7a;
+  --chart-7: #7a6a3a;
+  --chart-8: #b5532c;
+  --chart-other: #7d7667;
+  --chart-grid: rgba(29, 27, 22, 0.12);
+
+  --scrim: rgba(29, 27, 22, 0.55);
+  --scrim-soft: rgba(29, 27, 22, 0.3);
+  --scrim-strong: rgba(29, 27, 22, 0.82);
+}
+
+:root[data-theme-name='ledger'][data-mode='dark'] {
+  color-scheme: dark;
+  --surface-0: #1a1814; /* deep warm charcoal */
+  --surface-1: #221f1a;
+  --surface-2: #2b2721;
+  --surface-3: #332f27;
+
+  --text-1: #efe8d6; /* cream ink */
+  --text-2: #c3baa4;
+  --text-3: #a39a84;
+
+  --accent: #86c79d;
+  --accent-fill: #86c79d;
+  --accent-contrast: #14201a;
+  --accent-soft: rgba(134, 199, 157, 0.077);
+  --accent-text-fill: var(--accent); /* what .accent-text paints: the hero figure, "Paisa" in headings */
+
+  --positive: #86c79d;
+  --negative: #e8907e;
+  --warning: #e2b560;
+  --info: #8fb2e6;
+  --positive-soft: rgba(134, 199, 157, 0.077);
+  --negative-soft: rgba(232, 144, 126, 0.077);
+  --warning-soft: rgba(226, 181, 96, 0.077);
+  --info-soft: rgba(143, 178, 230, 0.077);
+  --negative-contrast: #1a1814;
+  --warning-contrast: #1a1814;
+
+  --border-1: #38342a;
+  --border-2: #504a3b;
+  --border-input: #817c71; /* field outlines: 3:1 on every surface */
+
+  --shadow-1: none;
+  --shadow-2: none;
+  --shadow-3: 0 18px 40px -12px rgba(0, 0, 0, 0.65);
+
+  --chart-1: #86c79d;
+  --chart-2: #e8907e;
+  --chart-3: #8fb2e6;
+  --chart-4: #e2b560;
+  --chart-5: #b79adb;
+  --chart-6: #6cc4c4;
+  --chart-7: #c4b27a;
+  --chart-8: #e5946a;
+  --chart-other: #8f8777;
+  --chart-grid: rgba(239, 232, 214, 0.12);
+
+  --scrim: rgba(10, 9, 6, 0.7);
+  --scrim-soft: rgba(10, 9, 6, 0.45);
+  --scrim-strong: rgba(10, 9, 6, 0.9);
+}

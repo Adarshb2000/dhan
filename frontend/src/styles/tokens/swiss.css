@@ -1,0 +1,144 @@
+/* SWISS. A strict grid, neutral greys, one red.
+   Intent: restraint. No shadows, no blur, no rounding beyond 2px. Structure comes from hairline rules and a
+   strong type hierarchy (Inter, set tight, big jumps between sizes). Colour is greys plus a single red used
+   for the accent; the figures stay ink-black so the red means "act here". Every shape is square, including
+   the pill and circle shapes, which is deliberate.
+   Contrast (WCAG ratio, from scripts/check-contrast.mjs):
+     light  text-1 on page   18.0
+            text-3 on inset  5.9   red on card 6.1   white on red 6.1   amounts, worst 5.4
+     dark   text-1 on page   17.6
+            text-3 on inset  5.9   red on card 5.7   black on red 6.1   amounts, worst 7.5 */
+
+:root[data-theme-name='swiss'] {
+  --font-body: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans', sans-serif;
+  --font-display: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans', sans-serif;
+  --font-num: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans', sans-serif;
+
+  --fs-xs: 12px;
+  --fs-sm: 14px;
+  --fs-base: 16px;
+  --fs-lg: 18px;
+  --fs-xl: 26px;
+  --fs-2xl: 36px;
+  --fs-3xl: 52px;
+  --fw-regular: 400;
+  --fw-medium: 500;
+  --fw-bold: 700;
+  --tracking-display: -0.035em;
+
+  --radius-sm: 0px;
+  --radius-md: 0px;
+  --radius-lg: 2px;
+  --radius-pill: 2px;
+
+  --surface-blur: 0px;
+  --surface-backdrop: none;
+  --ease: cubic-bezier(0.4, 0, 0.2, 1);
+  --dur-fast: 100ms;
+  --dur-base: 160ms;
+  --auth-backdrop: none;
+  --shadow-1: none;
+  --shadow-2: none;
+  --shadow-accent: none;
+  --focus-ring: 2px solid var(--accent);
+}
+
+:root[data-theme-name='swiss'][data-mode='light'] {
+  color-scheme: light;
+  --surface-0: #f4f4f4;
+  --surface-1: #ffffff;
+  --surface-2: #ebebeb;
+  --surface-3: #ffffff;
+
+  --text-1: #0a0a0a;
+  --text-2: #404040;
+  --text-3: #595959;
+
+  --accent: #c70019;
+  --accent-fill: #c70019;
+  --accent-contrast: #ffffff;
+  --accent-soft: rgba(199, 0, 25, 0.044);
+  --accent-text-fill: var(--text-1); /* what .accent-text paints: the hero figure, "Paisa" in headings */
+
+  --positive: #0d6b35;
+  --negative: #8f1d1d; /* a maroon, far darker than the red accent */
+  --warning: #855400;
+  --info: #1f4f99;
+  --positive-soft: rgba(13, 107, 53, 0.0495);
+  --negative-soft: rgba(143, 29, 29, 0.044);
+  --warning-soft: rgba(133, 84, 0, 0.0495);
+  --info-soft: rgba(31, 79, 153, 0.044);
+  --negative-contrast: #ffffff;
+  --warning-contrast: #ffffff;
+
+  --border-1: #d4d4d4;
+  --border-2: #0a0a0a;
+  --border-input: #848484; /* field outlines: 3:1 on every surface */
+
+  --shadow-3: 0 0 0 1px #0a0a0a;
+
+  --chart-1: #0a0a0a;
+  --chart-2: #1f4f99;
+  --chart-3: #0d6b35;
+  --chart-4: #855400;
+  --chart-5: #6b6b6b;
+  --chart-6: #d3001b;
+  --chart-7: #7a3f98;
+  --chart-8: #008080;
+  --chart-other: #8a8a8a;
+  --chart-grid: rgba(10, 10, 10, 0.12);
+
+  --scrim: rgba(10, 10, 10, 0.55);
+  --scrim-soft: rgba(10, 10, 10, 0.3);
+  --scrim-strong: rgba(10, 10, 10, 0.82);
+}
+
+:root[data-theme-name='swiss'][data-mode='dark'] {
+  color-scheme: dark;
+  --surface-0: #0b0b0b;
+  --surface-1: #141414;
+  --surface-2: #1e1e1e;
+  --surface-3: #1e1e1e;
+
+  --text-1: #f2f2f2;
+  --text-2: #bfbfbf;
+  --text-3: #9a9a9a;
+
+  --accent: #ff4d5e;
+  --accent-fill: #ff4d5e;
+  --accent-contrast: #0b0b0b;
+  --accent-soft: rgba(255, 77, 94, 0.077);
+  --accent-text-fill: var(--text-1); /* what .accent-text paints: the hero figure, "Paisa" in headings */
+
+  --positive: #5fd38d;
+  --negative: #ffa198;
+  --warning: #f0b84a;
+  --info: #7ab0ff;
+  --positive-soft: rgba(95, 211, 141, 0.0715);
+  --negative-soft: rgba(255, 161, 152, 0.0715);
+  --warning-soft: rgba(240, 184, 74, 0.0715);
+  --info-soft: rgba(122, 176, 255, 0.0715);
+  --negative-contrast: #0b0b0b;
+  --warning-contrast: #0b0b0b;
+
+  --border-1: #2e2e2e;
+  --border-2: #f2f2f2;
+  --border-input: #6c6c6c; /* field outlines: 3:1 on every surface */
+
+  --shadow-3: 0 0 0 1px #f2f2f2;
+
+  --chart-1: #f2f2f2;
+  --chart-2: #7ab0ff;
+  --chart-3: #5fd38d;
+  --chart-4: #f0b84a;
+  --chart-5: #9a9a9a;
+  --chart-6: #ff4d5e;
+  --chart-7: #c58be8;
+  --chart-8: #4fd1c5;
+  --chart-other: #707070;
+  --chart-grid: rgba(242, 242, 242, 0.12);
+
+  --scrim: rgba(0, 0, 0, 0.72);
+  --scrim-soft: rgba(0, 0, 0, 0.45);
+  --scrim-strong: rgba(0, 0, 0, 0.9);
+}

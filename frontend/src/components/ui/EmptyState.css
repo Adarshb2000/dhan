@@ -8,12 +8,12 @@
 }
 
 .empty-state__title {
-  font-size: var(--font-size-lg);
+  font-size: var(--fs-lg);
 }
 
 .empty-state__hint {
-  color: var(--text-muted);
-  font-size: var(--font-size-sm);
+  color: var(--text-3);
+  font-size: var(--fs-sm);
 }
 
 .empty-state .btn {

@@ -102,7 +102,7 @@ export default function SwipeActions({
               </button>
             )}
             {onDelete && (
-              <button type="button" className="swipe-row__btn swipe-row__btn--danger" onClick={onDelete}>
+              <button type="button" className="swipe-row__btn swipe-row__btn--negative" onClick={onDelete}>
                 {deleteLabel}
               </button>
             )}
