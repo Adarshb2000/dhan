@@ -386,3 +386,54 @@ they came from ("each review should have the mail attached to it, so that I can 
 - Each kind returns the right source; a mail sealed to an old key or deleted gives `gone: true`; another user's
   message never; batched (query count flat); privacy: no mail text in the Review response.
 - Frontend build/checks; Playwright screenshots of Review cards for each source kind at 360px and 1280px.
+
+---
+
+# Phase 22.7: FD debits from statements, card statements are not receipts, Review by sender, mail popup
+
+## Why (owner, after importing old mail and statements)
+
+- An FD (`awaiting_source`, advice read from mail) never got its funding debit: the statement row "FD THROUGH MOBILE"
+  −₹3,60,000 on the start date stayed an expense. Cause: statement apply (`statements/service.py` apply loop) runs
+  `transfers.settle` and `reverse_link.link_receipts` but never `ai.deposits.link_debit` / `link_credit`, which only the
+  SMS/mail path (`ai/service.py`) calls. And an FD booked before its statement is imported has no later re-check.
+- A credit card statement PDF attached to a mail ("Amazon Pay ICICI Bank Credit Card Statement for the period …") was
+  read as a receipt of ₹23,544.64 (Dining Out) and sent to Review.
+- ~630 model reads (95%) from imported mail sit in Review one card each. Imported mail never counts toward trust (no
+  DKIM at import, 22.5) and that stays. Owner chose: group them by sender.
+- "Open the mail" leaves Review for the Inbox page; owner wants a popup. HTML mail should show formatted by default.
+
+## Design
+
+1. **FD from statements.** In statement apply, for each fresh row that `transfers.settle` did not pair, call
+   `deposits.link_debit` (debit) / `deposits.link_credit` (credit) exactly as `ai/service.py` does (same lock, same
+   savepoint pattern; narration + reference as text); count them in the import result (`deposits` count) and show it in
+   the result line. After every statement apply and after every mail import job finishes, sweep: for each of the user's
+   `awaiting_source` deposits run `try_fund_existing_debit` (it already demands exactly one candidate and no rival).
+   The FD card on Accounts (awaiting) gets "Look for the debit again" (POST `/deposits/{id}/find-debit`, same function,
+   returns funded or "no single debit fits" with the reason). This fixes the owner's existing FD without a migration.
+2. **Card statements are not receipts.** A receipt/attachment whose text is a card or bank statement (a statement
+   period plus "total amount due"/"minimum amount due"/"statement date", or "statement for the period") makes no
+   transaction and no Review item: the task completes with `parsed_result.not_receipt = "card_statement"` and the
+   Processing page says "A card statement, not a purchase: import it under Statements". Rule-based, tested on the
+   owner's wording; an ordinary invoice that mentions "statement" must still be a receipt.
+3. **Review by sender.** `GET /review/model-reads/groups`: model reads grouped by sender (the same sender identity
+   trust uses: mail From address / SMS header; imported mail included), each with label, kind, count, newest 3 samples
+   (merchant, amount, date, account, category) and the item ids. Review's model-read area shows the groups ("HDFC Bank
+   alerts · 214 reads", samples, "Approve these 214", "Show all"). Approve a group = the existing approve-all endpoint
+   with those ids (409 on mismatch) and it counts once per sender toward trust; imported mail still never makes a sender
+   trusted. Sorted by count. Items with a review flag (duplicate, transfer, FD, doubt) are never in a group.
+4. **Mail popup.** "Open the mail" in Review opens a dialog over Review: mail key gate (asks once; the tab memory from
+   f5bc14b), the message rendered by the same component as the Inbox page (extract it), password hints when the item is
+   a locked PDF, "Open in Inbox" link, close returns focus to the link and keeps the scroll. Accessible dialog (focus
+   trap, Esc, labelled), full screen at 360px. HTML mail shows formatted by default on both the popup and the Inbox page
+   when there is an HTML part (it stays sandboxed with remote loads blocked); "Show plain text" toggles.
+
+## Tests
+
+- Statement row funds the waiting FD (auto) and pays out a maturity credit; two candidate FDs → nothing; the sweep after
+  apply funds an FD whose debit was imported earlier; find-debit endpoint (funded / none / another user's FD 404).
+- Card-statement text → no transaction, no Review item; an invoice with "statement" → still a receipt.
+- Groups: grouping, counts, samples, flagged items excluded, approve group (ids mismatch 409, one trust count per
+  sender, imported never trusted), user scoping.
+- Frontend checks; Playwright: Review groups and the mail popup at 360/1280 (mocked API), focus return.
