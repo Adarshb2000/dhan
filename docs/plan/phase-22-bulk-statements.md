@@ -118,3 +118,50 @@ preview and add them all together.
 - Another user's batch: 404 on every endpoint. Reset clears layouts.
 - Frontend: build, lint, `check:tokens`, `check:contrast`; a Playwright Chromium run of the batch page at 360px
   and 1280px with three CSVs (screenshots for the reviewer).
+
+---
+
+# Phase 22.2: more than one card number on one account
+
+## Why
+
+Two cards can share one bill (an add-on card, or two cards on one card account): spends from either are one
+liability and one statement balance. Messages and statements name a different last 4 for each card, so today the
+second card's spends match no account. Also true of a bank account whose debit card number differs from the
+account number.
+
+## Owner decision (2026-12-11)
+
+An account keeps its main last 4 and may list other last 4s. A message, receipt, statement marker or card payment
+naming any of them is that account. Ships in v1.10.0 with 22.1.
+
+## Design
+
+- Migration 0017: `accounts.other_last_fours varchar(4)[] NOT NULL DEFAULT '{}'`. `last_four_digits` stays the
+  main number (shown on the card); the others are extra matches only.
+- Validation (schemas + service): each exactly 4 digits, no repeats, none equal to the main number, at most 8,
+  only when a main number is set. Account types that take a last 4 today take others too.
+- One helper in `app/accounts/numbers.py`: `last_fours(account) -> tuple[str, ...]` (main first) and
+  `matches_last_four(column_main, column_others, value)` SQL expression (`main == v OR v = ANY(others)`). Every
+  site that compares `Account.last_four_digits` with a number uses it; no other comparison is left (grep proves
+  it). Sites today: `ai/service.py` (account match), `ai/deposits.py` (paying account), `ai/transfers.py`
+  (named card on a bill payment, card leg checks, rival cards), `ai/reverse_link.py`, `ai/processing.py`,
+  `ai/transaction_matcher.py`, `statements/service.py` (markers), `investments/service.py` (brokerage section),
+  `review/transfers.py` (shows the number the payment named when it is one of the others).
+- Ambiguity rule unchanged: a number on two active accounts matches neither (existing behaviour, now over all
+  numbers). Saving a number another active account of the user already has (main or other) is a 422 naming that
+  account.
+- Adding numbers re-checks unmatched messages for each new number (`_recheck_messages` per added number).
+- Frontend: account form gets "Other card numbers on this bill" (chips of 4 digits, add/remove, same input rules
+  as the main field), hint text "Add-on cards or other cards billed to this account". Account detail shows
+  `••••1234 · also ••••5678`. Token-only styling.
+- A data reset keeps accounts as today (numbers are part of the account).
+
+## Tests
+
+- SMS/email for the other number books on the account; receipt card number too.
+- A card bill payment naming the other number pairs with the card (transfer), auto rules unchanged.
+- Statement credit marker naming the other number.
+- Adding an other number re-matches an unmatched message.
+- Validation: duplicate, equals main, non-digits, >8, a number used by another account (422).
+- Ambiguous number across two accounts matches neither.
