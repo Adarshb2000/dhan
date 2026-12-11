@@ -335,9 +335,10 @@ def parse_rate(value: str | None) -> Decimal | None:
     if m is None:
         return None
     try:
-        return Decimal(m.group(1)).quantize(Decimal("0.001")).normalize()
+        rate = Decimal(m.group(1)).quantize(Decimal("0.001")).normalize()
     except InvalidOperation:
         return None
+    return rate if rate > 0 else None  # "0.00%" in a table is no rate: Review asks for it
 
 
 # A printed number: either printed in groups from its first group ("5030 0012 1234", "5030-1428-7051-17": groups of four,

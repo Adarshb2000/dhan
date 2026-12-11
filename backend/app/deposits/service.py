@@ -83,10 +83,15 @@ async def get_out(session: AsyncSession, user_id: uuid.UUID, fd_id: uuid.UUID) -
     return _out(fd, names.get(fd.source_account_id))
 
 
+def _positive(value: Decimal | None) -> Decimal | None:
+    """A stored amount or rate that is not above zero is shown as missing, so one bad advice never breaks Review."""
+    return value if value is not None and value > 0 else None
+
+
 def _fields(fd: FixedDeposit) -> schemas.DepositFields:
     return schemas.DepositFields(
-        principal=fd.principal, start_date=fd.start_date, maturity_date=fd.maturity_date, maturity_amount=fd.maturity_amount,
-        rate=fd.rate, period_text=fd.period_text, number_last4=fd.number_last4, bank_name=fd.bank_name,
+        principal=_positive(fd.principal), start_date=fd.start_date, maturity_date=fd.maturity_date,
+        maturity_amount=_positive(fd.maturity_amount), rate=_positive(fd.rate), period_text=fd.period_text, number_last4=fd.number_last4, bank_name=fd.bank_name,
         maturity_instruction=fd.maturity_instruction, interest_payout=fd.interest_payout,
     )
 
