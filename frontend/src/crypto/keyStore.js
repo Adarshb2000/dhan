@@ -7,6 +7,9 @@ const DB_NAME = 'paisa-keys'
 const STORE = 'keys'
 
 let pending = Promise.resolve()
+// The unlocked keys of this tab, so a browser that refuses IndexedDB (private windows, strict privacy
+// settings) does not ask for the password again on every Inbox page. Gone on reload or logout.
+const memory = new Map()
 // Bumped on logout. A background unwrap that started earlier must not write a key after the logout.
 let generation = 0
 
@@ -41,6 +44,8 @@ const slot = (userId, keyId) => `${userId}:${keyId}`
 
 // Returns { key, publicKey } (CryptoKey and 32 raw public key bytes) or null.
 export async function loadMailKey(userId, keyId) {
+  const held = memory.get(slot(userId, keyId))
+  if (held) return held
   try {
     const found = await request('readonly', (s) => s.get(slot(userId, keyId)))
     return found ? { key: found.key, publicKey: found.publicKey } : null
@@ -67,13 +72,17 @@ export async function unwrapAndStore(userId, bundle, password, gen = generation)
   const key = await unwrapPrivateKey(bundle, password)
   const publicKey = b64decode(bundle.public_key)
   if (gen === generation) {
+    memory.set(slot(userId, bundle.key_id), { key, publicKey })
     try {
       await request('readwrite', (s) => s.put({ key, publicKey }, slot(userId, bundle.key_id)))
     } catch {
       // keep the key in memory only
     }
     // Logged out while this was running: remove what was just written.
-    if (gen !== generation) await dropDatabase()
+    if (gen !== generation) {
+      memory.clear()
+      await dropDatabase()
+    }
   }
   return { key, publicKey }
 }
@@ -100,5 +109,6 @@ export function mailKeySettled() {
 export async function deleteMailKeys() {
   generation += 1
   pending = Promise.resolve()
+  memory.clear()
   await dropDatabase()
 }
