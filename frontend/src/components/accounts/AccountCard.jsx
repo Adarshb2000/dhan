@@ -16,6 +16,7 @@ export default function AccountCard({ account, defaultCurrency }) {
         <div className="account-card__name" title={account.name}>{account.name}</div>
         <div className="account-card__meta">
           {meta.label}
+          {account.client_id ? ` · ${account.client_id}` : ''}
           {account.last_four_digits ? ` · ••••${account.last_four_digits}` : ''}
           {deposit?.rate ? ` · ${Number(deposit.rate)}%` : ''}
         </div>

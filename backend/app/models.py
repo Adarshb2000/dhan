@@ -126,6 +126,8 @@ class Account(Base):
     )
     currency: Mapped[str] = mapped_column(String(3), nullable=False, default="INR")
     last_four_digits: Mapped[str | None] = mapped_column(String(4), nullable=True)
+    # Broker client ID (Zerodha: AB1234), upper case; brokerage accounts only.
+    client_id: Mapped[str | None] = mapped_column(String(16), nullable=True)
     # Other card numbers billed to this account (add-on cards); matches only, last_four_digits stays the main one.
     other_last_fours: Mapped[list[str]] = mapped_column(
         ARRAY(String(4)), nullable=False, default=list, server_default=text("'{}'")

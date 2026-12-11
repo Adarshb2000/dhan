@@ -49,7 +49,7 @@ def _alembic(db_url: str, *args: str) -> subprocess.CompletedProcess:
 
 async def test_migrations_upgrade_downgrade_and_upgrade_again():
     versions = sorted(p.name for p in (BACKEND / "alembic" / "versions").glob("*.py"))
-    assert versions == ["0001_initial.py", "0002_user_setup_completed.py", "0003_receipt_needs_password.py", "0004_inbox_transport_tls.py", "0005_statement_imports.py", "0006_statement_pdf.py", "0007_mail_imports.py", "0008_ai_task_model.py", "0009_transaction_evidence.py", "0010_receipt_evidence.py", "0011_internal_transfers.py", "0012_fixed_deposits.py", "0013_defaults_and_budget_marker.py", "0014_user_theme.py", "0015_fd_number_hash.py", "0016_statement_batches.py", "0017_account_other_last_fours.py", "0018_trusted_senders.py"]
+    assert versions == ["0001_initial.py", "0002_user_setup_completed.py", "0003_receipt_needs_password.py", "0004_inbox_transport_tls.py", "0005_statement_imports.py", "0006_statement_pdf.py", "0007_mail_imports.py", "0008_ai_task_model.py", "0009_transaction_evidence.py", "0010_receipt_evidence.py", "0011_internal_transfers.py", "0012_fixed_deposits.py", "0013_defaults_and_budget_marker.py", "0014_user_theme.py", "0015_fd_number_hash.py", "0016_statement_batches.py", "0017_account_other_last_fours.py", "0018_trusted_senders.py", "0019_account_client_id.py"]
     db_url = await _scratch_db(create=True)
     try:
         for args in (("upgrade", "head"), ("check",), ("downgrade", "base")):

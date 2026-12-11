@@ -20,6 +20,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
+from app.investments import parsing
 from app.models import Holding, SecurityPrice
 
 logger = logging.getLogger(__name__)
@@ -36,6 +37,18 @@ MONTHS = {m: i for i, m in enumerate(
 SERIES_RANK = {"EQ": 2, "BE": 1}
 
 PriceMap = dict[str, tuple[Decimal, date]]
+
+# Symbol lists come out of the same two downloads that give prices, so one fetch fills both.
+# Kept for the IST day it was asked for; a holdings upload reuses it instead of downloading again.
+_nse_symbols: tuple[date, dict[str, tuple[str, str]]] | None = None
+_amfi_names: tuple[date, dict[str, str]] | None = None
+SYMBOL_FETCH_TIMEOUT = 25.0  # both lists together, under the client's 60 s
+
+
+def clear_symbol_cache() -> None:
+    global _nse_symbols, _amfi_names
+    _nse_symbols = None
+    _amfi_names = None
 
 
 class PriceFetchError(Exception):
@@ -88,6 +101,25 @@ def parse_amfi(text: str) -> PriceMap:
     return out
 
 
+def parse_amfi_names(text: str) -> dict[str, str]:
+    """Normalised scheme name -> ISIN. The growth / payout ISIN is the first one; a name shared by two
+    different ISINs is ambiguous and left out."""
+    out: dict[str, str] = {}
+    ambiguous: set[str] = set()
+    for line in text.splitlines():
+        parts = line.split(";")
+        if len(parts) < 8 or _price(parts[6]) is None:
+            continue
+        key = parsing._norm(parts[3])
+        isin = next((i for i in (parts[1].strip().upper(), parts[2].strip().upper()) if len(i) == 12 and i.isalnum()), "")
+        if not key or not isin:
+            continue
+        if out.get(key, isin) != isin:
+            ambiguous.add(key)
+        out[key] = isin
+    return {k: v for k, v in out.items() if k not in ambiguous}
+
+
 def _nse_date(text: str, fallback: date) -> date:
     for fmt in ("%Y-%m-%d", "%d-%m-%Y", "%d-%b-%Y", "%d/%m/%Y"):
         try:
@@ -97,7 +129,7 @@ def _nse_date(text: str, fallback: date) -> date:
     return fallback
 
 
-def parse_nse_zip(data: bytes, day: date) -> PriceMap:
+def _bhav_rows(data: bytes) -> list[dict]:
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as zf:
             members = [i for i in zf.infolist() if i.filename.lower().endswith(".csv")]
@@ -112,10 +144,13 @@ def parse_nse_zip(data: bytes, day: date) -> PriceMap:
                 raise PriceFetchError("bhavcopy archive too large")
     except zipfile.BadZipFile as exc:
         raise PriceFetchError("bhavcopy is not a zip file") from exc
-    reader = csv.DictReader(io.StringIO(raw.decode("utf-8-sig", errors="replace")))
+    return list(csv.DictReader(io.StringIO(raw.decode("utf-8-sig", errors="replace"))))
+
+
+def _nse_prices(rows: list[dict], day: date) -> PriceMap:
     out: PriceMap = {}
     rank: dict[str, int] = {}
-    for row in reader:
+    for row in rows:
         isin = (row.get("ISIN") or "").strip().upper()
         close = _price(row.get("ClsPric") or "")
         if len(isin) != 12 or close is None:
@@ -129,22 +164,84 @@ def parse_nse_zip(data: bytes, day: date) -> PriceMap:
     return out
 
 
-async def fetch_amfi() -> PriceMap:
-    data = await _get(settings.amfi_nav_url)
-    return parse_amfi(data.decode("utf-8", errors="replace"))
+def _nse_symbol_map(rows: list[dict]) -> dict[str, tuple[str, str]]:
+    """TckrSymb -> (ISIN, FinInstrmNm). EQ beats BE beats other series; two ISINs for one symbol at the
+    same rank are ambiguous and left out rather than guessed."""
+    best: dict[str, tuple[int, str, str]] = {}
+    ambiguous: set[str] = set()
+    for row in rows:
+        symbol = (row.get("TckrSymb") or "").strip().upper()
+        isin = (row.get("ISIN") or "").strip().upper()
+        if not symbol or len(isin) != 12 or not isin.isalnum():
+            continue
+        series_rank = SERIES_RANK.get((row.get("SctySrs") or "").strip().upper(), 0)
+        name = (row.get("FinInstrmNm") or "").strip()
+        current = best.get(symbol)
+        if current is None or series_rank > current[0]:
+            best[symbol] = (series_rank, isin, name)
+            ambiguous.discard(symbol)
+        elif series_rank == current[0] and isin != current[1]:
+            ambiguous.add(symbol)
+    return {sym: (isin, name) for sym, (_, isin, name) in best.items() if sym not in ambiguous}
+
+
+def parse_nse_zip(data: bytes, day: date) -> PriceMap:
+    return _nse_prices(_bhav_rows(data), day)
+
+
+def parse_nse_symbols(data: bytes) -> dict[str, tuple[str, str]]:
+    return _nse_symbol_map(_bhav_rows(data))
+
+
+async def fetch_amfi(today: date | None = None) -> PriceMap:
+    global _amfi_names
+    text = (await _get(settings.amfi_nav_url)).decode("utf-8", errors="replace")
+    _amfi_names = (today or date.today(), parse_amfi_names(text))
+    return parse_amfi(text)
 
 
 async def fetch_nse(day: date) -> PriceMap:
-    """Bhavcopy for ``day``, falling back day by day (weekends, holidays)."""
+    """Bhavcopy for ``day``, falling back day by day (weekends, holidays). Also caches the symbol list."""
+    global _nse_symbols
     last_error: Exception | None = None
     for back in range(NSE_LOOKBACK_DAYS + 1):
         d = day - timedelta(days=back)
         url = settings.nse_bhavcopy_url_template.replace("{YYYYMMDD}", d.strftime("%Y%m%d"))
         try:
-            return parse_nse_zip(await _get(url), d)
+            rows = _bhav_rows(await _get(url))
+            _nse_symbols = (day, _nse_symbol_map(rows))
+            return _nse_prices(rows, d)
         except PriceFetchError as exc:
             last_error = exc
     raise PriceFetchError(f"no bhavcopy in the last {NSE_LOOKBACK_DAYS} days: {last_error}")
+
+
+async def symbol_maps(today: date) -> parsing.SymbolMaps:
+    """Symbol lists for a holdings upload: today's cache, else the two free downloads. A failed
+    download leaves that list empty and flagged; nothing raises."""
+    maps = parsing.SymbolMaps()
+    jobs = []
+    if _nse_symbols is None or _nse_symbols[0] != today:
+        jobs.append(fetch_nse(today))
+    if _amfi_names is None or _amfi_names[0] != today:
+        jobs.append(fetch_amfi(today))
+    if jobs:
+        try:
+            async with asyncio.timeout(SYMBOL_FETCH_TIMEOUT):
+                for outcome in await asyncio.gather(*jobs, return_exceptions=True):
+                    if isinstance(outcome, Exception):
+                        logger.warning("symbol list unavailable: %s", outcome.__class__.__name__)
+        except TimeoutError:
+            logger.warning("symbol lists timed out")
+    if _nse_symbols is not None and _nse_symbols[0] == today:
+        maps.nse = _nse_symbols[1]
+    else:
+        maps.nse_ok = False
+    if _amfi_names is not None and _amfi_names[0] == today:
+        maps.amfi = _amfi_names[1]
+    else:
+        maps.amfi_ok = False
+    return maps
 
 
 async def held_isins(session: AsyncSession) -> set[str]:
@@ -185,7 +282,7 @@ async def refresh_prices(session: AsyncSession, today: date) -> dict:
         if not held:
             return summary
         for name, fetch, limit in (
-            ("amfi", fetch_amfi, AMFI_TIMEOUT),
+            ("amfi", lambda: fetch_amfi(today), AMFI_TIMEOUT),
             ("nse", lambda: fetch_nse(today), NSE_TIMEOUT),
         ):
             try:

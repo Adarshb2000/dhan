@@ -2,6 +2,7 @@
 
 import asyncio
 import io
+import re
 import struct
 import uuid
 import zipfile
@@ -14,7 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.investments import parsing, prices, scheduler, service
-from app.models import Holding, JobRun, SecurityPrice
+from app.models import Account, Holding, JobRun, SecurityPrice
 
 TODAY = service.today_ist()
 
@@ -274,20 +275,6 @@ async def test_corrupt_members_are_422_over_http(client, user_auth):
     for comp in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
         resp = await upload(client, h, acc["id"], "c.xlsx", _corrupt_sheet_member(comp))
         assert resp.status_code == 422, resp.text
-
-
-def test_prefixed_formula_element_rejected():
-    plain = xlsx_bytes({"S": [["ISIN", "Quantity"], ["INE009A01021", 1]]})
-    src = zipfile.ZipFile(io.BytesIO(plain))
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w") as out:
-        for info in src.infolist():
-            data = src.read(info)
-            if info.filename.startswith("xl/worksheets/"):
-                data = data.replace(b"</sheetData>", b"<x:c><x:f>1+1</x:f></x:c></sheetData>")
-            out.writestr(info, data)
-    with pytest.raises(parsing.ParseError, match="formula"):
-        parsing.parse_holdings_file("p.xlsx", buf.getvalue())
 
 
 def test_no_header_or_no_rows_is_error():
@@ -807,3 +794,436 @@ async def test_running_refresh_202_does_not_use_up_rate_limit_slot(client, user_
         if not inv_router._refresh_tasks:
             break
         await asyncio.sleep(0.05)
+
+
+# --- 22.8: any broker export, symbol lookup ------------------------------------------
+
+KITE_HEADER = "Instrument,Qty.,Avg. cost,LTP,Invested,Cur. val,P&L,Net chg.,Day chg."
+KITE_CSV = (
+    KITE_HEADER + "\n"
+    "INFY,10,1500.50,1610.55,15005,16105.5,1100.5,7.3,0.4\n"
+    "ABCBE-BE,5,100,110,500,550,50,10,1\n"
+    "NIFTYBEES,100,250.25,260,25025,26000,975,3.9,0.2\n"
+    "SGBMAR29,4,5000,6100,20000,24400,4400,22,1.1\n"
+    "RELIANCEX,2,10,11,20,22,2,10,1\n"
+)
+BHAV_22_8 = [
+    "2026-12-04,2026-12-04,CM,NSE,STK,1,INE009A01021,INFY,EQ,INFOSYS LTD,1500,1610.55",
+    "2026-12-04,2026-12-04,CM,NSE,STK,2,INE111B01011,ABCBE,BE,ABC LTD,100,110",
+    "2026-12-04,2026-12-04,CM,NSE,STK,3,INF204KB14I2,NIFTYBEES,EQ,NIPPON INDIA ETF NIFTY BEES,250,260",
+    "2026-12-04,2026-12-04,CM,NSE,STK,4,IN0020210038,SGBMAR29,GB,GOLD BOND 2.5% MAR 2029,5000,6100",
+    "2026-12-04,2026-12-04,CM,NSE,STK,5,INE222C01011,TWIN,EQ,TWIN ONE,10,11",
+    "2026-12-04,2026-12-04,CM,NSE,STK,6,INE222C01029,TWIN,EQ,TWIN TWO,10,11",
+]
+AMFI_22_8 = (
+    "Scheme Code;ISIN Div Payout/ ISIN Growth;ISIN Div Reinvestment;Scheme Name;Plan;Option;NAV;Date\n"
+    "122639;INF879O01027;-;Parag Parikh Flexi Cap Fund - Direct Plan - Growth;Direct;Growth;75.1234;05-Dec-2026\n"
+)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_symbol_cache():
+    prices.clear_symbol_cache()
+    yield
+    prices.clear_symbol_cache()
+
+
+def serve_lists(monkeypatch, bhav=None, amfi=AMFI_22_8):
+    calls: list[str] = []
+
+    async def fake_get(url):
+        calls.append(url)
+        if "amfi" in url.lower():
+            if amfi is None:
+                raise prices.PriceFetchError("down")
+            return amfi.encode()
+        if bhav is None:
+            raise prices.PriceFetchError("down")
+        return nse_zip(bhav)
+
+    monkeypatch.setattr(prices, "_get", fake_get)
+    return calls
+
+
+def maps_22_8() -> parsing.SymbolMaps:
+    return parsing.SymbolMaps(
+        nse=prices.parse_nse_symbols(nse_zip(BHAV_22_8)), amfi=prices.parse_amfi_names(AMFI_22_8)
+    )
+
+
+def test_kite_csv_resolves_symbols_suffix_sgb_etf_and_warns_on_unknown():
+    res = parsing.parse_holdings_file("holdings.csv", KITE_CSV.encode(), maps_22_8())
+    assert res.source == "kite_csv"
+    by_isin = {r.isin: r for r in res.rows}
+    assert set(by_isin) == {"INE009A01021", "INE111B01011", "INF204KB14I2", "IN0020210038"}
+    assert by_isin["INE111B01011"].quantity == Decimal("5.000000")  # "-BE" stripped
+    assert by_isin["INE111B01011"].name == "ABC LTD"  # bhavcopy name shown in the preview
+    assert by_isin["INF204KB14I2"].asset_class == "etf"
+    assert by_isin["IN0020210038"].avg_cost == Decimal("5000.0000")
+    assert by_isin["INE009A01021"].quantity == Decimal("10.000000")  # Qty., not LTP or Invested
+    assert "RELIANCEX: no NSE symbol or fund name found, row left out" in res.warnings
+
+
+def test_kite_exact_symbol_beats_suffix_strip():
+    maps = parsing.SymbolMaps(nse={"BAJAJ-AUTO": ("INE917I01010", "BAJAJ AUTO"), "BAJAJ": ("INE000X01017", "OTHER")})
+    text = f"{KITE_HEADER}\nBAJAJ-AUTO,1,1,1,1,1,1,1,1\n"
+    res = parsing.parse_holdings_file("k.csv", text.encode(), maps)
+    assert res.rows[0].isin == "INE917I01010"
+
+
+def test_ambiguous_symbol_is_left_out_not_guessed():
+    maps = maps_22_8()
+    assert "TWIN" not in maps.nse
+    text = f"{KITE_HEADER}\nTWIN,1,1,1,1,1,1,1,1\nINFY,2,1,1,1,1,1,1,1\n"
+    res = parsing.parse_holdings_file("k.csv", text.encode(), maps)
+    assert [r.isin for r in res.rows] == ["INE009A01021"]
+    assert any(w.startswith("TWIN:") for w in res.warnings)
+
+
+def test_nothing_resolved_is_an_error_naming_the_symbol():
+    with pytest.raises(parsing.ParseError, match="RELIANCEX"):
+        parsing.parse_holdings_file("k.csv", f"{KITE_HEADER}\nRELIANCEX,2,1,1,1,1,1,1,1\n".encode(), maps_22_8())
+    with pytest.raises(parsing.ParseError, match="could be matched"):
+        parsing.parse_holdings_file("k.csv", f"{KITE_HEADER}\nINFY,2,1,1,1,1,1,1,1\n".encode())
+
+
+def test_generic_isin_code_sheet_and_other_isin_aliases():
+    for header in ("ISIN Code", "ISIN No.", "ISIN Number", "ISINNo"):
+        text = f"Scrip Name,{header},Holding Qty,Buy Avg\nInfosys,INE009A01021,3,1400\n"
+        res = parsing.parse_holdings_file("b.csv", text.encode())
+        assert res.rows[0].isin == "INE009A01021" and res.rows[0].quantity == Decimal("3.000000"), header
+        assert res.rows[0].avg_cost == Decimal("1400.0000")
+
+
+def test_header_deep_in_the_sheet_and_beyond_row_50():
+    deep = [["Client", "AB1234"]] * 20 + [["Tradingsymbol", "Quantity Held", "Average Cost Price"], ["INFY", 4, 1500]]
+    res = parsing.parse_holdings_file("d.xlsx", xlsx_bytes({"S": deep}), maps_22_8())
+    assert res.source == "generic_xlsx" and res.rows[0].isin == "INE009A01021"
+    too_deep = [["Client", "AB1234"]] * 55 + [["Tradingsymbol", "Quantity Held"], ["INFY", 4]]
+    with pytest.raises(parsing.ParseError, match="first 50 rows"):
+        parsing.parse_holdings_file("d.xlsx", xlsx_bytes({"S": too_deep}), maps_22_8())
+
+
+def test_quantity_column_pick_total_then_available_never_pledged():
+    text = "Symbol,Qty Pledged,T1 Quantity,Quantity Available,Total Quantity,Free Quantity\nINFY,1,2,30,40,50\n"
+    res = parsing.parse_holdings_file("q.csv", text.encode(), maps_22_8())
+    assert res.rows[0].quantity == Decimal("40.000000")
+    text = "Symbol,Qty Pledged,Collateral Qty,Quantity Available,Free Quantity\nINFY,1,2,30,50\n"
+    res = parsing.parse_holdings_file("q.csv", text.encode(), maps_22_8())
+    assert res.rows[0].quantity == Decimal("30.000000")
+    text = "Symbol,Qty Pledged,Free Quantity\nINFY,1,50\n"
+    assert parsing.parse_holdings_file("q.csv", text.encode(), maps_22_8()).rows[0].quantity == Decimal("50.000000")
+
+
+def test_mutual_fund_by_exact_scheme_name_only():
+    text = (
+        "Scheme Name,Units,Avg. Cost\n"
+        "Parag Parikh Flexi Cap Fund - Direct Plan - Growth,12.5,60\n"
+        "Parag Parikh Flexi Cap Fund,3,60\n"
+    )
+    res = parsing.parse_holdings_file("mf.csv", text.encode(), maps_22_8())
+    assert [(r.isin, r.asset_class) for r in res.rows] == [("INF879O01027", "mutual_fund")]
+    assert any("Parag Parikh Flexi Cap Fund:" in w for w in res.warnings)
+
+
+def test_zero_quantity_symbol_rows_dropped_and_duplicates_merge():
+    text = f"{KITE_HEADER}\nINFY,0,1,1,1,1,1,1,1\nABCBE-BE,2,100,1,1,1,1,1,1\nABCBE,3,200,1,1,1,1,1,1\n"
+    res = parsing.parse_holdings_file("k.csv", text.encode(), maps_22_8())
+    assert len(res.rows) == 1 and res.rows[0].quantity == Decimal("5.000000")
+    assert res.rows[0].avg_cost == Decimal("160.0000")
+
+
+def test_error_text_names_what_was_looked_for():
+    with pytest.raises(parsing.ParseError, match="quantity column.*ISIN, symbol"):
+        parsing.parse_holdings_file("x.csv", b"Foo,Bar\n1,2\n")
+
+
+async def test_kite_upload_preview_and_apply_end_to_end(client, user_auth, session, monkeypatch):
+    calls = serve_lists(monkeypatch, BHAV_22_8)
+    acct = await make_account(client, user_auth["headers"])
+    resp = await upload(client, user_auth["headers"], acct["id"], "holdings.csv", KITE_CSV.encode())
+    assert resp.status_code == 201, resp.text
+    body = resp.json()
+    assert body["source"] == "kite_csv"
+    added = {r["isin"]: r["name"] for r in body["diff"]["added"]}
+    assert added["INF204KB14I2"] == "NIPPON INDIA ETF NIFTY BEES"
+    assert any("RELIANCEX" in w for w in body["warnings"])
+    assert len(calls) == 2  # one bhavcopy, one AMFI
+    done = await client.post(f"/investments/imports/{body['id']}/apply", headers=user_auth["headers"])
+    assert done.status_code == 200, done.text
+    held = (await session.execute(select(Holding))).scalars().all()
+    assert {h.isin for h in held} == {"INE009A01021", "INE111B01011", "INF204KB14I2", "IN0020210038"}
+    # a second upload the same day reuses the cached lists: no new download
+    again = await upload(client, user_auth["headers"], acct["id"], "holdings.csv", KITE_CSV.encode())
+    assert again.status_code == 201
+    assert len(calls) == 2
+
+
+async def test_isin_files_never_download_symbol_lists(client, user_auth, monkeypatch):
+    calls = serve_lists(monkeypatch, BHAV_22_8)
+    acct = await make_account(client, user_auth["headers"])
+    resp = await upload(client, user_auth["headers"], acct["id"], "z.xlsx", zerodha_file())
+    assert resp.status_code == 201
+    assert calls == []
+
+
+async def test_symbol_lists_down_gives_clear_error(client, user_auth, monkeypatch):
+    serve_lists(monkeypatch, bhav=None, amfi=None)
+    acct = await make_account(client, user_auth["headers"])
+    resp = await upload(client, user_auth["headers"], acct["id"], "holdings.csv", KITE_CSV.encode())
+    assert resp.status_code == 422
+    assert "could be matched" in resp.json()["detail"]
+
+
+async def test_price_refresh_fills_symbol_cache_so_upload_does_not_download_again(client, user_auth, session, monkeypatch):
+    calls = serve_lists(monkeypatch, BHAV_22_8)
+    acct = await make_account(client, user_auth["headers"])
+    await import_and_apply(client, user_auth["headers"], acct["id"], "z.xlsx", zerodha_file())
+    await prices.refresh_prices(session, TODAY)
+    n = len(calls)
+    assert n == 2
+    resp = await upload(client, user_auth["headers"], acct["id"], "holdings.csv", KITE_CSV.encode())
+    assert resp.status_code == 201, resp.text
+    assert len(calls) == n
+
+
+# --- 22.8 A: Zerodha Console workbook (3 sheets, header at row 23, data from column B) ----
+
+CONSOLE_INFO = [["Equity Holdings Statement as on 2026-12-05"], [None], [None, "Client ID", "AB1234"]] + [
+    [f"Note {i}"] for i in range(19)
+]
+CONSOLE_EQ_HEADER = [
+    None, "Symbol", "ISIN", "Sector", "Quantity Available", "Quantity Discrepant", "Quantity Long Term",
+    "Quantity Pledged (Margin)", "Quantity Pledged (Loan)", "Average Price", "Previous Closing Price",
+    "Unrealized P&L", "Unrealized P&L Pct.",
+]
+CONSOLE_MF_HEADER = [None, "Symbol", "ISIN", "Instrument Type", "Quantity Available", "Average Price", "Unrealized P&L"]
+CONSOLE_EQ_ROWS = [
+    [None, "INFY", "INE009A01021", "IT", 10, 0, 10, 2, 0, 1500.5, 1600, 990, 6.6],
+    [None, "NIFTYBEES", "INF204KB14I2", "ETF", 100, 0, 100, 0, 0, 250.25, 260, 975, 3.9],
+]
+CONSOLE_MF_ROWS = [[None, "Parag Parikh Flexi Cap Fund - Direct Growth", "INF879O01027", "MF", 123.456, 60.12, 5]]
+
+
+def console_sheets(unrealized=None):
+    """The real structure: Combined repeats every Equity and Mutual Funds row. Header at index 22."""
+    eq_rows = [list(r) for r in CONSOLE_EQ_ROWS]
+    if unrealized is not None:
+        for r in eq_rows:
+            r[11] = unrealized
+    equity = CONSOLE_INFO + [CONSOLE_EQ_HEADER] + eq_rows
+    funds = CONSOLE_INFO + [CONSOLE_MF_HEADER] + CONSOLE_MF_ROWS
+    combined = CONSOLE_INFO + [CONSOLE_EQ_HEADER] + eq_rows + [list(r[:4]) + [r[4], 0, r[4], 0, 0, r[5], 0, 0, 0] for r in CONSOLE_MF_ROWS]
+    return {"Equity": equity, "Mutual Funds": funds, "Combined": combined}
+
+
+def with_bad_dimension(data: bytes) -> bytes:
+    """What Go excelize writes: <dimension ref="A1"/> on every sheet. openpyxl read-only trusts it."""
+    src = zipfile.ZipFile(io.BytesIO(data))
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as out:
+        for info in src.infolist():
+            blob = src.read(info)
+            if info.filename.startswith("xl/worksheets/"):
+                blob = re.sub(rb'<dimension ref="[^"]*"\s*/>', b'<dimension ref="A1"/>', blob)
+                assert b'<dimension ref="A1"/>' in blob
+            out.writestr(info, blob)
+    return buf.getvalue()
+
+
+def test_bad_dimension_fixture_really_breaks_a_naive_read():
+    from openpyxl import load_workbook
+
+    data = with_bad_dimension(xlsx_bytes(console_sheets()))
+    ws = load_workbook(io.BytesIO(data), read_only=True, data_only=True).worksheets[0]
+    assert len(list(ws.iter_rows(values_only=True))) == 1  # without reset_dimensions: one cell
+
+
+def test_console_workbook_with_dimension_a1_reads_all_rows_and_combined_does_not_double():
+    data = with_bad_dimension(xlsx_bytes(console_sheets()))
+    res = parsing.parse_holdings_file("holdings.xlsx", data)
+    assert res.source == "zerodha_xlsx"
+    by = {r.isin: r for r in res.rows}
+    assert set(by) == {"INE009A01021", "INF204KB14I2", "INF879O01027"}
+    assert by["INE009A01021"].quantity == Decimal("10.000000")  # Quantity Available, not doubled
+    assert by["INF879O01027"].quantity == Decimal("123.456000")
+    assert by["INE009A01021"].symbol == "INFY"
+    assert by["INF879O01027"].asset_class == "mutual_fund"
+    assert not any("Combined" in w or "more than one sheet" in w for w in res.warnings)  # dropped silently
+    assert res.client_id == "AB1234"
+
+
+def test_statement_reader_also_survives_dimension_a1():
+    from app.statements import parser as stmt
+
+    data = with_bad_dimension(xlsx_bytes({"S": [["Date", "Narration", "Amount"], ["2026-12-01", "x", 5], ["2026-12-02", "y", 6]]}))
+    assert len(stmt._read_xlsx(data)) >= 3
+
+
+def test_same_isin_on_two_kept_sheets_is_not_summed():
+    sheets = {
+        "A": [["Symbol", "ISIN", "Quantity Available"], ["INFY", "INE009A01021", 10]],
+        "B": [["Symbol", "ISIN", "Quantity Available"], ["INFY", "INE009A01021", 4], ["TCS", "INE467B01029", 1]],
+    }
+    res = parsing.parse_holdings_file("h.xlsx", xlsx_bytes(sheets))
+    by = {r.isin: r.quantity for r in res.rows}
+    assert by["INE009A01021"] == Decimal("10.000000") and by["INE467B01029"] == Decimal("1.000000")
+    assert any("more than one sheet" in w for w in res.warnings)
+
+
+def test_duplicates_within_one_sheet_still_sum():
+    sheets = {"A": [["Symbol", "ISIN", "Quantity Available"], ["INFY", "INE009A01021", 10], ["INFY", "INE009A01021", 4]]}
+    assert parsing.parse_holdings_file("h.xlsx", xlsx_bytes(sheets)).rows[0].quantity == Decimal("14.000000")
+
+
+def test_formula_in_an_unused_column_uses_cached_values():
+    sheets = console_sheets()
+    sheets["Equity"][22 + 1][11] = "=E24*2"  # Unrealized P&L is a formula; the import never reads it
+    res = parsing.parse_holdings_file("h.xlsx", xlsx_bytes(sheets))
+    assert len(res.rows) == 3
+
+
+def test_formula_in_a_used_cell_rejects_that_sheet_and_one_good_sheet_is_enough():
+    sheets = console_sheets()
+    sheets["Equity"][22 + 1][4] = "=5+5"  # quantity of INFY
+    res = parsing.parse_holdings_file("h.xlsx", xlsx_bytes(sheets))
+    assert any(w.startswith("Equity:") and "formula" in w for w in res.warnings)
+    assert "INF879O01027" in {r.isin for r in res.rows}
+
+
+def test_formula_in_the_header_or_every_sheet_rejects_the_file():
+    only = {"Equity": [["Symbol", "ISIN", "Quantity Available"], ["INFY", "INE009A01021", "=1+2"]]}
+    with pytest.raises(parsing.ParseError, match="formula"):
+        parsing.parse_holdings_file("h.xlsx", xlsx_bytes(only))
+    head = {"Equity": [["Symbol", "ISIN", "=\"Quantity\""], ["INFY", "INE009A01021", 4]]}
+    with pytest.raises(parsing.ParseError):
+        parsing.parse_holdings_file("h.xlsx", xlsx_bytes(head))
+
+
+def test_multiline_and_padded_isin_header_cells():
+    data = xlsx_bytes({"S": [["Symbol", "ISIN\n", " Quantity\nAvailable "], ["INFY", "INE009A01021", 4]]})
+    assert parsing.parse_holdings_file("h.xlsx", data).rows[0].quantity == Decimal("4.000000")
+
+
+def test_empty_equity_sheet_does_not_hide_funds_sheet():
+    sheets = {"Equity": [["Symbol", "ISIN", "Quantity Available"]], "Funds": console_sheets()["Mutual Funds"]}
+    assert len(parsing.parse_holdings_file("h.xlsx", xlsx_bytes(sheets)).rows) == 1
+
+
+def test_nse_list_down_warning_says_so_not_no_symbol_found():
+    maps = parsing.SymbolMaps(nse_ok=False)
+    text = f"{KITE_HEADER}\nINFY,2,1,1,1,1,1,1,1\nINFY2,2,1,1,1,1,1,1,1\n"
+    with pytest.raises(parsing.ParseError):
+        parsing.parse_holdings_file("k.csv", text.encode(), maps)
+    raw = parsing.read_holdings_file("k.csv", (text + "").encode())
+    warnings: list[str] = []
+    _, missed = parsing.resolve_pending(raw.pending, maps, warnings)
+    assert len(missed) == 2 and all("NSE list could not be downloaded" in w and "try again later" in w for w in warnings)
+    assert not any("no NSE symbol" in w for w in warnings)
+
+
+async def test_unresolved_symbol_keeps_the_existing_holding_instead_of_removing_it(client, user_auth, monkeypatch):
+    h = user_auth["headers"]
+    serve_lists(monkeypatch, BHAV_22_8)
+    acct = await make_account(client, h)
+    await import_and_apply(client, h, acct["id"], "z.xlsx", zerodha_file())  # INFY 10, NIFTYBEES 100, MF
+    prices.clear_symbol_cache()
+    serve_lists(monkeypatch, BHAV_22_8[1:])  # today's list has no INFY row
+    text = f"{KITE_HEADER}\nINFY,99,1,1,1,1,1,1,1\nNIFTYBEES,100,250.25,1,1,1,1,1,1\n"
+    resp = await upload(client, h, acct["id"], "holdings.csv", text.encode())
+    assert resp.status_code == 201, resp.text
+    body = resp.json()
+    assert not any(r["isin"] == "INE009A01021" for r in body["diff"]["removed"] + body["diff"]["changed"])
+    assert any("existing holding is kept" in w for w in body["warnings"])
+    removed = {r["isin"] for r in body["diff"]["removed"]}
+    assert removed == {"INF879O01027"}  # the fund the file does not name is still the owner's call
+
+
+def test_client_id_needs_a_digit():
+    assert parsing.find_client_id([["Client ID", "Number"]]) is None
+    assert parsing.find_client_id([["Client ID: Details here"]]) is None
+    assert parsing.find_client_id([["Client ID", "AB1234"]]) == "AB1234"
+
+
+async def test_statement_client_id_only_used_for_a_single_section(client, user_auth, session):
+    from app.investments import statement_parser as sp
+
+    h = user_auth["headers"]
+    a = await make_account(client, h, name="Zerodha", client_id="AB1234")
+    uid = (await session.execute(select(Account.user_id).where(Account.id == uuid.UUID(a["id"])))).scalar_one()
+
+    def result(n):
+        return sp.StatementResult(sections=[sp.Section(kind="statement") for _ in range(n)], as_of=None, client_id="AB1234")
+
+    one = await service.create_statement_imports(
+        session, uid, result(1), source="mail", filename="s.pdf", subject="", file_path=None, fallback_as_of=TODAY
+    )
+    assert one[0].account_id == uuid.UUID(a["id"])
+    two = await service.create_statement_imports(
+        session, uid, result(2), source="mail", filename="s.pdf", subject="", file_path=None, fallback_as_of=TODAY
+    )
+    assert all(i.account_id is None for i in two)
+
+
+# --- 22.8 B: brokerage client ID ------------------------------------------------------
+
+
+async def test_client_id_stored_upper_case_validated_and_brokerage_only(client, user_auth):
+    h = user_auth["headers"]
+    acc = await make_account(client, h, client_id=" ab1234 ")
+    assert acc["client_id"] == "AB1234"
+    for bad in ("AB1", "AB-1234", "A" * 17):
+        r = await client.post("/accounts", json={"name": "x", "type": "brokerage", "currency": "INR", "client_id": bad}, headers=h)
+        assert r.status_code == 422, bad
+    r = await client.post("/accounts", json={"name": "Bank", "type": "bank", "currency": "INR", "client_id": "AB1234"}, headers=h)
+    assert r.status_code == 422 and "brokerage" in r.text
+    plain = await make_account(client, h, name="No id")
+    assert plain["client_id"] is None
+    bank = await make_account(client, h, type="bank", name="Bank ok")
+    assert bank["client_id"] is None
+
+
+async def test_client_id_unique_per_user_editable_and_cleared_when_type_changes(client, user_auth):
+    h = user_auth["headers"]
+    first = await make_account(client, h, client_id="AB1234")
+    second = await make_account(client, h, name="Other")
+    dup = await client.put(f"/accounts/{second['id']}", json={"client_id": "ab1234"}, headers=h)
+    assert dup.status_code == 422 and "already" in dup.text
+    ok = await client.put(f"/accounts/{second['id']}", json={"client_id": "zz9999"}, headers=h)
+    assert ok.status_code == 200 and ok.json()["client_id"] == "ZZ9999"
+    cleared = await client.put(f"/accounts/{second['id']}", json={"client_id": ""}, headers=h)
+    assert cleared.json()["client_id"] is None
+    moved = await client.put(f"/accounts/{first['id']}", json={"type": "wallet"}, headers=h)
+    assert moved.status_code == 200 and moved.json()["client_id"] is None
+
+
+async def test_section_matches_exact_client_id_before_last4_and_needs_one_match(client, user_auth, session):
+    h = user_auth["headers"]
+    a = await make_account(client, h, name="Zerodha", client_id="AB1234", last_four_digits="1111")
+    b = await make_account(client, h, name="Groww", client_id="CD5678", last_four_digits="2222")
+    uid = (await session.execute(select(Account.user_id).where(Account.id == uuid.UUID(a["id"])))).scalar_one()
+    assert await service.match_section_account(session, uid, None, None, "ab1234") == uuid.UUID(a["id"])
+    assert await service.match_section_account(session, uid, "1111", None, "CD5678") == uuid.UUID(b["id"])
+    assert await service.match_section_account(session, uid, "1111", None, "AB123") == uuid.UUID(a["id"])  # not exact: last4
+    assert await service.match_section_account(session, uid, None, None, "AB12345") is None
+
+
+def test_client_id_found_in_console_info_rows_and_statement_text():
+    assert parsing.find_client_id([["Client ID", "ab1234"], ["x"]]) == "AB1234"
+    assert parsing.find_client_id([["Equity Holdings", None], [None, "Client ID", None, "AB1234"]]) == "AB1234"
+    assert parsing.find_client_id([["Statement for Client ID: AB1234 as on"]]) == "AB1234"
+    assert parsing.find_client_id([["Client ID", "AB1234"], ["Client ID", "ZZ9999"]]) is None  # two: no pick
+    assert parsing.find_client_id([["Client ID", "x"]]) is None
+    raw = parsing.read_holdings_file("holdings.xlsx", xlsx_bytes(console_sheets()))
+    assert raw.client_id == "AB1234"
+
+
+async def test_file_with_another_client_id_warns_on_upload(client, user_auth):
+    h = user_auth["headers"]
+    acc = await make_account(client, h, client_id="ZZ9999")
+    resp = await upload(client, h, acc["id"], "holdings.xlsx", xlsx_bytes(console_sheets()))
+    assert resp.status_code == 201, resp.text
+    assert any("AB1234" in w and "ZZ9999" in w for w in resp.json()["warnings"])
+    same = await make_account(client, h, name="Same", client_id="AB1234")
+    ok = await upload(client, h, same["id"], "holdings.xlsx", xlsx_bytes(console_sheets()))
+    assert not any("client ID" in w for w in ok.json()["warnings"])

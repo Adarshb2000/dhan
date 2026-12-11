@@ -30,6 +30,18 @@ def _check_other_last_fours(value: list[str] | None) -> list[str] | None:
     return value
 
 
+def _check_client_id(value: str | None) -> str | None:
+    """Alphanumeric, 4 to 16 characters, stored upper case; blank clears it."""
+    if value is None:
+        return None
+    value = value.strip().upper()
+    if not value:
+        return None
+    if not (4 <= len(value) <= 16 and value.isascii() and value.isalnum() and any(ch.isdigit() for ch in value)):
+        raise ValueError("client ID is 4 to 16 letters or digits, with at least one digit")
+    return value
+
+
 def _reject_system_type(value: str | None) -> str | None:
     if value is not None and value not in USER_ACCOUNT_TYPES:
         raise ValueError("type must be one of: bank, credit_card, wallet, cash, brokerage, deposit")
@@ -42,12 +54,14 @@ class AccountCreate(BaseModel):
     currency: str = Field(default="INR", min_length=3, max_length=3)
     last_four_digits: str | None = Field(default=None, min_length=4, max_length=4)
     other_last_fours: list[str] = Field(default_factory=list)
+    client_id: str | None = None
     bank_name: str | None = Field(default=None, max_length=100)
     opening_balance: Decimal = Field(default=Decimal("0.00"))
     icon: str | None = Field(default=None, max_length=50)
 
     _type_not_system = field_validator("type")(_reject_system_type)
     _others_ok = field_validator("other_last_fours")(_check_other_last_fours)
+    _client_ok = field_validator("client_id")(_check_client_id)
 
 
 class AccountUpdate(BaseModel):
@@ -56,12 +70,14 @@ class AccountUpdate(BaseModel):
     currency: str | None = Field(default=None, min_length=3, max_length=3)
     last_four_digits: str | None = Field(default=None, min_length=4, max_length=4)
     other_last_fours: list[str] | None = None
+    client_id: str | None = None
     bank_name: str | None = Field(default=None, max_length=100)
     opening_balance: Decimal | None = None
     icon: str | None = Field(default=None, max_length=50)
 
     _type_not_system = field_validator("type")(_reject_system_type)
     _others_ok = field_validator("other_last_fours")(_check_other_last_fours)
+    _client_ok = field_validator("client_id")(_check_client_id)
 
 
 class AccountOut(BaseModel):
@@ -73,6 +89,7 @@ class AccountOut(BaseModel):
     currency: str
     last_four_digits: str | None
     other_last_fours: list[str] = []
+    client_id: str | None = None
     bank_name: str | None
     opening_balance: Decimal
     icon: str | None

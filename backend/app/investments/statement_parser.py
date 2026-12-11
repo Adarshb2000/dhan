@@ -25,6 +25,7 @@ from app.investments.parsing import (
     _norm,
     _to_decimal,
     classify,
+    find_client_id,
     merge_duplicates,
 )
 
@@ -93,6 +94,7 @@ class StatementResult:
     protected: bool = False
     locked: bool = False
     warnings: list[str] = field(default_factory=list)
+    client_id: str | None = None  # the broker client ID printed in the statement, if exactly one
 
 
 def _last4(identifier: str | None) -> str | None:
@@ -443,4 +445,6 @@ def _parse_open_pdf(pdf, today: date | None) -> StatementResult:
         sections = [empty]
     for section in sections:
         section.warnings = list(dict.fromkeys([*section.warnings, *notes]))[:200]
-    return StatementResult(sections=sections, as_of=as_of, warnings=notes)
+    return StatementResult(
+        sections=sections, as_of=as_of, warnings=notes, client_id=find_client_id([[line] for line in all_text])
+    )

@@ -9,6 +9,7 @@ const EMPTY_FORM = {
   type: 'bank',
   currency: 'INR',
   last_four_digits: '',
+  client_id: '',
   other_last_fours: [],
   bank_name: '',
   opening_balance: '0.00',
@@ -21,6 +22,7 @@ export default function AccountForm({ account, initialLastFour = '', onClose, on
   const [error, setError] = useState('')
   const [otherDraft, setOtherDraft] = useState('')
   const [submitting, setSubmitting] = useState(false)
+  const isBrokerage = form.type === 'brokerage'
 
   useEffect(() => {
     if (!account) return
@@ -29,6 +31,7 @@ export default function AccountForm({ account, initialLastFour = '', onClose, on
       type: account.type,
       currency: account.currency,
       last_four_digits: account.last_four_digits || '',
+      client_id: account.client_id || '',
       other_last_fours: account.other_last_fours || [],
       bank_name: account.bank_name || '',
       opening_balance: account.opening_balance ?? '0.00',
@@ -62,8 +65,13 @@ export default function AccountForm({ account, initialLastFour = '', onClose, on
   async function handleSubmit(e) {
     e.preventDefault()
     setError('')
-    let others = form.other_last_fours
-    if (otherDraft) {
+    let others = isBrokerage ? [] : form.other_last_fours
+    const clientId = form.client_id.trim().toUpperCase()
+    if (isBrokerage && clientId && !(/^[A-Z0-9]{4,16}$/.test(clientId) && /\d/.test(clientId))) {
+      setError('Client ID is 4 to 16 letters or digits, with at least one digit.')
+      return
+    }
+    if (!isBrokerage && otherDraft) {
       const four = otherDraft.trim()
       if (!/^\d{4}$/.test(four)) {
         setError('Finish or clear the other card number first (exactly 4 digits).')
@@ -79,7 +87,7 @@ export default function AccountForm({ account, initialLastFour = '', onClose, on
       }
       others = [...others, four]
     }
-    if (!form.last_four_digits && others.length > 0) {
+    if (!isBrokerage && !form.last_four_digits && others.length > 0) {
       setError('Remove the other card numbers first, or keep the main last 4 digits.')
       return
     }
@@ -90,7 +98,8 @@ export default function AccountForm({ account, initialLastFour = '', onClose, on
         type: form.type,
         currency: form.currency,
         last_four_digits: form.last_four_digits || null,
-        other_last_fours: others,
+        client_id: isBrokerage ? clientId || null : null,
+        ...(isBrokerage ? {} : { other_last_fours: others }),
         bank_name: form.bank_name.trim() || null,
         opening_balance: form.opening_balance || '0.00',
         icon: form.icon.trim() || null,
@@ -102,7 +111,14 @@ export default function AccountForm({ account, initialLastFour = '', onClose, on
       }
       onSaved()
     } catch (err) {
-      setError(err.response?.data?.detail || 'Could not save account.')
+      const detail = err.response?.data?.detail
+      setError(
+        typeof detail === 'string'
+          ? detail
+          : Array.isArray(detail) && detail.length
+            ? detail.map((d) => d.msg).join('; ')
+            : 'Could not save account.',
+      )
     } finally {
       setSubmitting(false)
     }
@@ -146,7 +162,21 @@ export default function AccountForm({ account, initialLastFour = '', onClose, on
           </div>
         </div>
 
-        <label htmlFor="account-last4">Last 4 digits</label>
+        {isBrokerage && (
+          <>
+            <label htmlFor="account-client-id">Client ID</label>
+            <input
+              id="account-client-id"
+              value={form.client_id}
+              onChange={(e) => set('client_id', e.target.value.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 16))}
+              maxLength={16}
+              placeholder="AB1234"
+              autoComplete="off"
+            />
+          </>
+        )}
+
+        <label htmlFor="account-last4">{isBrokerage ? 'Demat (BO ID) last 4 (optional)' : 'Last 4 digits'}</label>
         <input
           id="account-last4"
           value={form.last_four_digits}
@@ -156,7 +186,7 @@ export default function AccountForm({ account, initialLastFour = '', onClose, on
           placeholder="1234"
         />
 
-        {(form.last_four_digits.length === 4 || form.other_last_fours.length > 0 || otherDraft) && (
+        {!isBrokerage && (form.last_four_digits.length === 4 || form.other_last_fours.length > 0 || otherDraft) && (
           <>
             <label htmlFor="account-other-last4">Other card numbers on this bill</label>
             {form.other_last_fours.length > 0 && (

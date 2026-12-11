@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.accounts import numbers
 from app.currency.service import RateUnavailable, get_rate
 from app.config import settings
-from app.investments import parsing, statement_parser
+from app.investments import parsing, prices, statement_parser
 from app.models import Account, Holding, HoldingImport, JobRun, SecurityPrice
 from app.secrets import crypto as secrets_crypto
 from app.secrets import service as secrets_service
@@ -109,6 +109,7 @@ def compute_diff(current: list[Holding], rows: list[dict]) -> dict:
             changed.append(
                 {
                     "isin": isin,
+                    "symbol": row.get("symbol") or held.symbol,
                     "name": row["name"],
                     "old_quantity": held.quantity,
                     "new_quantity": new_qty,
@@ -118,7 +119,7 @@ def compute_diff(current: list[Holding], rows: list[dict]) -> dict:
                 }
             )
     removed = [
-        {"isin": h.isin, "name": h.name, "quantity": h.quantity, "avg_cost": h.avg_cost}
+        {"isin": h.isin, "symbol": h.symbol, "name": h.name, "quantity": h.quantity, "avg_cost": h.avg_cost}
         for isin, h in now_by_isin.items()
         if isin not in snapshot
     ]
@@ -163,6 +164,37 @@ async def list_imports(
     return [_summary(i) for i in (await session.execute(stmt)).scalars().all()]
 
 
+async def _keep_held_unresolved(
+    session: AsyncSession, user_id: uuid.UUID, account_id: uuid.UUID, result: parsing.ParseResult
+) -> None:
+    """A symbol no list could place that matches a holding already in the account keeps that holding
+    unchanged: it must not look like a sale just because a download failed."""
+    by_symbol: dict[str, Holding] = {}
+    for h in await _current_holdings(session, user_id, account_id):
+        if h.symbol:
+            ident = h.symbol.strip().upper()
+            by_symbol.setdefault(ident, h)
+            by_symbol.setdefault(parsing.KITE_SUFFIX.sub("", ident), h)
+    present = {r.isin for r in result.rows}
+    for p in result.unresolved:
+        ident = (p.symbol or p.name).strip().upper()
+        h = by_symbol.get(ident) or by_symbol.get(parsing.KITE_SUFFIX.sub("", ident))
+        if h is None or h.isin in present:
+            continue
+        present.add(h.isin)
+        result.rows.append(
+            parsing.ParsedRow(
+                isin=h.isin,
+                symbol=h.symbol or "",
+                name=h.name,
+                asset_class=h.asset_class,
+                quantity=h.quantity,
+                avg_cost=h.avg_cost,
+            )
+        )
+        result.warnings.append(f"{p.label}: not resolved, your existing holding is kept unchanged")
+
+
 async def create_import(
     session: AsyncSession,
     user_id: uuid.UUID,
@@ -171,7 +203,7 @@ async def create_import(
     content: bytes,
     as_of: date | None,
 ) -> HoldingImport:
-    await get_brokerage_account(session, user_id, account_id)
+    account_client_id = (await get_brokerage_account(session, user_id, account_id)).client_id
     if len(content) > parsing.MAX_FILE_BYTES:
         raise ValidationError("File is larger than 5 MB")
     today = today_ist()
@@ -179,9 +211,20 @@ async def create_import(
     if as_of > today:
         raise ValidationError("as_of cannot be in the future")
     try:
-        result = parsing.parse_holdings_file(filename, content)
+        raw = parsing.read_holdings_file(filename, content)
+        maps = None
+        if raw.pending:
+            await session.commit()  # end the read transaction before the slow downloads
+            maps = await prices.symbol_maps(today)
+        result = parsing.finalize_holdings(raw, maps)
     except parsing.ParseError as exc:
         raise ValidationError(str(exc)) from exc
+    if result.unresolved:
+        await _keep_held_unresolved(session, user_id, account_id, result)
+    if result.client_id and account_client_id and result.client_id != account_client_id:
+        result.warnings.append(
+            f"The file names client ID {result.client_id}, but this account is {account_client_id}. Check the account."
+        )
     imp = HoldingImport(
         user_id=user_id,
         account_id=account_id,
@@ -303,10 +346,15 @@ def _receipts_root() -> Path:
 
 
 async def match_section_account(
-    session: AsyncSession, user_id: uuid.UUID, last4: str | None, broker: str | None
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    last4: str | None,
+    broker: str | None,
+    client_id: str | None = None,
 ) -> uuid.UUID | None:
-    """Active brokerage account whose last_four_digits equals the section's; else the single active
-    brokerage account whose name contains the section's broker name; else None."""
+    """The single active brokerage account whose client ID equals the one in the statement (exact,
+    case-insensitive); else the one whose last_four_digits equals the section's; else the single
+    active brokerage account whose name contains the section's broker name; else None."""
     accounts = list(
         (
             await session.execute(
@@ -314,6 +362,10 @@ async def match_section_account(
             )
         ).scalars().all()
     )
+    if client_id:
+        hits = [a for a in accounts if a.client_id and a.client_id.upper() == client_id.upper()]
+        if len(hits) == 1:
+            return hits[0].id
     if last4:
         hits = [a for a in accounts if numbers.has_last_four(a, last4)]
         if len(hits) == 1:
@@ -353,7 +405,9 @@ async def create_statement_imports(
     as_of = min(parsed.as_of or fallback_as_of, today_ist())
     out: list[HoldingImport] = []
     for i, section in enumerate(parsed.sections):
-        account_id = await match_section_account(session, user_id, section.last4, section.broker)
+        account_id = await match_section_account(
+            session, user_id, section.last4, section.broker, parsed.client_id if len(parsed.sections) == 1 else None
+        )
         if i == 0 and existing is not None:
             imp = existing
         else:

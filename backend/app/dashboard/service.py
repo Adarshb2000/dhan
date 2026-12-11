@@ -256,6 +256,7 @@ async def account_balances(
                 "type": a.type,
                 "currency": a.currency,
                 "last_four_digits": a.last_four_digits,
+                "client_id": a.client_id,
                 "bank_name": a.bank_name,
                 "opening_balance": a.opening_balance,
                 "icon": a.icon,

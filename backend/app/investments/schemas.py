@@ -18,6 +18,7 @@ class ImportRow(BaseModel):
 
 class DiffChange(BaseModel):
     isin: str
+    symbol: str | None = None
     name: str
     old_quantity: Decimal
     new_quantity: Decimal
@@ -28,6 +29,7 @@ class DiffChange(BaseModel):
 
 class DiffRemoved(BaseModel):
     isin: str
+    symbol: str | None = None
     name: str
     quantity: Decimal
     avg_cost: Decimal | None

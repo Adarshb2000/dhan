@@ -8,6 +8,12 @@ function errorText(err, fallback) {
   return typeof detail === 'string' ? detail : fallback
 }
 
+// The symbol first (the owner thinks in symbols), then the name and the ISIN to check against.
+function label(item) {
+  const parts = [item.symbol, item.name, item.isin].filter(Boolean)
+  return parts.filter((p, i) => parts.indexOf(p) === i).join(' · ')
+}
+
 function DiffList({ title, items, render }) {
   if (!items.length) return null
   return (
@@ -122,13 +128,13 @@ export default function ImportModal({ accounts, defaultAccountId, initialPreview
             <DiffList
               title="Added"
               items={added}
-              render={(r) => `${r.name}: ${Number(r.quantity)} units`}
+              render={(r) => `${label(r)}: ${Number(r.quantity)} units`}
             />
             <DiffList
               title="Changed"
               items={changed}
               render={(c) =>
-                `${c.name}: ${Number(c.old_quantity)} to ${Number(c.new_quantity)} units` +
+                `${label(c)}: ${Number(c.old_quantity)} to ${Number(c.new_quantity)} units` +
                 (c.avg_cost_kept
                   ? ', avg cost kept'
                   : c.old_avg_cost !== c.new_avg_cost
@@ -139,7 +145,7 @@ export default function ImportModal({ accounts, defaultAccountId, initialPreview
             <DiffList
               title="Removed"
               items={removed}
-              render={(r) => `${r.name}: ${Number(r.quantity)} units no longer held`}
+              render={(r) => `${label(r)}: ${Number(r.quantity)} units no longer held`}
             />
           </div>
           {preview.warnings.length > 0 && (

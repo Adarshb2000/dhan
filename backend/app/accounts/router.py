@@ -43,6 +43,7 @@ def _to_out(
         currency=account.currency,
         last_four_digits=account.last_four_digits,
         other_last_fours=list(account.other_last_fours or []),
+        client_id=account.client_id,
         bank_name=account.bank_name,
         opening_balance=account.opening_balance,
         icon=account.icon,

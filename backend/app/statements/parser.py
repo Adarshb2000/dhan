@@ -121,6 +121,7 @@ FORMULA_REASON = "Formula without a saved value; open and save the file in Excel
 def _sheet_rows(sheet) -> list[list]:
     """The sheet's rows, bounded in both directions: a stray cell far to the right (column 16000) must not
     make openpyxl pad every row to that width."""
+    sheet.reset_dimensions()  # some exporters (Go excelize) write <dimension ref="A1"/>, which read-only mode trusts
     rows: list[list] = []
     for row in sheet.iter_rows(max_col=MAX_COLUMNS, max_row=MAX_READ_ROWS * 2 + 1, values_only=True):
         rows.append(list(row))

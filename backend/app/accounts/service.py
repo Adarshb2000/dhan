@@ -198,8 +198,26 @@ async def _check_numbers(
             raise AccountValidationError(f"The number {number} is already on the account {taken}")
 
 
+async def _check_client_id(
+    session: AsyncSession, user_id: uuid.UUID, own_id: uuid.UUID | None, account_type: str, client_id: str | None
+) -> None:
+    if client_id is None:
+        return
+    if account_type != "brokerage":
+        raise AccountValidationError("A client ID is only for brokerage accounts")
+    stmt = select(Account.name).where(
+        Account.user_id == user_id, Account.type == "brokerage", Account.is_active.is_(True), Account.client_id == client_id
+    )
+    if own_id is not None:
+        stmt = stmt.where(Account.id != own_id)
+    taken = (await session.execute(stmt.limit(1))).scalar_one_or_none()
+    if taken is not None:
+        raise AccountValidationError(f"The client ID {client_id} is already on the account {taken}")
+
+
 async def create_account(session: AsyncSession, user_id: uuid.UUID, data: AccountCreate) -> Account:
     await _check_numbers(session, user_id, None, data.last_four_digits, data.other_last_fours)
+    await _check_client_id(session, user_id, None, data.type, data.client_id)
     account = Account(
         user_id=user_id,
         name=data.name,
@@ -207,6 +225,7 @@ async def create_account(session: AsyncSession, user_id: uuid.UUID, data: Accoun
         currency=data.currency,
         last_four_digits=data.last_four_digits,
         other_last_fours=list(data.other_last_fours),
+        client_id=data.client_id,
         bank_name=data.bank_name,
         opening_balance=data.opening_balance,
         icon=data.icon,
@@ -263,6 +282,12 @@ async def update_account(
             raise AccountValidationError("A fixed deposit account made from an advice cannot change type")
     if updates.get("other_last_fours") is None:
         updates.pop("other_last_fours", None)
+    new_type = updates.get("type", account.type)
+    if new_type != "brokerage" and "client_id" not in updates:
+        updates["client_id"] = None  # the client ID goes with the brokerage type
+    if new_type == "brokerage":
+        updates["other_last_fours"] = []  # other card numbers would route card mail to a brokerage account
+    await _check_client_id(session, user_id, account.id, new_type, updates.get("client_id", account.client_id))
     main = updates.get("last_four_digits", account.last_four_digits)
     others = updates.get("other_last_fours", list(account.other_last_fours or []))
     await _check_numbers(session, user_id, account.id, main, others, numbers.last_fours(account))

@@ -85,6 +85,7 @@ export default function AccountDetail() {
         <div className="account-hero__meta">
           {meta.label}
           {account.bank_name ? ` · ${account.bank_name}` : ''}
+          {account.client_id ? ` · Client ID ${account.client_id}` : ''}
           {account.last_four_digits ? ` · ••••${account.last_four_digits}` : ''}
           {account.last_four_digits && account.other_last_fours?.length
             ? ` · also ${account.other_last_fours.map((n) => `••••${n}`).join(', ')}`

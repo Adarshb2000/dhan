@@ -23,17 +23,52 @@ MAX_ROWS = 10_000
 ISIN_IN = re.compile(r"^IN[A-Z0-9]{9}[0-9]$")
 ISIN_ANY = re.compile(r"^[A-Z]{2}[A-Z0-9]{9}[0-9]$")
 ETF_NAME = re.compile(r"ETF\b|BEES")
-FORMULA_XML = re.compile(rb"<(?:\w+:)?f[ >/]")
 
 QTY_QUANT = Decimal("0.000001")
 COST_QUANT = Decimal("0.0001")
 MAX_QTY = Decimal("100000000000000")  # Numeric(20,6) holds < 1e14
 MAX_COST = Decimal("100000000000000")  # Numeric(18,4) holds < 1e14
 
-SYMBOL_HEADERS = ["symbol", "instrument"]
+ISIN_HEADERS = ["isin", "isincode", "isinno", "isinnumber"]
+SYMBOL_HEADERS = [
+    "symbol",
+    "instrument",
+    "tradingsymbol",
+    "scrip",
+    "scripname",
+    "stock",
+    "security",
+    "securityname",
+    "tickersymbol",
+]
 NAME_HEADERS = ["stockname", "schemename", "name"]
-QTY_HEADERS = ["quantityavailable", "quantity", "qty", "units"]
-COST_HEADERS = ["averageprice", "avgcost", "averagecost", "avgprice", "averagebuyprice", "avgbuyprice"]
+# Order is the pick order: the total, else what is available. Pledged / T1 / collateral columns are never aliases.
+QTY_HEADERS = [
+    "totalquantity",
+    "quantityavailable",
+    "quantityheld",
+    "holdingqty",
+    "quantity",
+    "qty",
+    "units",
+    "freequantity",
+    "balance",
+]
+COST_HEADERS = [
+    "averageprice",
+    "avgcost",
+    "averagecost",
+    "avgprice",
+    "averagebuyprice",
+    "avgbuyprice",
+    "averagecostprice",
+    "buyavg",
+    "buyprice",
+]
+KITE_HEADERS = {"instrument", "qty", "avgcost", "ltp", "curval"}
+HEADER_SCAN_ROWS = 50
+# Kite adds the NSE series to some symbols ("-BE"); the bhavcopy symbol has none.
+KITE_SUFFIX = re.compile(r"-(?:BE|BZ|BL|BT|SM|ST|IL|GB|GS|E1|N\d|W\d)$")
 
 
 class ParseError(Exception):
@@ -61,10 +96,55 @@ class ParsedRow:
 
 
 @dataclass
+class PendingRow:
+    """A holding with no ISIN column: resolved later from the symbol maps."""
+
+    label: str
+    symbol: str
+    name: str
+    sheet: str
+    quantity: Decimal
+    avg_cost: Decimal | None
+
+
+@dataclass
+class SymbolMaps:
+    """nse: bhavcopy symbol -> (isin, instrument name). amfi: normalised scheme name -> isin."""
+
+    nse: dict[str, tuple[str, str]] = field(default_factory=dict)
+    amfi: dict[str, str] = field(default_factory=dict)
+    nse_ok: bool = True
+    amfi_ok: bool = True
+
+
+@dataclass
 class ParseResult:
     source: str
     rows: list[ParsedRow]
     warnings: list[str] = field(default_factory=list)
+    client_id: str | None = None  # the broker client ID named in the file, if exactly one
+    unresolved: list["PendingRow"] = field(default_factory=list)  # symbols no list could place
+
+
+@dataclass
+class SheetRows:
+    name: str
+    rows: list[ParsedRow]
+    pending: list[PendingRow]
+
+
+@dataclass
+class RawParse:
+    """Stage one: rows with an ISIN are final, pending rows still need a symbol lookup."""
+
+    source: str
+    sheets: list[SheetRows]
+    warnings: list[str]
+    client_id: str | None = None
+
+    @property
+    def pending(self) -> list[PendingRow]:
+        return [p for sheet in self.sheets for p in sheet.pending]
 
 
 def _norm(value) -> str:
@@ -111,65 +191,124 @@ def _check_formula_text(value) -> None:
         raise ParseError("The file contains formulas, which are not accepted. Export values only.")
 
 
-def _parse_table(sheet_name: str, rows: list[list], warnings: list[str]) -> tuple[list[ParsedRow], bool]:
-    """Returns (rows, header_found)."""
-    header_pos = None
-    for i, row in enumerate(rows):
-        if any(_norm(cell) == "isin" for cell in row):
-            header_pos = i
-            break
-    if header_pos is None:
+FORMULA_MSG = "The workbook contains formulas, which are not accepted. Export values only."
+_CLIENT_ID_TEXT = re.compile(r"\bclient\s*(?:id|code)\b\s*[:\-]?\s*([A-Za-z0-9]{4,16})\b", re.IGNORECASE)
+
+
+def _client_id_value(value: str) -> str | None:
+    """4 to 16 letters or digits with at least one digit (a real ID, not a word)."""
+    ok = 4 <= len(value) <= 16 and value.isascii() and value.isalnum() and any(c.isdigit() for c in value)
+    return value.upper() if ok else None
+
+
+def find_client_id(rows: list[list]) -> str | None:
+    """A broker client ID named in the first rows ("Client ID" cell then its value, or "Client ID: AB1234"
+    in one cell). Upper case; None unless exactly one distinct value is found."""
+    found: set[str] = set()
+    for row in rows[:HEADER_SCAN_ROWS]:
+        cells = [_cell_text(c) for c in row]
+        for i, text in enumerate(cells):
+            if _norm(text) in ("clientid", "clientcode"):
+                value = _client_id_value(next((c for c in cells[i + 1 :] if c), ""))
+                if value:
+                    found.add(value)
+            elif (m := _CLIENT_ID_TEXT.search(text)) and (value := _client_id_value(m.group(1))):
+                found.add(value)
+    return found.pop() if len(found) == 1 else None
+
+
+def _find_header(rows: list[list]) -> tuple[int, dict[str, int]] | None:
+    """First row (of the first 50) with a quantity column and an ISIN, symbol or name column."""
+    for i, row in enumerate(rows[:HEADER_SCAN_ROWS]):
+        index: dict[str, int] = {}
+        for col, cell in enumerate(row):
+            key = _norm(cell)
+            if key and key not in index:
+                index[key] = col
+        if _pick(index, QTY_HEADERS) is None:
+            continue
+        if any(_pick(index, group) is not None for group in (ISIN_HEADERS, SYMBOL_HEADERS, NAME_HEADERS)):
+            return i, index
+    return None
+
+
+def _parse_table(
+    sheet_name: str,
+    rows: list[list],
+    warnings: list[str],
+    pending: list[PendingRow],
+    formulas: frozenset | set = frozenset(),
+) -> tuple[list[ParsedRow], bool]:
+    """Returns (rows with an ISIN, header_found). Rows without an ISIN column go to ``pending``."""
+    found = _find_header(rows)
+    if found is None:
+        for row in rows[:HEADER_SCAN_ROWS]:
+            if any(_norm(cell) in ISIN_HEADERS for cell in row):
+                warnings.append(f"{sheet_name}: no quantity column found, sheet skipped")
+                return [], True
         return [], False
-    header_index: dict[str, int] = {}
-    for col, cell in enumerate(rows[header_pos]):
-        key = _norm(cell)
-        if key and key not in header_index:
-            header_index[key] = col
-    isin_col = header_index["isin"]
+    header_pos, header_index = found
+    if any((header_pos, c) in formulas for c in range(len(rows[header_pos]))):
+        raise ParseError(FORMULA_MSG)
+    isin_col = _pick(header_index, ISIN_HEADERS)
     qty_col = _pick(header_index, QTY_HEADERS)
-    if qty_col is None:
-        warnings.append(f"{sheet_name}: no quantity column found, sheet skipped")
-        return [], True
     cost_col = _pick(header_index, COST_HEADERS)
     symbol_col = _pick(header_index, SYMBOL_HEADERS)
     name_col = _pick(header_index, NAME_HEADERS)
+    key_col = isin_col if isin_col is not None else (symbol_col if symbol_col is not None else name_col)
 
     def cell(row: list, col: int | None):
         return row[col] if col is not None and col < len(row) else None
 
     out: list[ParsedRow] = []
-    for row in rows[header_pos + 1 :]:
-        raw_isin = _cell_text(cell(row, isin_col))
-        if not raw_isin:
-            break  # table ends at the first blank ISIN
-        for value in row:
-            _check_formula_text(value)
-        isin = re.sub(r"\s+", "", raw_isin).upper()
-        if ISIN_IN.match(isin):
-            pass
-        elif ISIN_ANY.match(isin):
-            warnings.append(f"{isin}: non-Indian ISIN accepted")
+    used_cols = [c for c in (key_col, qty_col, cost_col, symbol_col, name_col) if c is not None]
+    for pos in range(header_pos + 1, len(rows)):
+        row = rows[pos]
+        raw_key = _cell_text(cell(row, key_col))
+        if not raw_key:
+            break  # table ends at the first blank ISIN (or symbol) cell
+        # A formula only matters where the import reads: the header and these columns. Elsewhere the
+        # cached value is ignored, so a summary column of formulas does not sink the file.
+        for c in used_cols:
+            if (pos, c) in formulas:
+                raise ParseError(FORMULA_MSG)
+            _check_formula_text(cell(row, c))
+        symbol = _cell_text(cell(row, symbol_col))
+        name = _cell_text(cell(row, name_col))
+        if isin_col is not None:
+            isin = re.sub(r"\s+", "", raw_key).upper()
+            label = isin
+            if ISIN_IN.match(isin):
+                pass
+            elif ISIN_ANY.match(isin):
+                warnings.append(f"{isin}: non-Indian ISIN accepted")
+            else:
+                warnings.append(f"{raw_key[:20]}: invalid ISIN, row skipped")
+                continue
         else:
-            warnings.append(f"{raw_isin[:20]}: invalid ISIN, row skipped")
-            continue
+            isin = ""
+            label = raw_key[:60]
         qty = _to_decimal(cell(row, qty_col))
         if qty is None:
-            warnings.append(f"{isin}: unreadable quantity, row skipped")
+            warnings.append(f"{label}: unreadable quantity, row skipped")
             continue
         if qty == 0:
             continue
         if qty < 0 or qty >= MAX_QTY:
-            warnings.append(f"{isin}: quantity out of range, row skipped")
+            warnings.append(f"{label}: quantity out of range, row skipped")
             continue
         cost = None
         raw_cost = cell(row, cost_col)
         if cost_col is not None and _cell_text(raw_cost):
             cost = _to_decimal(raw_cost)
             if cost is None or cost < 0 or cost >= MAX_COST:
-                warnings.append(f"{isin}: unreadable average cost, left blank")
+                warnings.append(f"{label}: unreadable average cost, left blank")
                 cost = None
-        symbol = _cell_text(cell(row, symbol_col))
-        name = _cell_text(cell(row, name_col))
+        qty = qty.quantize(QTY_QUANT, rounding=ROUND_HALF_UP)
+        cost = None if cost is None else cost.quantize(COST_QUANT, rounding=ROUND_HALF_UP)
+        if isin_col is None:
+            pending.append(PendingRow(label, symbol, name, sheet_name, qty, cost))
+            continue
         name = name or symbol or isin
         out.append(
             ParsedRow(
@@ -177,11 +316,50 @@ def _parse_table(sheet_name: str, rows: list[list], warnings: list[str]) -> tupl
                 symbol=(symbol or name)[:100],
                 name=name[:255],
                 asset_class=classify(isin, f"{name} {symbol}", sheet_name),
-                quantity=qty.quantize(QTY_QUANT, rounding=ROUND_HALF_UP),
-                avg_cost=None if cost is None else cost.quantize(COST_QUANT, rounding=ROUND_HALF_UP),
+                quantity=qty,
+                avg_cost=cost,
             )
         )
     return out, True
+
+
+def resolve_pending(
+    pending: list[PendingRow], maps: SymbolMaps, warnings: list[str]
+) -> tuple[list[ParsedRow], list[PendingRow]]:
+    """NSE symbol first (Kite suffix stripped), then exact AMFI scheme name. Never a guess.
+    Returns (resolved rows, rows no list could place)."""
+    out: list[ParsedRow] = []
+    unresolved: list[PendingRow] = []
+    for p in pending:
+        ident = (p.symbol or p.name).strip().upper()
+        hit = maps.nse.get(ident) or maps.nse.get(KITE_SUFFIX.sub("", ident))
+        isin, name = (hit[0], hit[1]) if hit else ("", "")
+        if not isin:
+            fund = maps.amfi.get(_norm(p.name or p.symbol))
+            if fund:
+                isin, name = fund, p.name or p.symbol
+        if not isin:
+            down = [label for label, ok in (("NSE", maps.nse_ok), ("AMFI", maps.amfi_ok)) if not ok]
+            if down:
+                warnings.append(
+                    f"{p.label}: the {' and '.join(down)} list could not be downloaded, try again later; row left out"
+                )
+            else:
+                warnings.append(f"{p.label}: no NSE symbol or fund name found, row left out")
+            unresolved.append(p)
+            continue
+        name = name or p.name or p.symbol
+        out.append(
+            ParsedRow(
+                isin=isin,
+                symbol=(p.symbol or p.name)[:100],
+                name=name[:255],
+                asset_class=classify(isin, f"{name} {p.symbol}", p.sheet),
+                quantity=p.quantity,
+                avg_cost=p.avg_cost,
+            )
+        )
+    return out, unresolved
 
 
 def merge_duplicates(rows: list[ParsedRow], warnings: list[str]) -> list[ParsedRow]:
@@ -278,43 +456,61 @@ def _check_xlsx_container_inner(content: bytes) -> None:
             types = b""
         if b"macroEnabled" in types:
             raise ParseError("Macro-enabled workbooks are not accepted")
-        for info in infos:
-            if info.filename.startswith("xl/worksheets/") and info.filename.endswith(".xml"):
-                with zf.open(info) as fh:
-                    tail = b""
-                    while chunk := fh.read(1 << 20):
-                        if FORMULA_XML.search(tail + chunk):
-                            raise ParseError("The workbook contains formulas, which are not accepted. Export values only.")
-                        tail = chunk[-4:]
 
 
-def _read_xlsx(content: bytes) -> list[tuple[str, list[list]]]:
+def _sheet_rows(ws) -> list[list]:
+    # Some exporters (Go excelize, Zerodha Console) write <dimension ref="A1"/> for every sheet and
+    # openpyxl read-only trusts it, returning one cell. Ignore the declared size and read what is there.
+    ws.reset_dimensions()
+    rows: list[list] = []
+    for row in ws.iter_rows(values_only=True):
+        rows.append(list(row))
+        if len(rows) > MAX_ROWS + 1000:
+            break
+    return rows
+
+
+def _is_formula(cell) -> bool:
+    """A formula as openpyxl gives it with data_only=False: a string, or an array / data table formula object."""
+    from openpyxl.worksheet.formula import ArrayFormula, DataTableFormula
+
+    return isinstance(cell, (ArrayFormula, DataTableFormula)) or (isinstance(cell, str) and cell.lstrip().startswith("="))
+
+
+def _read_xlsx(content: bytes) -> tuple[list[tuple[str, list[list]]], dict[str, set[tuple[int, int]]]]:
+    """Sheets as cached values, plus per sheet the (row, col) of every cell that holds a formula.
+    The workbook is opened twice, as the statements reader does: once for values, once for formulas."""
     _check_xlsx_container(content)
     from openpyxl import load_workbook
 
     try:
-        wb = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
+        values = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
+        formulas = load_workbook(io.BytesIO(content), read_only=True, data_only=False)
     except Exception as exc:  # noqa: BLE001 — any openpyxl failure means an unusable file
         logger.warning("openpyxl load failed: %s", exc.__class__.__name__)
         raise ParseError(NOT_XLSX) from exc
     sheets: list[tuple[str, list[list]]] = []
+    masks: dict[str, set[tuple[int, int]]] = {}
     try:
-        for ws in wb.worksheets:
-            rows: list[list] = []
-            for row in ws.iter_rows(values_only=True):
-                rows.append(list(row))
-                if len(rows) > MAX_ROWS + 1000:
-                    break
+        for ws, wf in zip(values.worksheets, formulas.worksheets):
+            rows = _sheet_rows(ws)
             sheets.append((ws.title, rows))
+            masks[ws.title] = {
+                (r, c)
+                for r, raw in enumerate(_sheet_rows(wf))
+                for c, cell in enumerate(raw)
+                if _is_formula(cell)
+            }
     except Exception as exc:  # noqa: BLE001
         logger.warning("openpyxl read failed: %s", exc.__class__.__name__)
         raise ParseError(NOT_XLSX) from exc
     finally:
-        wb.close()
-    return sheets
+        values.close()
+        formulas.close()
+    return sheets, masks
 
 
-def parse_holdings_file(filename: str, content: bytes) -> ParseResult:
+def read_holdings_file(filename: str, content: bytes) -> RawParse:
     lower = (filename or "").lower()
     warnings: list[str] = []
     if lower.endswith((".xlsm", ".xlsb", ".xltm")):
@@ -322,36 +518,50 @@ def parse_holdings_file(filename: str, content: bytes) -> ParseResult:
     if lower.endswith(".xls"):
         raise ParseError("Legacy .xls files are not supported. Save as .xlsx or .csv.")
     if lower.endswith(".xlsx"):
-        sheets = _read_xlsx(content)
+        sheets, formula_masks = _read_xlsx(content)
         is_csv = False
     elif lower.endswith(".csv"):
         sheets = [("csv", _read_csv(content))]
+        formula_masks = {}
         is_csv = True
     else:
         raise ParseError("Upload an .xlsx or .csv file")
 
-    all_rows: list[ParsedRow] = []
+    sheet_rows: list[SheetRows] = []
     header_texts: set[str] = set()
     found_header = False
+    formula_skipped = False
+    client_ids = {c for c in (find_client_id(rows) for _, rows in sheets) if c}
     for sheet_name, rows in sheets:
-        for row in rows:
-            for value in row:
-                _check_formula_text(value)
-        parsed, header = _parse_table(sheet_name, rows, warnings)
+        sheet_pending: list[PendingRow] = []
+        try:
+            if is_csv:
+                for row in rows:
+                    for value in row:
+                        _check_formula_text(value)
+            parsed, header = _parse_table(sheet_name, rows, warnings, sheet_pending, formula_masks.get(sheet_name, set()))
+        except ParseError:
+            if is_csv:
+                raise
+            warnings.append(f"{sheet_name}: a formula is in a cell the import reads, sheet skipped")
+            formula_skipped = True
+            continue
         found_header = found_header or header
         if header:
             for row in rows:
                 header_texts.update(_norm(c) for c in row)
-        all_rows.extend(parsed)
+        sheet_rows.append(SheetRows(sheet_name, parsed, sheet_pending))
+    if not found_header and formula_skipped:
+        raise ParseError(FORMULA_MSG)
     if not found_header:
-        raise ParseError("No holdings table found: need a header row with an ISIN column")
-    if not all_rows:
-        raise ParseError("The file has no holdings with a quantity above zero")
-    rows = merge_duplicates(all_rows, warnings)
-    if len(rows) > MAX_ROWS:
-        raise ParseError("Too many holdings in one file")
+        raise ParseError(
+            "No holdings table found: looked in the first 50 rows for a header with a quantity column "
+            "(Quantity, Qty, Units) and an ISIN, symbol, instrument or name column"
+        )
 
-    if is_csv:
+    if KITE_HEADERS <= header_texts:
+        source = "kite_csv"
+    elif is_csv:
         source = "generic_csv"
     elif "quantityavailable" in header_texts:
         source = "zerodha_xlsx"
@@ -359,4 +569,57 @@ def parse_holdings_file(filename: str, content: bytes) -> ParseResult:
         source = "groww_xlsx"
     else:
         source = "generic_xlsx"
-    return ParseResult(source=source, rows=rows, warnings=warnings)
+    client_id = client_ids.pop() if len(client_ids) == 1 else None
+    return RawParse(source=source, sheets=sheet_rows, warnings=warnings, client_id=client_id)
+
+
+def _drop_repeated_sheets(per_sheet: list[list[ParsedRow]]) -> list[int]:
+    """Indexes of the sheets to keep. A sheet whose every row (same ISIN and quantity) is on other sheets
+    is a summary (Console's "Combined" repeats Equity and Mutual Funds): dropped without a warning, so its
+    rows are not counted twice. Checked from the last sheet back."""
+    keep = list(range(len(per_sheet)))
+    for i in reversed(range(len(per_sheet))):
+        mine = {(r.isin, r.quantity) for r in per_sheet[i]}
+        if not mine:
+            continue
+        others = {(r.isin, r.quantity) for j in keep if j != i for r in per_sheet[j]}
+        if mine <= others:
+            keep.remove(i)
+    return keep
+
+
+def finalize_holdings(raw: RawParse, maps: SymbolMaps | None = None) -> ParseResult:
+    warnings = raw.warnings
+    maps = maps or SymbolMaps(nse_ok=False, amfi_ok=False)
+    per_sheet: list[list[ParsedRow]] = []
+    unresolved: list[PendingRow] = []
+    for sheet in raw.sheets:
+        rows = list(sheet.rows)
+        if sheet.pending:
+            resolved, missed = resolve_pending(sheet.pending, maps, warnings)
+            rows.extend(resolved)
+            unresolved.extend(missed)
+        per_sheet.append(merge_duplicates(rows, warnings))  # sums only within one sheet
+    if raw.pending and not any(per_sheet):
+        raise ParseError(
+            f"None of the {len(raw.pending)} holdings could be matched to an ISIN (first: {raw.pending[0].label}). "
+            "Check the symbols, or try again later if the NSE and AMFI lists were unavailable."
+        )
+    rows: list[ParsedRow] = []
+    seen: set[str] = set()
+    for i in _drop_repeated_sheets(per_sheet):
+        for row in per_sheet[i]:
+            if row.isin in seen:
+                warnings.append(f"{row.isin}: appears on more than one sheet, the first one is kept")
+                continue
+            seen.add(row.isin)
+            rows.append(row)
+    if not rows:
+        raise ParseError("The file has no holdings with a quantity above zero")
+    if len(rows) > MAX_ROWS:
+        raise ParseError("Too many holdings in one file")
+    return ParseResult(source=raw.source, rows=rows, warnings=warnings, client_id=raw.client_id, unresolved=unresolved)
+
+
+def parse_holdings_file(filename: str, content: bytes, maps: SymbolMaps | None = None) -> ParseResult:
+    return finalize_holdings(read_holdings_file(filename, content), maps)
