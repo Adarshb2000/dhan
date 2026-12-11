@@ -437,3 +437,36 @@ they came from ("each review should have the mail attached to it, so that I can 
 - Groups: grouping, counts, samples, flagged items excluded, approve group (ids mismatch 409, one trust count per
   sender, imported never trusted), user scoping.
 - Frontend checks; Playwright: Review groups and the mail popup at 360/1280 (mocked API), focus return.
+
+---
+
+# Phase 22.8: holdings upload accepts any broker export (Kite first)
+
+## Why
+
+The owner uploaded Kite's holdings download and got "No holdings table found: need a header row with an ISIN column".
+Kite's export has no ISIN (`Instrument, Qty., Avg. cost, LTP, Invested, Cur. val, P&L, Net chg., Day chg.`), and the
+parser (`investments/parsing.py:_parse_table`) only finds a header whose cell is exactly "ISIN". Other brokers say
+"ISIN Code", "ISIN No.", etc. The upload should work for any common export.
+
+## Design
+
+- Header detection: the first row (within the first 50 of a sheet) that has a quantity column and at least one of an
+  ISIN column or a symbol/name column. ISIN aliases: isin, isincode, isinno, isinnumber. Symbol aliases add tradingsymbol,
+  scrip, scripname, stock, security, securityname, tickersymbol; quantity aliases add qty, quantityheld, holdingqty,
+  freequantity, totalquantity, balance; cost aliases add avgcost, averagecostprice, buyavg, buyprice. Quantity columns of
+  "pledged"/"T1"/"collateral" are not the holding (Zerodha's quantityavailable rule stays, plus the others summed only
+  when the export documents it: keep it simple — pick the total if present, else available).
+- Rows without an ISIN are resolved by symbol from the free files paisa already fetches: the NSE CM bhavcopy
+  (TckrSymb → ISIN, series EQ/BE/etc.; strip Kite suffixes like "-BE", "-SM", "-ST") and, for funds, AMFI NAVAll.txt by
+  exact scheme name; plus BSE scrip code if a column has it and the BSE bhavcopy is already used (else skip). Cache the
+  symbol map for the day. An unresolved row is kept out with a clear warning ("RELIANCEX: no NSE symbol found"), never
+  guessed; the preview shows resolved ISINs and their names so the user can check before applying.
+- Source label `kite_csv` when the Kite header set is seen. Error text when nothing fits names what it looked for.
+- No network call in tests (fixtures for bhavcopy/AMFI maps). No new paid or keyed API.
+
+## Tests
+
+Kite CSV (real header, symbols incl. "-BE" and an SGB/ETF), Zerodha Console xlsx (unchanged), Groww (unchanged), a
+generic "ISIN Code" sheet, unresolved symbol warning, a header deep in the sheet, a quantity column picked correctly,
+MF by scheme name, preview shows resolved ISIN/name, apply works.
