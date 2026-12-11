@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { discardDocument, listLockedDocuments, unlockDocument } from '../../api/documents.js'
 import { useToast } from '../../context/ToastContext.jsx'
 import { formatDate } from '../../utils/format.js'
@@ -71,6 +71,17 @@ function LockedRow({ item, onDone }) {
     <form className="statement glass" onSubmit={submit} autoComplete="off">
       <span className="statement__title">{item.title}</span>
       <span className="statement__meta">{metaLine(item)}</span>
+      {item.inbox_message_id ? (
+        <Link
+          className="link-btn statement__mail"
+          to={`/inbox/${item.inbox_message_id}?hint=password`}
+          aria-label={`Open the mail for ${item.title}`}
+        >
+          Open the mail
+        </Link>
+      ) : (
+        item.source === 'mail' && <span className="statement__meta">The mail is no longer in Inbox</span>
+      )}
       {error && <div className="form-error" role="alert">{error}</div>}
       <label htmlFor={field}>PDF password (often your PAN in capitals)</label>
       <input

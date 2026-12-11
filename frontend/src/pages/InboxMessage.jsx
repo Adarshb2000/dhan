@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { deleteMailMessage, getMailRaw } from '../api/mail.js'
 import MailKeyGate from '../components/mail/MailKeyGate.jsx'
 import { useToast } from '../context/ToastContext.jsx'
 import { b64decode, gunzip, openSealed } from '../crypto/mailCrypto.js'
 import { formatSize, transportNote } from '../mail/format.js'
 import { parseMime } from '../mail/mime.js'
+import { NO_HINT, hintsForMail } from '../mail/passwordHint.js'
 import { sanitizeHtml } from '../mail/sanitizeHtml.js'
 import '../components/mail/Inbox.css'
 
@@ -40,6 +41,8 @@ function MessageView({ mailKey }) {
   const { id } = useParams()
   const navigate = useNavigate()
   const toast = useToast()
+  const [params] = useSearchParams()
+  const wantsHint = params.get('hint') === 'password'
   const [mail, setMail] = useState(null)
   const [transport, setTransport] = useState('')
   const [failure, setFailure] = useState('')
@@ -74,6 +77,7 @@ function MessageView({ mailKey }) {
     }
   }, [id, mailKey])
 
+  const hints = useMemo(() => (wantsHint && mail ? hintsForMail(mail) : []), [wantsHint, mail])
   const showHtml = mail && mail.html && (formatted || !mail.text)
   const srcDoc = useMemo(() => (showHtml ? frameDocument(mail.html) : ''), [showHtml, mail])
 
@@ -102,6 +106,23 @@ function MessageView({ mailKey }) {
 
   return (
     <div className="glass inbox-card">
+      {wantsHint && (
+        <section className="inbox-hint" aria-labelledby="inbox-hint-title">
+          <h2 id="inbox-hint-title" className="inbox-hint__title">Password hint from this mail</h2>
+          {hints.length > 0 ? (
+            <ul className="inbox-hint__list">
+              {hints.map((h, i) => (
+                <li key={i}>{h}</li>
+              ))}
+            </ul>
+          ) : (
+            <p>{NO_HINT}</p>
+          )}
+          <Link to="/review" className="link-btn inbox-hint__back">
+            Back to the locked file
+          </Link>
+        </section>
+      )}
       <dl className="inbox-headers">
         <dt>From</dt>
         <dd>{mail.headers.from}</dd>

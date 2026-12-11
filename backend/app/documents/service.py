@@ -13,12 +13,13 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from sqlalchemy import func, select, text
+from sqlalchemy import and_, func, or_, select, text
+from sqlalchemy.dialects.postgresql import array
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.investments import service as inv
 from app.investments import statement_parser
-from app.models import AITask, HoldingImport, Receipt, StatementImport
+from app.models import AITask, HoldingImport, InboxMessage, Receipt, StatementImport, User
 from app.secrets import crypto as secrets_crypto
 from app.secrets import service as secrets_service
 from app.statements import service as statements_service
@@ -109,17 +110,38 @@ def _inside_receipts(path: Path) -> bool:
 # ------------------------------------------------------------------ listing
 
 
-async def _mail_task_ids(session: AsyncSession, user_id: uuid.UUID, receipt_task_ids: list[uuid.UUID]) -> set[uuid.UUID]:
-    """Receipt task ids that were chained from a mail: one query over the user's email tasks."""
-    if not receipt_task_ids:
-        return set()
+async def _mail_links(
+    session: AsyncSession, user_id: uuid.UUID, receipt_task_ids: list[uuid.UUID], import_ids: list[uuid.UUID]
+) -> dict[str, uuid.UUID | None]:
+    """Receipt task ids and holdings import ids chained from a mail -> the Inbox message id, or None when that
+    message is gone or sealed to an old mail key. Two queries for any number of items, scoped to the user."""
+    wanted = [str(i) for i in (*receipt_task_ids, *import_ids)]
+    if not wanted:
+        return {}
+    conditions = []
+    if receipt_task_ids:
+        conditions.append(AITask.parsed_result["receipt_task_ids"].has_any(array([str(i) for i in receipt_task_ids])))
+    if import_ids:
+        conditions.append(AITask.parsed_result["holding_import_ids"].has_any(array([str(i) for i in import_ids])))
     rows = await session.execute(
-        select(AITask.parsed_result["receipt_task_ids"]).where(
-            AITask.user_id == user_id, AITask.type == "email", AITask.parsed_result.has_key("receipt_task_ids")
+        select(
+            AITask.parsed_result["receipt_task_ids"],
+            AITask.parsed_result["holding_import_ids"],
+            InboxMessage.id,
+            InboxMessage.key_id,
         )
+        .select_from(AITask)
+        .outerjoin(InboxMessage, and_(InboxMessage.ai_task_id == AITask.id, InboxMessage.user_id == user_id))
+        .where(AITask.user_id == user_id, AITask.type == "email", or_(*conditions))
     )
-    chained = {str(i) for ids in rows.scalars() for i in (ids or [])}
-    return {t for t in receipt_task_ids if str(t) in chained}
+    mail_key_id = (await session.execute(select(User.mail_key_id).where(User.id == user_id))).scalar_one_or_none()
+    links: dict[str, uuid.UUID | None] = {}
+    for receipts, imports, message_id, key_id in rows.all():
+        usable = message_id if message_id is not None and mail_key_id is not None and key_id == mail_key_id else None
+        for i in (*(receipts or []), *(imports or [])):
+            if str(i) in wanted and links.get(str(i)) is None:
+                links[str(i)] = usable
+    return links
 
 
 async def list_locked(session: AsyncSession, user_id: uuid.UUID) -> list[dict]:
@@ -153,13 +175,19 @@ async def list_locked(session: AsyncSession, user_id: uuid.UUID) -> list[dict]:
             .limit(RETRY_CAP)
         )
     ).scalars().all()
-    from_mail = await _mail_task_ids(session, user_id, [t.id for _, t in receipts])
+    links = await _mail_links(
+        session,
+        user_id,
+        [t.id for _, t in receipts],
+        [i.id for i in statements if i.source.startswith("email")],
+    )
     items = [
         {
             "kind": "receipt",
             "id": task.id,
             "title": receipt.original_filename,
-            "source": "mail" if task.id in from_mail else "upload",
+            "source": "mail" if str(task.id) in links else "upload",
+            "inbox_message_id": links.get(str(task.id)),
             "sender_domain": None,
             "received_at": task.created_at,
         }
@@ -171,6 +199,7 @@ async def list_locked(session: AsyncSession, user_id: uuid.UUID) -> list[dict]:
             "id": imp.id,
             "title": imp.email_subject or imp.filename,
             "source": "mail" if imp.source.startswith("email") else "upload",
+            "inbox_message_id": links.get(str(imp.id)),
             "sender_domain": imp.sender_domain,
             "received_at": imp.created_at,
         }
@@ -182,6 +211,7 @@ async def list_locked(session: AsyncSession, user_id: uuid.UUID) -> list[dict]:
             "id": imp.id,
             "title": imp.filename,
             "source": "upload",
+            "inbox_message_id": None,
             "sender_domain": None,
             "received_at": imp.created_at,
         }

@@ -77,7 +77,7 @@ async def test_list_returns_both_kinds_without_paths(client, user, maker, mail_o
     assert st["title"] == "Your holdings statement" and st["source"] == "mail" and st["sender_domain"] == "mail.zerodha.com"
     blob = json.dumps(items)
     assert str(mail_on) not in blob and "file_path" not in blob and ".pdf" not in blob
-    assert all(set(i) == {"kind", "id", "title", "source", "sender_domain", "received_at"} for i in items)
+    assert all(set(i) == {"kind", "id", "title", "source", "inbox_message_id", "sender_domain", "received_at"} for i in items)
     # newest first
     assert [i["received_at"] for i in items] == sorted((i["received_at"] for i in items), reverse=True)
 

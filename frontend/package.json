@@ -9,7 +9,8 @@
     "preview": "vite preview",
     "test:crypto": "node scripts/test-mail-crypto.mjs",
     "check:tokens": "node scripts/check-tokens.mjs",
-    "check:contrast": "node scripts/check-contrast.mjs"
+    "check:contrast": "node scripts/check-contrast.mjs",
+    "check:hints": "node scripts/check-password-hint.mjs"
   },
   "dependencies": {
     "axios": "^1.7.7",

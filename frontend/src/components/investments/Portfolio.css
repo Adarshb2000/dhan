@@ -248,3 +248,10 @@
 a.statement {
   color: inherit;
 }
+
+.statement__mail {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  padding-left: 0;
+}

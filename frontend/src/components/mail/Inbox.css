@@ -272,3 +272,30 @@ a.inbox-chip {
   color: var(--text-1);
   border-color: var(--text-1);
 }
+
+.inbox-hint {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+}
+
+.inbox-hint__title {
+  font-size: var(--fs-base);
+}
+
+.inbox-hint__list {
+  margin: 0;
+  padding-left: var(--space-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.inbox-hint__back {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+}

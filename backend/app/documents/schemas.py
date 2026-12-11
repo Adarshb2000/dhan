@@ -12,6 +12,7 @@ class LockedItem(BaseModel):
     id: uuid.UUID  # the receipt's task id, or the statement import id
     title: str
     source: Literal["upload", "mail"]
+    inbox_message_id: uuid.UUID | None = None  # the mail it came with; None for uploads, or a deleted/old-key mail
     sender_domain: str | None = None
     received_at: datetime
 
