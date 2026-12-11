@@ -1,0 +1,120 @@
+# Phase 22: bulk statement upload with remembered columns
+
+## Why
+
+Card statements come monthly. Today a year of statements is twelve rounds of: upload one file, fix its columns,
+add it, upload the next. The owner wants to choose many files at once, set the columns once, check one combined
+preview and add them all together.
+
+## Owner decisions (2026-12-11)
+
+1. All three formats: CSV, XLSX and PDF, in any mix, in one upload.
+2. Columns are remembered per account and header layout, but **never applied silently**: a remembered setting
+   only pre-fills the preview, the preview says so, and nothing is added until the user presses Add. The setting
+   is saved when the user adds an import (that press is the review).
+3. One combined preview for the whole upload: rows grouped by file, duplicates checked against the account and
+   across the files of the upload (overlapping statement periods), one "Add all" button. Locked PDFs ask for the
+   password once for the whole upload.
+4. Release v1.10.0 when it passes review and tests (approved in advance).
+
+## Design
+
+### Data (migration 0016)
+
+- `statement_imports.batch_id uuid NULL`, indexed (`ix_statement_imports_batch_id`). No batch table: a batch is
+  the imports that share an id; all of them belong to one user and one account. A single-file upload has
+  `batch_id NULL` and works exactly as today.
+- `statement_imports.layout_signature varchar(64) NULL`: sha256 hex of the normalised header row (cells
+  lower-cased, whitespace collapsed, joined with `\x1f`, plus the table width). NULL when no header row is known.
+- `statement_imports.mapping_source varchar(8) NOT NULL DEFAULT 'detected'`: `detected | saved | user`.
+- New table `statement_layouts`: `id`, `user_id` (FK users, cascade), `account_id` (FK accounts, cascade),
+  `signature varchar(64)`, `mapping jsonb`, `updated_at`. Unique `(account_id, signature)`.
+  The mapping is column positions and the Dr/Cr setting only: no cell contents, no amounts.
+
+### Remembered columns
+
+- `parser.layout_signature(cells, header_row) -> str | None`.
+- On create (single or batch, CSV/XLSX and the table cells of a PDF): when the detected header row's signature
+  has a saved layout for this account, validate the saved mapping against this file's width and row count; if it
+  validates, use it and set `mapping_source="saved"`, else keep the detected one. If no header row is detected,
+  try each saved layout of the account whose header row index is within the file and whose signature matches the
+  row at that index.
+- `update_mapping` sets `mapping_source="user"` and recomputes `layout_signature` from the new header row.
+- `apply_import` upserts `statement_layouts(account_id, signature) = imp.mapping` when the import has a signature
+  and its mapping has a usable date + amount (or debit/credit) set. Model-read PDF rows are unaffected.
+- The preview (single and batch) shows "Columns from your last import of <account>: check them before adding." when
+  `mapping_source == "saved"`. No auto-apply path exists: every import still needs the Add press.
+
+### API (all under `/statements`, the active user only)
+
+- `POST /batches` multipart: `account_id`, `files` (1..24 files, each the existing 10 MB limit). Creates one import
+  per file with a new `batch_id` and returns the batch view. Per-file problems (unsupported type, too large,
+  unreadable) do not fail the batch: they appear in the view as `files[].error` with no import. The same file
+  already imported for this account (existing sha rule) is listed as `already_added` (applied) or joins the batch
+  (pending/discarded reopened, its `batch_id` set to this batch). Two identical files in one upload: one import.
+  At least one usable file or 422.
+- `GET /batches/{batch_id}`: refreshes processing PDFs (as `refresh_processing` does) and returns:
+  - `files[]`: import id, filename, file type, status, row count, mapping_source, processing progress, error.
+  - `layouts[]`: groups of pending imports with the same `layout_signature` (NULL = its own group per import):
+    signature, column labels, mapping, mapping_source, import ids.
+  - `rows[]` per file as the single preview shows them, each row marked `duplicate_of` (an existing transaction)
+    or `duplicate_in` (the import id + line of an earlier row of this batch: same amount, direction, date
+    within one day, and same reference or payee, using the same rules as `find_duplicates`).
+  - totals: new rows, duplicates, skipped; `blocked` lists files still processing or needing a password.
+- `PUT /batches/{batch_id}/mapping` `{signature | import_id, mapping}`: applies the mapping to every pending import
+  of that group (same validation as the single endpoint; one import failing validation fails the whole call).
+- `POST /batches/{batch_id}/unlock` `{password, remember}`: tries the password on every `needs_password` import of
+  the batch through the documents unlock path (one hourly-limit attempt per call, not per file). Returns which
+  opened. Files it does not open stay locked.
+- `POST /batches/{batch_id}/discard-file/{import_id}`: discard one file of the batch (existing discard).
+- `POST /batches/{batch_id}/apply`: 409 while any file is processing or needs a password (the message names the
+  files; the user unlocks or removes them). Otherwise under `dup.lock_user` once, applies every pending import in
+  the order of each file's earliest row date, in **one DB transaction**: all files are added or none.
+  Rows that duplicate an earlier file's row in the batch become duplicate evidence of the transaction that row
+  created (the existing `find_duplicates` sees the flushed rows of earlier files in the same session: verify, and
+  if not, pass them in). Saves layouts. Returns the view with per-file results.
+- `POST /batches/{batch_id}/approve-all`: confirms every pending transaction of the batch's imports.
+- Refactor `apply_import` into a lock-free inner `_apply_one(session, user, imp, account)` used by both the single
+  and the batch path; no duplicated logic.
+
+### Frontend
+
+- Sync page, "Bank and card statements": the file input takes `multiple`. One file keeps today's route
+  (`/upload/statement/:id`). Two or more post to `/batches` and open `/upload/statements/batch/:batchId`.
+- Batch page (`pages/StatementBatch.jsx`), reusing `RowsTable` and the column editor from `StatementImport.jsx`
+  (extract them to `components/statements/` rather than copying):
+  - Header: account, file count, totals.
+  - Locked files: one password field + Remember, "Unlock N files".
+  - Processing PDFs: progress per file, polled like the single page (bounded, the existing interval).
+  - Columns: one editor per layout group ("Columns for 11 files"), the saved-columns note when it applies.
+  - Files: collapsible section per file with its rows; per-file error lines; remove-file action.
+  - "Add all N transactions" (disabled while blocked, says why), then the result and "Approve all".
+- Upload progress for many files: one bar for the whole request.
+- Token-only styling (Phase 21 rules); works from 320px; keyboard and screen-reader labels as the single page.
+
+### Limits and safety
+
+- 24 files and 10 MB each per batch; the request body cap must allow it (check the server and nginx limits; raise
+  only the statement batch route if needed).
+- Never log file names, cell contents or passwords. Batch ids are UUIDs, scoped to the user on every query
+  (another user's batch id is a 404).
+- A data reset deletes batches with their imports (no separate table, nothing to add) and the layouts (add
+  `statement_layouts` to the reset; layouts are settings-like but derived from data: reset removes them).
+
+## Tests (mock providers only)
+
+- Signature: same header in two files gives the same signature; whitespace/case differences match; a different
+  column order differs.
+- Saved layout pre-fills only after an apply; it never applies itself (no transaction exists until apply);
+  `mapping_source` is `saved`; a saved mapping wider than the file falls back to detection.
+- Batch create with CSV + XLSX + PDF + an unsupported file + an over-size file + the same file twice.
+- Group mapping change updates every import in the group and no import of another group.
+- Cross-file duplicates: two monthly CSVs overlapping by three rows add each once; the second file's three rows
+  are duplicate evidence.
+- Atomic apply: a failure in the third file rolls back the first two (force it, e.g. a credit with no income
+  category).
+- Apply refused while processing / needs password; batch unlock opens the files the password fits and counts one
+  attempt.
+- Another user's batch: 404 on every endpoint. Reset clears layouts.
+- Frontend: build, lint, `check:tokens`, `check:contrast`; a Playwright Chromium run of the batch page at 360px
+  and 1280px with three CSVs (screenshots for the reviewer).
