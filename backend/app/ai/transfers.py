@@ -38,6 +38,7 @@ from sqlalchemy import and_, delete, exists, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
+from app.accounts import numbers
 from app.ai import duplicates as dup
 from app.ai import transaction_matcher as matcher
 from app.ai.categorizer import income_fallback_path, load_leaf_paths
@@ -94,14 +95,14 @@ _NAMED_FOUR = re.compile(
 
 
 def read_markers(
-    text: str | None, merchant: str | None, direction: str, own_last_four: str | None, *, whole: bool = False
+    text: str | None, merchant: str | None, direction: str, own_last_fours: tuple[str, ...], *, whole: bool = False
 ) -> tuple[str | None, str | None]:
     """(pay_marker, named_last_four) read from a message or statement narration by fixed rules only.
 
     A debit is looked at in its counterparty text (the merchant and the payee part of the message; the whole line
     only for a statement narration), never in a promo footer. A credit is looked at whole only for the explicit phrases "payment ... received" and
     "thank you for your payment"; bare CRED, BBPS or NEFT words count only in the counterparty or a statement line. A refund,
-    reversal, cashback, reward or adjustment word cancels it. ``named_last_four`` is the one card number other than the account's own that the text names.
+    reversal, cashback, reward or adjustment word cancels it. ``named_last_four`` is the one card number other than the account's own numbers that the text names.
     """
     text = " ".join((text or "").split())
     if direction == "debit":
@@ -115,7 +116,7 @@ def read_markers(
         bare = " | ".join([merchant or "", *counterparty_segments(text), *([text] if whole else [])])
         said = _RECEIVED_PHRASE.search(joined) or _RECEIVED_BARE.search(bare)
         marker = "received" if said and not _NOT_A_PAYMENT.search(joined) else None
-    fours = {g for m in _NAMED_FOUR.finditer(text) for g in m.groups() if g and g != own_last_four}
+    fours = {g for m in _NAMED_FOUR.finditer(text) for g in m.groups() if g and g not in own_last_fours}
     return marker, (next(iter(fours)) if len(fours) == 1 else None)
 
 
@@ -317,13 +318,13 @@ def _plain(account: Account) -> bool:
 
 def _names_another_card(d: Leg, c: Leg) -> bool:
     """The debit's own text names a card, and it is not this one."""
-    return d.named is not None and d.named != c.account.last_four_digits
+    return d.named is not None and not numbers.has_last_four(c.account, d.named)
 
 
 def _card_pay(d: Leg, c: Leg, band: Decimal = CARD_BAND, *, strict: bool = False) -> bool:
     """Both sides say it is a card bill payment, and the amount and date fit. ``strict`` (for an automatic pairing)
     needs a card-specific debit word or the card's own last four: BillDesk and BBPS pay any biller."""
-    named_here = d.named is not None and d.named == c.account.last_four_digits
+    named_here = numbers.has_last_four(c.account, d.named)
     return (
         d.account.type in ("bank", "wallet")
         and c.account.type == "credit_card"
@@ -581,12 +582,12 @@ async def _by_card_name(session: AsyncSession, leg: Leg) -> Hit | None:
     cards = await _credit_cards(session, leg)
     if not cards:
         return None
-    named = [c for c in cards if leg.named is not None and c.last_four_digits == leg.named]
+    named = [c for c in cards if numbers.has_last_four(c, leg.named)]
     if len(named) == 1:
         card = named[0]
         return Hit(
             "auto", "card_named",
-            f"A card bill payment naming the card ending {card.last_four_digits}; the card's own message has not arrived.",
+            f"A card bill payment naming the card ending {leg.named}; the card's own message has not arrived.",
             card=card,
         )
     return Hit("possible", "card_pick", "Looks like a card bill payment. Which card was it?")
@@ -694,7 +695,7 @@ async def apply(session: AsyncSession, user_id: uuid.UUID, this: Transaction, hi
             or this_leg.direction != "debit" or this_leg.one_sided or card.id == this_leg.account.id
         ):
             raise PairRefused("That card cannot receive this payment")
-        if auto and (this.status != "confirmed" or this_leg.marker != "card" or this_leg.named != card.last_four_digits):
+        if auto and (this.status != "confirmed" or this_leg.marker != "card" or not numbers.has_last_four(card, this_leg.named)):
             raise PairRefused("Not certain enough to pair without you")
         original = await _snapshot(session, this)
         await _make_transfer(session, this, this_leg, this.source_account_id, card.id, this.total_amount, this.description)

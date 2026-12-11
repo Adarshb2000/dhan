@@ -22,6 +22,7 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.accounts import numbers
 from app.ai.categorizer import (
     DEFAULT_CATEGORY_PATH,
     categorize_message,
@@ -479,7 +480,7 @@ async def _match_account(session: AsyncSession, user_id: uuid.UUID, last_four: s
                 Account.user_id == user_id,
                 Account.type.notin_(("splits", "deposit")),  # a deposit's number is not a card or account number
                 Account.is_active.is_(True),
-                Account.last_four_digits == last_four,
+                numbers.matches_last_four(last_four),
             )
         )
     ).scalars().all()
@@ -942,7 +943,7 @@ async def _process_message(
         ),
     )
     cand.pay_marker, cand.named_last_four = transfers.read_markers(
-        raw_description, parsed.merchant, parsed.type, account.last_four_digits
+        raw_description, parsed.merchant, parsed.type, numbers.last_fours(account)
     )
     broker_account = await _broker_account(session, task.user_id, account, parsed.merchant, raw_description)
     if broker_account is not None and broker_account.currency == currency:

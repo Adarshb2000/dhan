@@ -17,6 +17,7 @@ from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.dialects.postgresql import array, insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.accounts import numbers
 from app.ai import deposit_advice
 from app.ai import duplicates as dup
 from app.ai import service
@@ -442,16 +443,17 @@ async def decorate(session: AsyncSession, user_id: uuid.UUID, tasks: list[AITask
     done = [t for t in tasks if t.status == "completed"]
     locked = await mail_service.locked_receipt_task_ids(session, user_id, done)
     accounts = frozenset(
-        (
+        four
+        for row in (
             await session.execute(
-                select(Account.last_four_digits).where(
+                select(Account.last_four_digits, Account.other_last_fours).where(
                     Account.user_id == user_id,
                     Account.type != "splits",
                     Account.is_active.is_(True),
-                    Account.last_four_digits.is_not(None),
                 )
             )
-        ).scalars()
+        ).all()
+        for four in numbers.combine(*row)
     )
     out = []
     for t in tasks:

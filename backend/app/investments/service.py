@@ -17,6 +17,7 @@ from sqlalchemy import delete, func, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.accounts import numbers
 from app.currency.service import RateUnavailable, get_rate
 from app.config import settings
 from app.investments import parsing, statement_parser
@@ -314,7 +315,7 @@ async def match_section_account(
         ).scalars().all()
     )
     if last4:
-        hits = [a for a in accounts if a.last_four_digits == last4]
+        hits = [a for a in accounts if numbers.has_last_four(a, last4)]
         if len(hits) == 1:
             return hits[0].id
     if broker:

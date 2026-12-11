@@ -451,6 +451,32 @@ button.chip[aria-pressed='true'] {
   color: var(--text-1);
 }
 
+/* Chips you can take away (a list of small values, such as other card numbers). */
+.chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+}
+
+.chip__remove {
+  margin-left: var(--space-2);
+  min-width: 24px;
+  min-height: 24px;
+  color: var(--text-3);
+  cursor: pointer;
+}
+
+.chip__remove:hover {
+  color: var(--text-1);
+}
+
+.chip-add {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+}
+
 /* ---------- Cards and list rows ---------- */
 
 .card {

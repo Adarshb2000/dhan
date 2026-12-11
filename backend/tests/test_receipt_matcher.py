@@ -105,10 +105,10 @@ def test_cash_receipt_is_never_auto():
 
 
 def test_card_last_four_mismatch_is_never_auto():
-    d = decide(facts(printed=ist(20, 50), last_four="1111"), [cand(last_four="2222")])
+    d = decide(facts(printed=ist(20, 50), last_four="1111"), [cand(last_fours=("2222",))])
     assert d.action == "potential" and d.code == "other_card"
-    assert decide(facts(printed=ist(20, 50), last_four="1111"), [cand(last_four="1111")]).action == "auto_merge"
-    assert decide(facts(printed=ist(20, 50), last_four="1111"), [cand(last_four=None)]).action == "auto_merge"
+    assert decide(facts(printed=ist(20, 50), last_four="1111"), [cand(last_fours=("1111",))]).action == "auto_merge"
+    assert decide(facts(printed=ist(20, 50), last_four="1111"), [cand()]).action == "auto_merge"
 
 
 def test_conflicts_do_not_lift_the_veto():

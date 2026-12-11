@@ -86,6 +86,9 @@ export default function AccountDetail() {
           {meta.label}
           {account.bank_name ? ` · ${account.bank_name}` : ''}
           {account.last_four_digits ? ` · ••••${account.last_four_digits}` : ''}
+          {account.last_four_digits && account.other_last_fours?.length
+            ? ` · also ${account.other_last_fours.map((n) => `••••${n}`).join(', ')}`
+            : ''}
         </div>
       </div>
 

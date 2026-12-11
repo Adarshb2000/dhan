@@ -11,6 +11,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.accounts import numbers
 from app.accounts.schemas import AccountCreate, AccountUpdate
 from app.currency.service import RateUnavailable, get_rate
 from app.models import Account, Holding, Split, Transaction
@@ -158,28 +159,61 @@ async def list_accounts(
     return list(result.scalars().all())
 
 
-async def _recheck_messages(session: AsyncSession, user_id: uuid.UUID, account_type: str, last_four: str | None) -> None:
-    """Messages that found no account ending in these digits get another go. Never fails the account save."""
-    if last_four and account_type != "splits":
-        from app.ai.processing import recheck_unmatched  # noqa: PLC0415 - ai.processing imports review, which imports accounts
+async def _recheck_messages(session: AsyncSession, user_id: uuid.UUID, account_type: str, *last_fours: str | None) -> None:
+    """Messages that found no account ending in each of these digits get another go. Never fails the account save."""
+    if account_type == "splits":
+        return
+    from app.ai.processing import recheck_unmatched  # noqa: PLC0415 - ai.processing imports review, which imports accounts
 
-        await recheck_unmatched(session, user_id, last_four)
+    for last_four in last_fours:
+        if last_four:
+            await recheck_unmatched(session, user_id, last_four)
+
+
+async def _check_numbers(
+    session: AsyncSession, user_id: uuid.UUID, own_id: uuid.UUID | None, main: str | None, others: list[str],
+    already: tuple[str, ...] = (),
+) -> None:
+    """The other numbers need a main one, differ from it, and (when new to the account) belong to no other active
+    account of the user. Numbers already on the account are not re-checked: a later account may share them."""
+    if not others:
+        return
+    if not main:
+        raise AccountValidationError("Other card numbers need a main last 4")
+    if main in others:
+        raise AccountValidationError("An other card number cannot be the main last 4")
+    for number in others:
+        if number in already:
+            continue
+        stmt = select(Account.name).where(
+            Account.user_id == user_id,
+            Account.is_active.is_(True),
+            Account.type.notin_(("splits", "deposit")),  # never matched against messages
+            numbers.matches_last_four(number),
+        )
+        if own_id is not None:
+            stmt = stmt.where(Account.id != own_id)
+        taken = (await session.execute(stmt.limit(1))).scalar_one_or_none()
+        if taken is not None:
+            raise AccountValidationError(f"The number {number} is already on the account {taken}")
 
 
 async def create_account(session: AsyncSession, user_id: uuid.UUID, data: AccountCreate) -> Account:
+    await _check_numbers(session, user_id, None, data.last_four_digits, data.other_last_fours)
     account = Account(
         user_id=user_id,
         name=data.name,
         type=data.type,
         currency=data.currency,
         last_four_digits=data.last_four_digits,
+        other_last_fours=list(data.other_last_fours),
         bank_name=data.bank_name,
         opening_balance=data.opening_balance,
         icon=data.icon,
     )
     session.add(account)
     await session.commit()
-    await _recheck_messages(session, user_id, account.type, account.last_four_digits)
+    await _recheck_messages(session, user_id, account.type, *numbers.last_fours(account))
     await session.refresh(account)
     return account
 
@@ -227,12 +261,16 @@ async def update_account(
         ).scalar_one()
         if has_terms:
             raise AccountValidationError("A fixed deposit account made from an advice cannot change type")
-    previous_last_four = account.last_four_digits
+    if updates.get("other_last_fours") is None:
+        updates.pop("other_last_fours", None)
+    main = updates.get("last_four_digits", account.last_four_digits)
+    others = updates.get("other_last_fours", list(account.other_last_fours or []))
+    await _check_numbers(session, user_id, account.id, main, others, numbers.last_fours(account))
+    previous = set(numbers.last_fours(account))
     for field, value in updates.items():
         setattr(account, field, value)
     await session.commit()
-    if account.last_four_digits != previous_last_four:
-        await _recheck_messages(session, user_id, account.type, account.last_four_digits)
+    await _recheck_messages(session, user_id, account.type, *(n for n in numbers.last_fours(account) if n not in previous))
     await session.refresh(account)
     return account
 

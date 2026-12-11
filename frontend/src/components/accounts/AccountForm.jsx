@@ -9,6 +9,7 @@ const EMPTY_FORM = {
   type: 'bank',
   currency: 'INR',
   last_four_digits: '',
+  other_last_fours: [],
   bank_name: '',
   opening_balance: '0.00',
   icon: '',
@@ -18,6 +19,7 @@ export default function AccountForm({ account, initialLastFour = '', onClose, on
   const isEdit = Boolean(account)
   const [form, setForm] = useState({ ...EMPTY_FORM, last_four_digits: initialLastFour })
   const [error, setError] = useState('')
+  const [otherDraft, setOtherDraft] = useState('')
   const [submitting, setSubmitting] = useState(false)
 
   useEffect(() => {
@@ -27,6 +29,7 @@ export default function AccountForm({ account, initialLastFour = '', onClose, on
       type: account.type,
       currency: account.currency,
       last_four_digits: account.last_four_digits || '',
+      other_last_fours: account.other_last_fours || [],
       bank_name: account.bank_name || '',
       opening_balance: account.opening_balance ?? '0.00',
       icon: account.icon || '',
@@ -37,9 +40,49 @@ export default function AccountForm({ account, initialLastFour = '', onClose, on
     setForm((prev) => ({ ...prev, [field]: value }))
   }
 
+  function addOther() {
+    const four = otherDraft.trim()
+    if (!/^\d{4}$/.test(four)) {
+      setError('Another card number is exactly 4 digits.')
+      return
+    }
+    if (four === form.last_four_digits || form.other_last_fours.includes(four)) {
+      setError('That number is already on this account.')
+      return
+    }
+    if (form.other_last_fours.length >= 8) {
+      setError('At most 8 other card numbers.')
+      return
+    }
+    setError('')
+    set('other_last_fours', [...form.other_last_fours, four])
+    setOtherDraft('')
+  }
+
   async function handleSubmit(e) {
     e.preventDefault()
     setError('')
+    let others = form.other_last_fours
+    if (otherDraft) {
+      const four = otherDraft.trim()
+      if (!/^\d{4}$/.test(four)) {
+        setError('Finish or clear the other card number first (exactly 4 digits).')
+        return
+      }
+      if (four === form.last_four_digits || others.includes(four)) {
+        setError('That number is already on this account.')
+        return
+      }
+      if (others.length >= 8) {
+        setError('At most 8 other card numbers.')
+        return
+      }
+      others = [...others, four]
+    }
+    if (!form.last_four_digits && others.length > 0) {
+      setError('Remove the other card numbers first, or keep the main last 4 digits.')
+      return
+    }
     setSubmitting(true)
     try {
       const payload = {
@@ -47,6 +90,7 @@ export default function AccountForm({ account, initialLastFour = '', onClose, on
         type: form.type,
         currency: form.currency,
         last_four_digits: form.last_four_digits || null,
+        other_last_fours: others,
         bank_name: form.bank_name.trim() || null,
         opening_balance: form.opening_balance || '0.00',
         icon: form.icon.trim() || null,
@@ -111,6 +155,49 @@ export default function AccountForm({ account, initialLastFour = '', onClose, on
           inputMode="numeric"
           placeholder="1234"
         />
+
+        {(form.last_four_digits.length === 4 || form.other_last_fours.length > 0 || otherDraft) && (
+          <>
+            <label htmlFor="account-other-last4">Other card numbers on this bill</label>
+            {form.other_last_fours.length > 0 && (
+              <div className="chip-list">
+                {form.other_last_fours.map((n) => (
+                  <span className="chip" key={n}>
+                    ••••{n}
+                    <button
+                      type="button"
+                      className="chip__remove"
+                      aria-label={`Remove ${n}`}
+                      onClick={() => set('other_last_fours', form.other_last_fours.filter((x) => x !== n))}
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+            <div className="chip-add">
+              <input
+                id="account-other-last4"
+                value={otherDraft}
+                onChange={(e) => setOtherDraft(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    addOther()
+                  }
+                }}
+                maxLength={4}
+                inputMode="numeric"
+                placeholder="5678"
+              />
+              <button type="button" className="btn btn-secondary btn-sm" onClick={addOther}>
+                Add
+              </button>
+            </div>
+            <div className="form-hint">Add-on cards or other cards billed to this account.</div>
+          </>
+        )}
 
         {(form.type === 'bank' || form.type === 'deposit') && (
           <>

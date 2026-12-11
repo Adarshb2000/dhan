@@ -27,6 +27,7 @@ from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
 from sqlalchemy import and_, delete, exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.accounts import numbers
 from app.ai import receipt_evidence
 from app.ai.categorizer import DEFAULT_CATEGORY_PATH
 from app.ai.parsing import IST
@@ -97,7 +98,7 @@ class MatchCandidate:
     date: datetime
     has_splits: bool
     time_precision: str = "day"
-    last_four: str | None = None  # the last four of the transaction's account
+    last_fours: tuple[str, ...] = ()  # every last four of the transaction's account
     rrns: frozenset[str] = frozenset()  # references on the transaction's bank evidence
 
 
@@ -134,8 +135,8 @@ def judge(f: ReceiptFacts, c: MatchCandidate) -> Verdict | None:
         return None
     if f.method == "cash":
         return Verdict("potential", "cash", "the receipt says it was paid in cash", gap)
-    if f.last_four and c.last_four and f.last_four != c.last_four:
-        return Verdict("potential", "other_card", f"the receipt shows a card ending {f.last_four}, the bank account ends {c.last_four}", gap)
+    if f.last_four and c.last_fours and f.last_four not in c.last_fours:
+        return Verdict("potential", "other_card", f"the receipt shows a card ending {f.last_four}, the bank account ends {c.last_fours[0]}", gap)
     if f.printed_at is None:
         return Verdict("potential", "no_printed_time", "the receipt prints no time", gap)
     if c.time_precision not in TIMED:
@@ -223,7 +224,7 @@ async def find_candidates(
     )
     has_splits = exists().where(Split.transaction_id == Transaction.id)
     stmt = (
-        select(Transaction.id, Transaction.total_amount, Transaction.date, has_splits, Transaction.time_precision, Account.last_four_digits)
+        select(Transaction.id, Transaction.total_amount, Transaction.date, has_splits, Transaction.time_precision, Account.last_four_digits, Account.other_last_fours)
         .join(Account, Account.id == Transaction.source_account_id, isouter=True)
         .where(
             Transaction.user_id == user_id,
@@ -243,7 +244,7 @@ async def find_candidates(
     rows = (await session.execute(stmt)).all()
     refs = await bank_references(session, [r[0] for r in rows])
     return [
-        MatchCandidate(r[0], Decimal(r[1]), r[2], bool(r[3]), r[4], r[5], refs.get(r[0], frozenset())) for r in rows
+        MatchCandidate(r[0], Decimal(r[1]), r[2], bool(r[3]), r[4], numbers.combine(r[5], r[6]), refs.get(r[0], frozenset())) for r in rows
     ]
 
 

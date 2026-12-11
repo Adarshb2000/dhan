@@ -14,7 +14,7 @@ from tests.test_phase_19_1 import (  # noqa
 
 
 def mk(text, merchant, direction, own):
-    return transfers.read_markers(text, merchant, direction, own)
+    return transfers.read_markers(text, merchant, direction, (own,) if own else ())
 
 
 # A1: the debit names card 4321 (HDFC Card); a different card (Axis 8765) shows a payment received first.
@@ -194,8 +194,8 @@ async def test_reward_goes_when_the_pairing_is_undone(client, maker, user_auth, 
 def test_bare_words_count_only_in_the_counterparty_or_a_statement_line():
     assert mk("Rs 500 credited to a/c XX4321. Pay via CRED", None, "credit", "4321")[0] is None
     assert mk("CRED REWARD CREDIT", None, "credit", "4321")[0] is None
-    assert transfers.read_markers("BBPS PAYMENT", None, "credit", "4321", whole=True)[0] == "received"
-    assert transfers.read_markers("NEFT HDFC0001234 CREDIT CARD PAYMENT", None, "credit", "4321", whole=True)[0] == "received"
+    assert transfers.read_markers("BBPS PAYMENT", None, "credit", ("4321",), whole=True)[0] == "received"
+    assert transfers.read_markers("NEFT HDFC0001234 CREDIT CARD PAYMENT", None, "credit", ("4321",), whole=True)[0] == "received"
     assert mk("Rs 500 credited to a/c XX4321 from CRED Club.", "CRED Club", "credit", "4321")[0] == "received"
 
 

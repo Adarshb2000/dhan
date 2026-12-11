@@ -25,6 +25,7 @@ from sqlalchemy.orm import undefer
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.accounts import numbers
 from app.ai import duplicates as dup
 from app.ai import reverse_link
 from app.ai import service as ai_service
@@ -899,7 +900,7 @@ async def _record_row(
     )
     cand.pay_marker, cand.named_last_four = transfers.read_markers(
         f"{row.get('description') or ''} {row.get('reference') or ''}", row.get("description"), row["direction"],
-        account.last_four_digits, whole=True,
+        numbers.last_fours(account), whole=True,
     )
     if link == "primary":
         await dup.record_primary(session, tx_id, cand)

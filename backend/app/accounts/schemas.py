@@ -17,6 +17,19 @@ from app.deposits.schemas import DepositOut
 USER_ACCOUNT_TYPES = frozenset({"bank", "credit_card", "wallet", "cash", "brokerage", "deposit"})
 
 
+def _check_other_last_fours(value: list[str] | None) -> list[str] | None:
+    if value is None:
+        return value
+    if len(value) > 8:
+        raise ValueError("at most 8 other card numbers")
+    for number in value:
+        if len(number) != 4 or not (number.isascii() and number.isdigit()):
+            raise ValueError("each other card number is exactly 4 digits")
+    if len(set(value)) != len(value):
+        raise ValueError("other card numbers must not repeat")
+    return value
+
+
 def _reject_system_type(value: str | None) -> str | None:
     if value is not None and value not in USER_ACCOUNT_TYPES:
         raise ValueError("type must be one of: bank, credit_card, wallet, cash, brokerage, deposit")
@@ -28,11 +41,13 @@ class AccountCreate(BaseModel):
     type: str
     currency: str = Field(default="INR", min_length=3, max_length=3)
     last_four_digits: str | None = Field(default=None, min_length=4, max_length=4)
+    other_last_fours: list[str] = Field(default_factory=list)
     bank_name: str | None = Field(default=None, max_length=100)
     opening_balance: Decimal = Field(default=Decimal("0.00"))
     icon: str | None = Field(default=None, max_length=50)
 
     _type_not_system = field_validator("type")(_reject_system_type)
+    _others_ok = field_validator("other_last_fours")(_check_other_last_fours)
 
 
 class AccountUpdate(BaseModel):
@@ -40,11 +55,13 @@ class AccountUpdate(BaseModel):
     type: str | None = None
     currency: str | None = Field(default=None, min_length=3, max_length=3)
     last_four_digits: str | None = Field(default=None, min_length=4, max_length=4)
+    other_last_fours: list[str] | None = None
     bank_name: str | None = Field(default=None, max_length=100)
     opening_balance: Decimal | None = None
     icon: str | None = Field(default=None, max_length=50)
 
     _type_not_system = field_validator("type")(_reject_system_type)
+    _others_ok = field_validator("other_last_fours")(_check_other_last_fours)
 
 
 class AccountOut(BaseModel):
@@ -55,6 +72,7 @@ class AccountOut(BaseModel):
     type: str
     currency: str
     last_four_digits: str | None
+    other_last_fours: list[str] = []
     bank_name: str | None
     opening_balance: Decimal
     icon: str | None

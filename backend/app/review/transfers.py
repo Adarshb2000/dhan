@@ -15,6 +15,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
+from app.accounts import numbers
 from app.ai import duplicates as dup
 from app.ai import transfers
 from app.ai import transfers as ai_transfers
@@ -25,6 +26,12 @@ from app.review import duplicates as review_dup
 from app.review import schemas
 from app.review.service import ReviewConflict, ReviewNotFound, _summaries, _summary_of
 from app.transactions import service as tx_service
+
+
+def _shown_four(card: Account, ev: TransactionEvidence | None) -> str | None:
+    """The card's main number, or the other number the payment named when it is one of the card's others."""
+    named = ev.named_last_four if ev is not None else None
+    return named if named is not None and named != card.last_four_digits and numbers.has_last_four(card, named) else card.last_four_digits
 
 
 def _valid_where(user_id: uuid.UUID, this, other):
@@ -82,7 +89,7 @@ async def list_open(session: AsyncSession, user_id: uuid.UUID) -> list[tuple[Tra
             this=review_dup._side(t, evidence.get(t.id), names, None),
             other=review_dup._side(o, evidence.get(o.id), names, None) if o is not None else None,
             cards=[
-                schemas.TransferCard(id=c.id, name=c.name, last_four=c.last_four_digits)
+                schemas.TransferCard(id=c.id, name=c.name, last_four=_shown_four(c, evidence.get(t.id)))
                 for c in cards
                 if o is None and c.currency == t.currency and c.id != t.source_account_id
             ],

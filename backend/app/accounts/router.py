@@ -42,6 +42,7 @@ def _to_out(
         type=account.type,
         currency=account.currency,
         last_four_digits=account.last_four_digits,
+        other_last_fours=list(account.other_last_fours or []),
         bank_name=account.bank_name,
         opening_balance=account.opening_balance,
         icon=account.icon,
@@ -59,7 +60,10 @@ async def create_account(
     current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ) -> AccountOut:
-    account = await service.create_account(session, current_user.id, data)
+    try:
+        account = await service.create_account(session, current_user.id, data)
+    except service.AccountValidationError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     balance = await service.get_account_balance(session, account.id)
     in_default = await service.balances_in_default(
         session, [account], {account.id: balance}, current_user.default_currency

@@ -132,22 +132,22 @@ async def components_of(maker, tx_id):
 
 
 def test_card_payment_words_in_a_debit_counterparty():
-    assert transfers.read_markers("Rs.9985 debited from a/c XX1111 to CRED Club (UPI Ref No 1)", "CRED Club", "debit", "1111")[0] == "card"
-    assert transfers.read_markers("UPI-CRED-cred.club@axisb-UTIB0000100", None, "debit", None, whole=True)[0] == "card"
-    assert transfers.read_markers("HDFCCARDPAYMENT 4321", None, "debit", None, whole=True)[0] == "card"
-    assert transfers.read_markers("ICICI CCPAY", None, "debit", None, whole=True)[0] == "card"
-    assert transfers.read_markers("Credit card payment HDFC", None, "debit", None, whole=True)[0] == "card"
-    assert transfers.read_markers("BILLDESK PAYMENT", None, "debit", None, whole=True)[0] == "biller"
-    assert transfers.read_markers("BBPS BILL", "BBPS BILL", "debit", None)[0] == "biller"
+    assert transfers.read_markers("Rs.9985 debited from a/c XX1111 to CRED Club (UPI Ref No 1)", "CRED Club", "debit", ("1111",))[0] == "card"
+    assert transfers.read_markers("UPI-CRED-cred.club@axisb-UTIB0000100", None, "debit", (), whole=True)[0] == "card"
+    assert transfers.read_markers("HDFCCARDPAYMENT 4321", None, "debit", (), whole=True)[0] == "card"
+    assert transfers.read_markers("ICICI CCPAY", None, "debit", (), whole=True)[0] == "card"
+    assert transfers.read_markers("Credit card payment HDFC", None, "debit", (), whole=True)[0] == "card"
+    assert transfers.read_markers("BILLDESK PAYMENT", None, "debit", (), whole=True)[0] == "biller"
+    assert transfers.read_markers("BBPS BILL", "BBPS BILL", "debit", ())[0] == "biller"
 
 
 def test_look_alike_words_are_not_markers():
     for text in ("Credited to your account", "Swiggy order", "Credit Suisse", "Discredit", "Recreation club", "Netflix"):
-        assert transfers.read_markers(text, None, "debit", None)[0] is None
+        assert transfers.read_markers(text, None, "debit", ())[0] is None
     # a promo footer after the sentence break is not the payee
     short = "Rs.500 debited from a/c XX1111 to SWIGGY on 05-12-25. Pay your credit card bill with CRED and win rewards"
-    assert transfers.read_markers(short, "SWIGGY", "debit", "1111")[0] is None
-    assert transfers.read_markers(short, "SWIGGY", "debit", "1111", whole=True)[0] == "card"  # only a statement line is read whole
+    assert transfers.read_markers(short, "SWIGGY", "debit", ("1111",))[0] is None
+    assert transfers.read_markers(short, "SWIGGY", "debit", ("1111",), whole=True)[0] == "card"  # only a statement line is read whole
 
 
 def test_payment_received_words_on_a_card_credit_and_the_refund_veto():
@@ -156,7 +156,7 @@ def test_payment_received_words_on_a_card_credit_and_the_refund_veto():
         "Thank you for your payment of Rs 10,000",
         "PAYMENT RECEIVED - THANK YOU",
     ):
-        assert transfers.read_markers(text, None, "credit", "4321")[0] == "received", text
+        assert transfers.read_markers(text, None, "credit", ("4321",))[0] == "received", text
     for text in (
         "Refund of Rs.9,985 from Amazon credited to your card",
         "Reversal of payment received",
@@ -164,15 +164,15 @@ def test_payment_received_words_on_a_card_credit_and_the_refund_veto():
         "Payment received refund",
         "Merchant refund AMAZON",
     ):
-        assert transfers.read_markers(text, None, "credit", "4321")[0] is None, text
+        assert transfers.read_markers(text, None, "credit", ("4321",))[0] is None, text
 
 
 def test_the_named_card_is_the_one_number_that_is_not_the_account_own():
-    assert transfers.read_markers("debited from a/c **1234 to CRED card XX4321", "CRED", "debit", "1234")[1] == "4321"
-    assert transfers.read_markers("payment to card ending 4321", "CRED", "debit", "1234")[1] == "4321"
-    assert transfers.read_markers("debited from a/c **1234 to CRED", "CRED", "debit", "1234")[1] is None
-    assert transfers.read_markers("card XX4321 and card XX8765", "CRED", "debit", "1234")[1] is None  # two: ambiguous
-    assert transfers.read_markers("Avl Bal 1234.50 on 12-05", "CRED", "debit", "1234")[1] is None
+    assert transfers.read_markers("debited from a/c **1234 to CRED card XX4321", "CRED", "debit", ("1234",))[1] == "4321"
+    assert transfers.read_markers("payment to card ending 4321", "CRED", "debit", ("1234",))[1] == "4321"
+    assert transfers.read_markers("debited from a/c **1234 to CRED", "CRED", "debit", ("1234",))[1] is None
+    assert transfers.read_markers("card XX4321 and card XX8765", "CRED", "debit", ("1234",))[1] is None  # two: ambiguous
+    assert transfers.read_markers("Avl Bal 1234.50 on 12-05", "CRED", "debit", ("1234",))[1] is None
 
 
 # ------------------------------------------------------------------ rule 1: a shared reference
@@ -504,7 +504,7 @@ async def test_two_equal_debits_go_to_review(maker, user_auth, acct, card):
 
 
 async def test_a_refund_on_the_card_is_not_a_payment_received(maker, user_auth, acct, card):
-    assert transfers.read_markers("Refund of Rs.9,985 from Amazon", None, "credit", "4321")[0] is None
+    assert transfers.read_markers("Refund of Rs.9,985 from Amazon", None, "credit", ("4321",))[0] is None
     d, c, settled = await cred_pair(maker, user_auth, acct, card, credit_marker=None)
     assert settled.record is None and settled.suggested.rule == "card_band"  # the shape fits, the wording does not: Review
     assert sorted(t.type for t in await all_txs(maker)) == ["expense", "income"]

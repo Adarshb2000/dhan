@@ -31,7 +31,7 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB, UUID as PGUUID
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID as PGUUID
 from sqlalchemy.orm import Mapped, deferred, mapped_column, relationship
 
 from app.database import Base
@@ -126,6 +126,10 @@ class Account(Base):
     )
     currency: Mapped[str] = mapped_column(String(3), nullable=False, default="INR")
     last_four_digits: Mapped[str | None] = mapped_column(String(4), nullable=True)
+    # Other card numbers billed to this account (add-on cards); matches only, last_four_digits stays the main one.
+    other_last_fours: Mapped[list[str]] = mapped_column(
+        ARRAY(String(4)), nullable=False, default=list, server_default=text("'{}'")
+    )
     bank_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
     opening_balance: Mapped[float] = mapped_column(Numeric(15, 2), nullable=False, default=0)
     icon: Mapped[str | None] = mapped_column(String(50), nullable=True)

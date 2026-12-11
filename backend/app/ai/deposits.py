@@ -36,6 +36,7 @@ from decimal import Decimal
 from sqlalchemy import delete, false, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.accounts import numbers
 from app.ai import deposit_advice as advice_rules
 from app.ai import duplicates as dup
 from app.ai import transfers
@@ -695,7 +696,7 @@ async def paying_account(session: AsyncSession, user_id: uuid.UUID, text: str) -
     if m is None:
         return None
     found = (await session.execute(select(Account).where(
-        Account.user_id == user_id, Account.type == "bank", Account.is_active.is_(True), Account.last_four_digits == m.group(1)))).scalars().all()
+        Account.user_id == user_id, Account.type == "bank", Account.is_active.is_(True), numbers.matches_last_four(m.group(1))))).scalars().all()
     return found[0] if len(found) == 1 else None
 
 

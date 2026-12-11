@@ -21,6 +21,7 @@ from decimal import Decimal, InvalidOperation
 from sqlalchemy import Numeric, cast, delete, exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.accounts import numbers
 from app.ai import transaction_matcher as matcher
 from app.ai.parsing import IST
 from app.models import Account, AITask, Split, Transaction, TransactionTag
@@ -180,12 +181,13 @@ async def _candidates(session: AsyncSession, tx: Transaction) -> tuple[list[_Can
 
 async def _here(session: AsyncSession, tx: Transaction) -> matcher.MatchCandidate:
     """The bank transaction as the matcher sees it: its time precision, its account's last four, its references."""
-    last_four = (
-        await session.execute(select(Account.last_four_digits).where(Account.id == tx.source_account_id))
-    ).scalar_one_or_none()
+    row = (
+        await session.execute(select(Account.last_four_digits, Account.other_last_fours).where(Account.id == tx.source_account_id))
+    ).one_or_none()
+    last_fours = numbers.combine(*row) if row is not None else ()
     refs = await matcher.bank_references(session, [tx.id])
     return matcher.MatchCandidate(
-        tx.id, Decimal(tx.total_amount), tx.date, False, tx.time_precision, last_four, refs.get(tx.id, frozenset())
+        tx.id, Decimal(tx.total_amount), tx.date, False, tx.time_precision, last_fours, refs.get(tx.id, frozenset())
     )
 
 
