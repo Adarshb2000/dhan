@@ -470,3 +470,51 @@ parser (`investments/parsing.py:_parse_table`) only finds a header whose cell is
 Kite CSV (real header, symbols incl. "-BE" and an SGB/ETF), Zerodha Console xlsx (unchanged), Groww (unchanged), a
 generic "ISIN Code" sheet, unresolved symbol warning, a header deep in the sheet, a quantity column picked correctly,
 MF by scheme name, preview shows resolved ISIN/name, apply works.
+
+---
+
+# Phase 22.9: cash, and Review re-checks items when an account number is added
+
+## Why (owner)
+
+- Cash payments leave no SMS or mail. ATM withdrawals are recognised (`merchant_rules.is_cash_withdrawal`, kept out of
+  spend as `non_spend_reason == "cash"`) but the money never reaches the Cash account, so cash balance and cash spend
+  are invisible. Owner chose: ATM fills Cash, itemised cash spends come out of it, and each month the cash withdrawn
+  but never itemised shows as one "Cash spent, not itemised" line so totals stay right.
+- The owner's debit card was not on the account, so many mail reads sit in Review as `no_account_match`. Adding the
+  number only rechecks SMS/email from the last 90 days whose `raw_input` is still there
+  (`ai/processing.recheck_unmatched`); mail `raw_input` is erased after processing, so mail never rechecks. Owner
+  chose: every waiting Review item that found no account is matched again from its stored fields, no time limit;
+  approved transactions are untouched.
+
+## Design
+
+1. **ATM → Cash.** A bank or card debit that `is_cash_withdrawal` recognises (SMS, mail, statement row) becomes a
+   transfer bank → Cash when the user has exactly one active `cash` account; with none, one named "Cash" is created
+   (type cash, user's currency); with more than one, Review asks which (a possible-transfer style card). Same status
+   rules as the source (statement rows stay pending until the statement is approved; a pending SMS/mail debit is
+   not converted automatically). Undo puts the expense back like other pairings. A "Move past ATM withdrawals into
+   Cash" action on the Cash account (preview count, then convert; idempotent) handles history.
+2. **Itemised cash spend.** Manual add and receipt upload can pick the Cash account (check it is offered and easy:
+   a "Paid in cash" choice on receipt upload sets the account to Cash). Nothing else new.
+3. **Cash spent, not itemised.** For each closed month (IST) in which Cash received money, a system-owned expense
+   from Cash on the month's last day, category "Cash (not itemised)" (created if missing, an expense category under
+   Miscellaneous), amount = the Cash account's balance at month end minus the user's "cash kept on hand" setting
+   (default 0, on the Cash account), never below 0. Recomputed (not duplicated) when a cash transaction in that month
+   is added, edited or deleted later, and when the setting changes; removed when the amount becomes 0. Marked so the
+   user cannot edit it directly (explain on its detail page: "paisa keeps this up to date from your cash entries").
+   Runs on a daily schedule and on those triggers; reports, budgets and the dashboard count it as spend.
+4. **Re-check Review.** `recheck_unmatched` is replaced by a re-match from stored `parsed_result` fields (last four,
+   amount, currency, direction, date, merchant): for every completed SMS/email task still in Review with
+   `no_account_match` or `ambiguous_account_match`, run account resolution and, when it now resolves, book it through
+   the same path as a fresh read (same confidence/trust rules, duplicates/transfers/deposits checks). No time limit,
+   no `raw_input` needed, bounded per run (batches), idempotent. Triggers: an account's main or other number
+   added/changed (as today), and a "Check Review again" button on Review (POST, shows "N items matched").
+   Auto-dismissed messages are not brought back.
+
+## Tests
+
+ATM SMS/statement row → transfer to Cash (one cash account / none → created / two → Review); undo; past-withdrawals
+conversion idempotent; the monthly line (amount, recompute on later entry, removed at 0, kept-on-hand setting,
+never negative, not duplicated, not editable); re-check: mail task without raw_input matches after a number is added,
+ambiguous stays, approved untouched, another user's untouched, button endpoint count; budgets/report include the line.
