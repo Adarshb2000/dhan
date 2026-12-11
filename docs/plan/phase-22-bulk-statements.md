@@ -240,3 +240,48 @@ Build it now as 22.3; release separately from v1.10.0 (v1.10.1, tag needs the ow
 - Frontend: build, check:tokens, check:contrast; `checkFiles` cases are pure functions — if the repo has no JS test
   runner, cover them by a Playwright run of the page picking (a) an Apple-Mail-shaped folder, (b) a zip, (c) a
   `table_of_contents` alone; screenshots at 360px and 1280px.
+
+---
+
+# Phase 22.4: a locked PDF links to the mail it came with
+
+## Why
+
+The "Needs a password" list shows only the file name ("26270CABNG026118.pdf"). The password rule is in the mail
+the PDF came with ("the password is the first four letters of your name in capitals and your date of birth as
+DDMM"), but nothing links the card to that mail, so the owner cannot tell what to type.
+
+## Owner request (2026-12-11)
+
+Link each locked document from mail to its mail, so the expected password can be read there.
+
+## Design
+
+- Every locked item that came from mail carries `inbox_message_id` (UUID or null) in `GET` locked documents
+  (`documents/service.list_locked` and its schema): receipts chained from an email task (the email AITask whose
+  `parsed_result.receipt_task_ids` holds the receipt task; the InboxMessage whose `ai_task_id` is that email task)
+  and email statements (`HoldingImport` from email). Use an existing link where one exists; if a kind has none,
+  store one when the item is created (migration `0018_*` with down_revision '0017' only if a column is needed; add
+  it to `test_release_prep.py`). One batched query per kind, no N+1. Scoped to the user. A message deleted or
+  sealed to an old key gives null.
+- Locked card (`frontend/src/components/review/LockedDocuments.jsx`): when `inbox_message_id` is set, an
+  "Open the mail" link to `/inbox/<id>?hint=password` under the title; otherwise for a mail item, the line "The
+  mail is no longer in Inbox". Show the sender domain when known.
+- Inbox message page (`frontend/src/pages/InboxMessage.jsx`): with `?hint=password`, after the body is shown, a
+  box at the top, "Password hint from this mail", lists the sentences of the body (text part, or HTML converted
+  to text the way the page already does) that mention password / PDF / protected / open the attachment / date of
+  birth / DOB / PAN / first four letters (case-insensitive; at most 5 sentences, each at most 300 characters).
+  If none match: "This mail does not say. Banks often use your PAN in capitals, or the first 4 letters of your
+  name in capitals followed by your date of birth (DDMM)." A "Back to the locked file" link returns to Review.
+  The search runs in the browser on the text the page already decrypted/shows: nothing new is stored or sent to
+  the server, and no mail text is logged.
+- Token-only CSS, accessible link names ("Open the mail for 26270CABNG026118.pdf"), 360px.
+
+## Tests
+
+- Backend: a receipt chained from a stored mail lists the message id; an email statement lists it; a message of
+  another user is never returned; a deleted message gives null; an uploaded (not mail) item has none; query count
+  does not grow with items.
+- Frontend: build, check:tokens, check:contrast; the hint extraction is a pure function in its own module, checked
+  by a Playwright run (bundled Chromium) of the inbox page with a mocked message that has a password sentence and
+  one without; screenshots at 360px and 1280px of the locked card and the hint box.
