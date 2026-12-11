@@ -1,7 +1,7 @@
 #!/bin/sh
 # One-command installer for Paisa:
 #
-#   curl -fsSL https://raw.githubusercontent.com/Adarshb2000/dhan/v1.9.0/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/Adarshb2000/dhan/v1.10.0/install.sh | sh
 #
 # Pin <tag> to a release instead of a branch, so you run the code you reviewed.
 # It needs Docker (with Compose v2.17+) and curl or wget, but not git. It downloads the
@@ -22,7 +22,7 @@
 # placeholder.
 PAISA_REPO="${PAISA_REPO:-https://github.com/Adarshb2000/dhan.git}"
 # EDIT AT EACH RELEASE: the release tag the one-liner installs (for example v1.2.0).
-PAISA_DEFAULT_REF="v1.9.0"
+PAISA_DEFAULT_REF="v1.10.0"
 
 # --- bundle download (this block is duplicated in setup.sh; keep both in step) -----------
 # fetch_file URL DEST: download (or, for file://, copy) one file.
