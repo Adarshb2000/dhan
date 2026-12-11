@@ -345,41 +345,30 @@
   min-width: 0;
 }
 
-/* Desktop: search and the Filters button share one row above the list; the filter panel opens full width
-   beneath them, its groups side by side. */
-@media (min-width: 1024px) {
+/* Search and the Filters button share one row from 640px (stacked below). The filter panel always opens full width
+   beneath them, never in the button's column: .txn-filters dissolves so its toggle and panel are grid items of the
+   tools grid, and the panel spans every column. */
+.transactions-layout__tools {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: var(--space-3);
+}
+
+@media (min-width: 640px) {
   .transactions-layout__tools {
-    display: grid;
     grid-template-columns: minmax(0, 1fr) 180px;
-    align-items: start;
-    gap: var(--space-3);
   }
+}
 
-  .txn-filters {
-    display: contents;
-  }
+.txn-filters {
+  display: contents;
+}
 
-  .txn-filters__panel {
-    grid-column: 1 / -1;
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    align-items: start;
-    column-gap: var(--space-8);
-    margin-top: 0;
-  }
-
-  .txn-filters__panel > .txn-filters__advanced-toggle,
-  .txn-filters__panel > .modal__actions {
-    grid-column: 1 / -1;
-  }
-
-  .txn-filters__panel > .modal__actions {
-    justify-content: flex-end;
-  }
-
-  .txn-filters__panel > .modal__actions .btn {
-    flex: 0 0 140px;
-  }
+.txn-filters__panel {
+  grid-column: 1 / -1;
+  min-width: 0;
+  margin-top: 0;
 }
 
 .search-bar {
@@ -400,11 +389,6 @@
   padding-left: var(--space-10);
 }
 
-.txn-filters {
-  display: flex;
-  flex-direction: column;
-}
-
 .txn-filters__toggle--active {
   border-color: var(--accent);
 }
@@ -414,17 +398,45 @@
 }
 
 .txn-filters__panel {
-  margin-top: var(--space-3);
   padding: var(--space-4);
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
 }
 
+/* Fields flow into as many columns as fit; a date input never gets narrower than 150px, so a narrow screen
+   stacks them instead of cutting them. */
 .txn-filters__group {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+  gap: var(--space-3) var(--space-5);
+  align-items: start;
+}
+
+.txn-filters__group > .form-row,
+.txn-filters__wide,
+.txn-filters__group-title {
+  grid-column: 1 / -1;
+}
+
+.txn-filters .form-row {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
+}
+
+.txn-filters input[type='date'] {
+  min-width: 150px;
+}
+
+.txn-filters__actions {
   display: flex;
-  flex-direction: column;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: var(--space-3);
+}
+
+.txn-filters__actions .btn {
+  flex: 1 1 120px;
+  max-width: 180px;
 }
 
 .txn-filters__group-title {

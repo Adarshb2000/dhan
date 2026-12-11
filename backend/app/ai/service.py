@@ -49,6 +49,7 @@ from app.models import Account, AITask, Category, HoldingImport, Receipt, User
 from app.secrets import crypto as secrets_crypto
 from app.secrets import service as secrets_service
 from app.transactions import service as tx_service
+from app.trusted import service as trusted
 from app.transactions.schemas import ComponentCreate, TransactionCreate
 
 CONFIRM_THRESHOLD = Decimal("0.97")
@@ -212,12 +213,16 @@ async def build_email_task(
     received_at: datetime | None = None,
     sent_at: datetime | None = None,
     priority: int = 0,
+    dkim_domain: str | None = None,
 ) -> AITask:
     """Write the decoded attachments to disk and return a queued email AITask (not yet added to a session).
 
     ``received_at`` (imported mail) is the date the transaction gets when the mail names none; without it
     the task's creation time is used. ``sent_at`` is the mail's own Date header (clamped), the time of day of a
     transaction the mail names no time for.
+
+    ``dkim_domain`` is the signing domain of a valid DKIM signature aligned with the From domain (checked by the
+    mail ingest on the raw bytes), else None. It is the only thing trusted senders rely on for mail.
 
     On failure it removes whatever it wrote and raises StorageFull / InvalidAttachment for disk errors.
     The caller owns the directory once this returns: it must remove it if it then fails to commit.
@@ -233,6 +238,9 @@ async def build_email_task(
             payload["received_at"] = received_at.isoformat()
         if sent_at is not None:
             payload["sent_at"] = sent_at.isoformat()
+        payload["dkim_aligned"] = dkim_domain is not None
+        if dkim_domain is not None:
+            payload["dkim_d"] = dkim_domain
         raw = json.dumps(payload)
         if encrypt:
             raw = ENCRYPTED_PREFIX + secrets_crypto.encrypt(raw).decode("ascii")
@@ -874,6 +882,9 @@ async def _process_message(
     result = parsed.to_dict()
     confidence = parsed.confidence
     model_says_no = parsed.is_transaction is False
+    sender = trusted.sender_of(task.type, payload) if parsed.source == "llm" else None
+    if sender is not None:
+        result["sender"] = sender.as_dict()  # keyed hash and label only; learning (Review) reads it back
 
     def unlinked(reason: str) -> tuple[dict, float, None]:
         if model_says_no and reason in ("missing_amount", "no_account_match", "ambiguous_account_match"):
@@ -982,6 +993,18 @@ async def _process_message(
     if model_says_no:
         status = "pending_review"  # never auto-confirm what the model doubted
         result["model_said_not_transaction"] = True
+    if (
+        status == "pending_review"
+        and hit is None
+        and not model_says_no
+        and sender is not None
+        and trusted.is_complete_model_read(confidence)
+        and await trusted.is_trusted(session, task.user_id, sender)
+    ):
+        # Only the confidence gate is replaced: a duplicate, a model doubt or anything above already decided otherwise.
+        status = "confirmed"
+        result["trusted_sender"] = True
+        result["trusted_reason"] = trusted.reason_text(sender.label)
     data = TransactionCreate(
         date=moment[0],
         description=(parsed.merchant or fallback_description)[:500],
@@ -1016,6 +1039,9 @@ async def _process_message(
             result["transfer_pair"] = settled.record
             return result, confidence, settled.transaction_id  # the existing transaction, now a transfer
         if settled is not None and settled.suggested is not None:
+            if result.pop("trusted_sender", None):  # a possible transfer is for the user to decide
+                result.pop("trusted_reason", None)
+                tx.status = tx_status = "pending_review"
             result["possible_transfer_of"] = (
                 str(settled.suggested.other.id) if settled.suggested.other is not None else None
             )

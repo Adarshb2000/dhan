@@ -884,3 +884,28 @@ class DuplicatePair(Base):
     tx_low: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("transactions.id", ondelete="CASCADE"), nullable=False)
     tx_high: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("transactions.id", ondelete="CASCADE"), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class TrustedSender(Base):
+    """What Paisa has learned about one sender of model-read messages (Phase 22.5). ``sender_hash`` is a keyed hash of the
+    SMS sender ID or of the mail address; the address itself is never stored. ``label`` is what the user sees: the SMS
+    sender ID, or the mail address's domain."""
+
+    __tablename__ = "trusted_senders"
+    __table_args__ = (
+        UniqueConstraint("user_id", "kind", "sender_hash", name="uq_trusted_senders_sender"),
+        CheckConstraint("kind IN ('sms', 'mail')", name="ck_trusted_senders_kind"),
+        Index("ix_trusted_senders_user_id", "user_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=_uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    kind: Mapped[str] = mapped_column(String(4), nullable=False)
+    sender_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    label: Mapped[str] = mapped_column(String(100), nullable=False)
+    clean_approvals: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
+    trusted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
+    trusted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )

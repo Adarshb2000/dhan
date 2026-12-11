@@ -6,7 +6,9 @@ import { approveAllStatement } from '../api/statements.js'
 import { listAccounts } from '../api/accounts.js'
 import { listCategories } from '../api/categories.js'
 import { listTags } from '../api/tags.js'
+import AutoAddedCard from '../components/review/AutoAddedCard.jsx'
 import AutoMergedCard from '../components/review/AutoMergedCard.jsx'
+import ModelReadsBar from '../components/review/ModelReadsBar.jsx'
 import LockedDocuments from '../components/review/LockedDocuments.jsx'
 import ReceiptViewer from '../components/review/ReceiptViewer.jsx'
 import ReviewCard from '../components/review/ReviewCard.jsx'
@@ -50,6 +52,8 @@ export default function Review() {
   const [tab, setTab] = useState('pending')
   const [pending, setPending] = useState(null)
   const [autoMerged, setAutoMerged] = useState(null)
+  const [autoAdded, setAutoAdded] = useState(null)
+  const [modelReads, setModelReads] = useState({ count: 0, ids: [] })
   const [loadError, setLoadError] = useState('')
   const [accounts, setAccounts] = useState([])
   const [categories, setCategories] = useState([])
@@ -68,14 +72,19 @@ export default function Review() {
     listTags().then(setTags).catch(() => {})
   }, [])
 
+  const loadModelReads = useCallback(() => {
+    reviewApi.getModelReads().then(setModelReads).catch(() => {})
+  }, [])
+
   const loadPending = useCallback(async () => {
     try {
       setPending(await reviewApi.listPending())
+      loadModelReads()
       setLoadError('')
     } catch (err) {
       setLoadError(err.response?.data?.detail || 'Could not load the review queue.')
     }
-  }, [])
+  }, [loadModelReads])
 
   const loadAutoMerged = useCallback(async () => {
     try {
@@ -86,10 +95,23 @@ export default function Review() {
     }
   }, [])
 
+  const loadAutoAdded = useCallback(async () => {
+    try {
+      setAutoAdded(await reviewApi.listAutoAdded(30))
+      setLoadError('')
+    } catch (err) {
+      setLoadError(err.response?.data?.detail || 'Could not load what was added automatically.')
+    }
+  }, [])
+
+  const loadTab = useCallback(
+    () => (tab === 'pending' ? loadPending() : tab === 'auto' ? loadAutoMerged() : loadAutoAdded()),
+    [tab, loadPending, loadAutoMerged, loadAutoAdded],
+  )
+
   useEffect(() => {
-    if (tab === 'pending') loadPending()
-    else loadAutoMerged()
-  }, [tab, loadPending, loadAutoMerged])
+    loadTab()
+  }, [loadTab])
 
   // Runs one review action. opts.optimistic removes the card first and puts it
   // back (rethrowing) if the server refuses. After success the badge refreshes.
@@ -117,9 +139,10 @@ export default function Review() {
       if (!opts.optimistic) setPending((list) => list.filter((i) => keyOf(i) !== keyOf(item)))
       if (opts.haptic) haptic()
       toast.success(opts.message || 'Review updated')
+      loadModelReads()
       refresh()
     },
-    [pending, refresh, toast],
+    [pending, refresh, toast, loadModelReads],
   )
 
   // Approve every pending row of one statement import: one request, the server decides which rows.
@@ -160,6 +183,29 @@ export default function Review() {
     return { groups: [...byImport.values()], loose: rest }
   }, [pending])
 
+  // Approve every plain pending model read: one request, the server decides which.
+  const approveModelReads = useCallback(async () => {
+    try {
+      const { approved } = await reviewApi.approveModelReads(modelReads.ids)
+      haptic()
+      toast.success(`${approved} approved`)
+    } catch (err) {
+      if (err.response?.status === 409) loadPending() // the list moved on: show the new one
+      throw err
+    }
+    await Promise.all([loadPending(), refresh()])
+  }, [modelReads, loadPending, refresh, toast])
+
+  const undoAdded = useCallback(
+    async (item) => {
+      await reviewApi.undoAutoAdded(item.transaction.id)
+      setAutoAdded((list) => list.filter((i) => i.transaction.id !== item.transaction.id))
+      toast.success('Sent back to Review. That sender is no longer trusted.')
+      refresh()
+    },
+    [refresh, toast],
+  )
+
   const undo = useCallback(
     async (item) => {
       await reviewApi.unmergeTask(item.task_id)
@@ -170,10 +216,7 @@ export default function Review() {
     [refresh, toast],
   )
 
-  const refreshCurrent = useCallback(
-    () => Promise.all([tab === 'pending' ? loadPending() : loadAutoMerged(), refresh()]),
-    [tab, loadPending, loadAutoMerged, refresh],
-  )
+  const refreshCurrent = useCallback(() => Promise.all([loadTab(), refresh()]), [loadTab, refresh])
   const pullRefresh = useCallback(() => {
     setLockedKey((k) => k + 1)
     return refreshCurrent()
@@ -227,6 +270,7 @@ export default function Review() {
         options={[
           { value: 'pending', label: `Pending${count > 0 ? ` (${count})` : ''}` },
           { value: 'auto', label: 'Auto-merged' },
+          { value: 'added', label: 'Added automatically' },
         ]}
         value={tab}
         onChange={setTab}
@@ -236,6 +280,7 @@ export default function Review() {
 
       {tab === 'pending' && (
         <>
+          <ModelReadsBar count={modelReads.count} onApprove={approveModelReads} />
           {pending === null && !loadError && <Skeleton count={3} height={120} />}
           {pending && pending.length === 0 && (
             <EmptyState title="All caught up" hint="Nothing is waiting for your review." />
@@ -268,6 +313,25 @@ export default function Review() {
             <div className="review-list">
               {autoMerged.map((item) => (
                 <AutoMergedCard key={item.task_id} item={item} onUndo={undo} onViewReceipt={openViewer} />
+              ))}
+            </div>
+          )}
+        </>
+      )}
+
+      {tab === 'added' && (
+        <>
+          {autoAdded === null && !loadError && <Skeleton count={3} height={140} />}
+          {autoAdded && autoAdded.length === 0 && (
+            <EmptyState
+              title="Nothing added automatically"
+              hint="Messages from senders you have trusted, added in the last 30 days, appear here so you can check them."
+            />
+          )}
+          {autoAdded && autoAdded.length > 0 && (
+            <div className="review-list">
+              {autoAdded.map((item) => (
+                <AutoAddedCard key={item.transaction.id} item={item} onUndo={undoAdded} />
               ))}
             </div>
           )}

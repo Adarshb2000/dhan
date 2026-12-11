@@ -116,3 +116,26 @@ export async function fetchReceiptBlob(taskId, { signal } = {}) {
   })
   return data
 }
+
+// Trusted senders (Phase 22.5): how many pending model reads "Approve all" would approve, approving them, and the
+// list of what trusted senders added without Review (with its undo).
+// The ids are what the user is shown; approving sends them back, and the server refuses (409) if the set changed.
+export async function getModelReads({ signal } = {}) {
+  const { data } = await api.get('/review/model-reads', { signal })
+  return data
+}
+
+export async function approveModelReads(ids) {
+  const { data } = await api.post('/review/model-reads/approve', { ids })
+  return data
+}
+
+export async function listAutoAdded(days = 30, { signal } = {}) {
+  const { data } = await api.get('/review/auto-added', { params: { days }, signal })
+  return data
+}
+
+export async function undoAutoAdded(txId) {
+  const { data } = await api.post(`/review/auto-added/${txId}/undo`)
+  return data
+}

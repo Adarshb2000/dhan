@@ -17,18 +17,19 @@ from sqlalchemy import DateTime, and_, cast, delete, exists, func, or_, select, 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai import transaction_matcher as matcher
-from app.ai.parsing import day_stamp
+from app.ai.parsing import LLM_MAX_CONFIDENCE, day_stamp
 from app.ai.service import _default_category_id
 from app.ai import duplicates as dup
 from app.ai import transfers as ai_transfers
 from app.categories.kinds import category_kind
 from app.models import (
     Account, AITask, Category, Receipt, Split, StatementImport, Transaction, TransactionComponent, TransactionEvidence,
-    TransactionTag, User,
+    TransactionTag, TransferSuggestion, User,
 )
 from app.review import schemas
 from app.transactions import service as tx_service
 from app.transactions.schemas import ComponentCreate, TransactionCreate, TransactionUpdate
+from app.trusted import service as trusted
 
 LOW_CONFIDENCE = Decimal("0.90")
 TWO_DP = Decimal("0.01")
@@ -694,6 +695,10 @@ async def _change_status(session: AsyncSession, user_id: uuid.UUID, tx_id: uuid.
             # Discarding would take every entry the pairing absorbed with it.
             raise ReviewConflict("This transfer pairs two entries. Undo the pairing first, then discard what you do not want")
         await _set_status(session, tx, new_status)
+        if new_status == "confirmed":
+            await trusted.record_clean(session, tx)  # approved as it was: one more clean approval of a model read
+        else:
+            await trusted.record_dirty(session, tx)  # rejected: that sender's trust starts again
         reward_id = (tx.pair_snapshot or {}).get("reward_tx_id")
         if new_status == "confirmed" and reward_id:  # the card payment's reward is never left alone in Review
             await session.execute(
@@ -747,8 +752,14 @@ async def edit_transaction(
         if tx.status != "pending_review":
             raise ReviewConflict("Transaction is not pending review")
         data = await _without_unchanged_components(session, tx, data)
+        before = ((await _summaries(session, [tx]))[tx.id].model_dump(exclude={"status"}), Decimal(str(tx.exchange_rate)))
         await tx_service.update_transaction(session, user.id, tx_id, data, user.default_currency, commit=False)
+        after = ((await _summaries(session, [tx]))[tx.id].model_dump(exclude={"status"}), Decimal(str(tx.exchange_rate)))
         await _set_status(session, tx, "confirmed")
+        if before == after:  # the form was sent back unchanged: still a clean approval
+            await trusted.record_clean(session, tx)
+        else:
+            await trusted.record_dirty(session, tx)
         await ai_transfers.settle(session, tx.id, allow_auto=False)  # a possible transfer only, never automatic
         await session.commit()
     except tx_service.TransactionConflict as exc:
@@ -760,6 +771,148 @@ async def edit_transaction(
     except tx_service.TransactionError as exc:  # includes TransactionValidationError
         await session.rollback()
         raise ReviewInvalid(str(exc)) from exc
+    except BaseException:
+        await session.rollback()
+        raise
+    return schemas.ActionResult(task_id=tx.ai_task_id, transaction=await _summary_of(session, tx))
+
+
+# ------------------------------------------------------------------ trusted senders (Phase 22.5)
+
+
+def _plain_model_reads_where(user_id: uuid.UUID) -> list:
+    """Pending transactions that are only a model's complete reading of a message: no duplicate, transfer, pairing,
+    doubt or receipt behind them. Exactly what "Approve all model reads" approves."""
+    # A subquery, not a join: _pending_tx_where already correlates against ai_tasks inside its own EXISTS.
+    plain_task = exists().where(
+        AITask.id == Transaction.ai_task_id,
+        AITask.user_id == user_id,
+        AITask.type.in_(("sms", "email")),
+        AITask.parsed_result["read_by"].astext == "model",
+        *[AITask.parsed_result[key].astext.is_(None) for key in _OPEN_QUESTION_KEYS],
+    )
+    return [
+        *_pending_tx_where(user_id),
+        Transaction.ai_source.in_(("sms", "email")),
+        Transaction.ai_confidence >= LLM_MAX_CONFIDENCE,
+        Transaction.pair_snapshot.is_(None),
+        Transaction.statement_import_id.is_(None),
+        plain_task,
+        # the other side of a suggested transfer, or the original of a possible duplicate: the user decides there
+        ~exists().where(TransferSuggestion.other_id == Transaction.id),
+        ~exists().where(TransactionEvidence.possible_of == Transaction.id),
+    ]
+
+
+_OPEN_QUESTION_KEYS = (
+    "possible_duplicate_of", "possible_transfer_of", "model_said_not_transaction", "transfer_pair", "deposit_closure",
+)
+
+
+async def model_read_ids(session: AsyncSession, user_id: uuid.UUID) -> list[uuid.UUID]:
+    return list(
+        (
+            await session.execute(
+                select(Transaction.id).where(*_plain_model_reads_where(user_id)).order_by(Transaction.created_at, Transaction.id)
+            )
+        ).scalars()
+    )
+
+
+async def approve_model_reads(session: AsyncSession, user_id: uuid.UUID, expected: set[uuid.UUID]) -> int:
+    """Approve the plain pending model reads the user was shown. One DB transaction. The set is compared under the
+    user's lock: if it is no longer exactly ``expected`` (a message arrived, a card was acted on) nothing is approved
+    and the caller gets a 409. Trust: each sender gains at most ONE clean approval from the whole batch, because trust
+    should come from items looked at one by one. Returns how many were approved."""
+    try:
+        await dup.lock_user(session, user_id)
+        txs = list(
+            (
+                await session.execute(
+                    select(Transaction)
+                    .where(*_plain_model_reads_where(user_id))
+                    .order_by(Transaction.created_at, Transaction.id)
+                    .with_for_update()
+                    .execution_options(populate_existing=True)
+                )
+            ).scalars()
+        )
+        if {t.id for t in txs} != expected:
+            raise ReviewConflict("The list changed while you were looking at it. Reload Review and try again.")
+        counted: set = set()
+        for tx in txs:
+            await _set_status(session, tx, "confirmed")
+            await trusted.record_clean(session, tx, counted)
+            await ai_transfers.settle(session, tx.id, allow_auto=False)  # a possible transfer only, never automatic
+        await session.commit()
+    except BaseException:
+        await session.rollback()
+        raise
+    return len(txs)
+
+
+def _not_undoable(tx: Transaction, parsed: dict) -> str | None:
+    """Why an auto-added transaction cannot simply go back to Review: it was paired as a transfer or tied to a fixed
+    deposit, and sending it back would leave a half-undone pairing."""
+    if tx.pair_snapshot or tx.type == "transfer" or parsed.get("transfer_pair") or parsed.get("deposit_closure"):
+        return "Paired as a transfer or tied to a fixed deposit. Undo the pairing from the transaction instead."
+    return None
+
+
+async def list_auto_added(session: AsyncSession, user_id: uuid.UUID, days: int) -> list[schemas.AutoAddedItem]:
+    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+    rows = (
+        await session.execute(
+            select(Transaction, AITask.parsed_result)
+            .join(AITask, AITask.id == Transaction.ai_task_id)
+            .where(
+                Transaction.user_id == user_id,
+                Transaction.status == "confirmed",
+                Transaction.created_at >= cutoff,
+                AITask.user_id == user_id,
+                AITask.parsed_result["trusted_sender"].as_boolean().is_(True),
+            )
+            .order_by(Transaction.created_at.desc(), Transaction.id)
+        )
+    ).all()
+    summaries = await _summaries(session, [t for t, _ in rows])
+    out = []
+    for tx, parsed in rows:
+        ref = trusted.sender_in(parsed)
+        note = _not_undoable(tx, parsed)
+        out.append(
+            schemas.AutoAddedItem(
+                transaction=summaries[tx.id],
+                sender_label=ref.label if ref else None,
+                reason=parsed.get("trusted_reason") or trusted.reason_text(ref.label if ref else ""),
+                added_at=tx.created_at,
+                can_undo=note is None,
+                note=note,
+            )
+        )
+    return out
+
+
+async def undo_auto_added(session: AsyncSession, user_id: uuid.UUID, tx_id: uuid.UUID) -> schemas.ActionResult:
+    """Send a transaction a trusted sender added back to Review, and end that sender's trust."""
+    try:
+        await dup.lock_user(session, user_id)
+        tx = await _lock_tx(session, user_id, tx_id)
+        task = (
+            await session.execute(select(AITask).where(AITask.id == tx.ai_task_id, AITask.user_id == user_id).with_for_update())
+        ).scalar_one_or_none() if tx.ai_task_id else None
+        if tx.status != "confirmed" or task is None or (task.parsed_result or {}).get("trusted_sender") is not True:
+            raise ReviewConflict("Transaction was not added by a trusted sender")
+        note = _not_undoable(tx, task.parsed_result or {})
+        if note:
+            raise ReviewConflict(note)
+        if (
+            await session.execute(select(exists().where(Split.transaction_id == tx.id)))
+        ).scalar_one():
+            raise ReviewConflict("Transaction has splits; remove its splits before sending it back")
+        await trusted.revoke_for_tx(session, tx)
+        await _set_status(session, tx, "pending_review")
+        await session.commit()
     except BaseException:
         await session.rollback()
         raise

@@ -145,6 +145,32 @@ class ReviewCount(BaseModel):
     pending: int
 
 
+class ModelReads(BaseModel):
+    """Pending model reads that "Approve all" would approve: the ids the user is shown."""
+
+    count: int
+    ids: list[uuid.UUID]
+
+
+class ApproveModelReads(BaseModel):
+    ids: list[uuid.UUID]
+
+
+class ApproveAllResult(BaseModel):
+    approved: int
+
+
+class AutoAddedItem(BaseModel):
+    """A transaction a trusted sender's message added without Review."""
+
+    transaction: TransactionSummary
+    sender_label: str | None
+    reason: str
+    added_at: datetime
+    can_undo: bool = True
+    note: str | None = None
+
+
 class CreateOverrides(BaseModel):
     date: datetime | None = None
     description: str | None = Field(default=None, min_length=1, max_length=500)

@@ -4,6 +4,7 @@ Deleted: transactions (with their components, tags links and splits), transactio
 remembered duplicate pairs, AI tasks (with their receipts), Review items, statement imports, mail import jobs,
 Inbox messages, remembered statement columns, holdings and holding imports, budgets, casino sessions, fixed deposits and the deposit accounts
 made for them.
+Also deleted: what was learned about senders (trusted senders).
 Kept: the user, sessions and credentials, accounts (opening balances are kept as entered; balances are computed),
 categories, tags (there is no table of taught merchant rules: what a merchant maps to is learned from the
 transactions, which go), the mail address, mail keys and settings, saved PDF passwords and PAN, the Splits system account.
@@ -47,6 +48,7 @@ from app.models import (
     Transaction,
     TransactionEvidence,
     TransferSuggestion,
+    TrustedSender,
     User,
 )
 
@@ -71,6 +73,7 @@ RESET_MODELS: tuple[type, ...] = (
     Holding,
     HoldingImport,
     Budget,
+    TrustedSender,
 )
 
 

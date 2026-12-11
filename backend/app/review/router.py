@@ -11,7 +11,7 @@ from app.models import User
 from app.review import duplicates as duplicates_service
 from app.review import service
 from app.review import transfers as transfers_service
-from app.review.schemas import ActionResult, AutoMergedItem, EvidenceOut, CreateFromTask, PairInfo, PickCard, ReviewCount, ReviewItem
+from app.review.schemas import ActionResult, ApproveAllResult, ApproveModelReads, AutoAddedItem, AutoMergedItem, ModelReads, EvidenceOut, CreateFromTask, PairInfo, PickCard, ReviewCount, ReviewItem
 from app.transactions.schemas import TransactionUpdate
 
 router = APIRouter()
@@ -36,6 +36,33 @@ async def pending(current_user: User = Depends(get_active_user), session: AsyncS
 @router.get("/count", response_model=ReviewCount)
 async def count(current_user: User = Depends(get_active_user), session: AsyncSession = Depends(get_db)):
     return ReviewCount(pending=await service.count_pending(session, current_user.id))
+
+
+@router.get("/model-reads", response_model=ModelReads)
+async def model_reads(current_user: User = Depends(get_active_user), session: AsyncSession = Depends(get_db)):
+    ids = await service.model_read_ids(session, current_user.id)
+    return ModelReads(count=len(ids), ids=ids)
+
+
+@router.post("/model-reads/approve", response_model=ApproveAllResult)
+async def approve_model_reads(
+    data: ApproveModelReads, current_user: User = Depends(get_active_user), session: AsyncSession = Depends(get_db)
+):
+    return ApproveAllResult(approved=await _run(service.approve_model_reads(session, current_user.id, set(data.ids))))
+
+
+@router.get("/auto-added", response_model=list[AutoAddedItem])
+async def auto_added(
+    days: int = Query(default=30, ge=1, le=365),
+    current_user: User = Depends(get_active_user),
+    session: AsyncSession = Depends(get_db),
+):
+    return await service.list_auto_added(session, current_user.id, days)
+
+
+@router.post("/auto-added/{tx_id}/undo", response_model=ActionResult)
+async def undo_auto_added(tx_id: uuid.UUID, current_user: User = Depends(get_active_user), session: AsyncSession = Depends(get_db)):
+    return await _run(service.undo_auto_added(session, current_user.id, tx_id))
 
 
 @router.get("/auto-merged", response_model=list[AutoMergedItem])

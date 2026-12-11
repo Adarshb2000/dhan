@@ -28,7 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai import service as ai_service
 from app.config import settings
-from app.mail import crypto, parsing
+from app.mail import crypto, dkim_check, parsing
 from app.models import AITask, HoldingImport, InboxMessage, MailAlias, Receipt, User
 from app.review.service import REASON_TEXT
 from app.secrets.crypto import secrets_enabled
@@ -230,6 +230,13 @@ async def store_raw(
 
     task: AITask | None = None
     if not confirmation:
+        # Live mail only: an import (up to 100k messages, old keys long rotated) is never verified, so it never counts
+        # towards trust and is never auto-added. The read transaction is closed first: no connection sits idle in a
+        # transaction while DNS answers.
+        dkim_d = None
+        if source != "import":
+            await session.commit()
+            dkim_d = await dkim_check.aligned_domain(raw, parsed.from_)
         task = await ai_service.build_email_task(
             recipient.user_id,
             parsed.from_[:MAX_AI_FROM] or "unknown",
@@ -240,6 +247,7 @@ async def store_raw(
             received_at=received_at,
             sent_at=sent_from_date(parsed.date),
             priority=1 if use_message_date else 0,  # imported mail waits behind live work
+            dkim_domain=dkim_d,
         )
     inbox = InboxMessage(
         id=message_id,

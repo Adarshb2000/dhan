@@ -1,0 +1,50 @@
+import { useState } from 'react'
+import { formatDate } from '../../utils/format.js'
+import { formatMoney } from '../../utils/money.js'
+
+// A transaction a trusted sender's message added without Review. "Send back to Review" ends that sender's trust.
+export default function AutoAddedCard({ item, onUndo }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const tx = item.transaction
+
+  async function undo() {
+    setBusy(true)
+    setError('')
+    try {
+      await onUndo(item)
+    } catch (err) {
+      setError(err.response?.data?.detail || 'Could not send it back.')
+      setBusy(false)
+    }
+  }
+
+  return (
+    <article className="review-card glass animate-fade-in">
+      <div className="review-card__head">
+        <span className="review-badge-source">{tx.ai_source === 'email' ? 'Email' : 'SMS'}</span>
+        <span className="review-card__notice">{item.reason}</span>
+      </div>
+      <div className="review-card__target">
+        <strong>{tx.description}</strong>
+        <span>
+          {formatMoney(tx.total_amount, tx.currency)} · {formatDate(tx.date)} · {tx.account_name || 'No account'}
+        </span>
+      </div>
+      {error && (
+        <div className="review-card__error" role="alert">
+          {error}
+        </div>
+      )}
+      {item.can_undo ? (
+        <div className="review-card__actions">
+          <button type="button" className="btn btn-secondary" disabled={busy} onClick={undo}>
+            {busy ? 'Sending back…' : 'Send back to Review'}
+          </button>
+        </div>
+      ) : (
+        <p className="settings-hint">{item.note}</p>
+      )}
+    </article>
+  )
+}

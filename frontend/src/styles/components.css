@@ -451,6 +451,31 @@ button.chip[aria-pressed='true'] {
   color: var(--text-1);
 }
 
+/* Tag picker: toggle chips that wrap. The 44px hit height comes from button.chip; the dot is the tag's own colour. */
+.tag-picker {
+  margin-bottom: 0;
+}
+
+.tag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: 100%;
+}
+
+.tag-chip__dot {
+  width: 10px;
+  height: 10px;
+  border-radius: var(--radius-pill);
+  flex-shrink: 0;
+}
+
+.tag-chip__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* Chips you can take away (a list of small values, such as other card numbers). */
 .chip-list {
   display: flex;

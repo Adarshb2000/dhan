@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { editTransaction } from '../../api/review.js'
 import { dateKey } from '../../utils/format.js'
 import ComponentEditor from '../transactions/ComponentEditor.jsx'
+import TagPicker from '../ui/TagPicker.jsx'
 import '../transactions/Transactions.css'
 
 // Inline edit of a pending transaction: reuses ComponentEditor (and through it
@@ -135,15 +136,7 @@ export default function ReviewEditForm({ transaction, accounts, categories, tags
       {!sumMatches && <p className="txn-form__hint">Items must add up to the amount.</p>}
       <div className="form-field">
         <span className="component-editor__label">Tags</span>
-        <div className="tag-list">
-          {tags.map((tag) => (
-            <label key={tag.id} className="tag-option">
-              <input type="checkbox" checked={tagIds.includes(tag.id)} onChange={() => toggleTag(tag.id)} />
-              <span className="tag-option__dot" style={{ backgroundColor: tag.color }} />
-              {tag.name}
-            </label>
-          ))}
-        </div>
+        <TagPicker tags={tags} selected={tagIds} onToggle={toggleTag} />
       </div>
       {error && <div className="form-error">{error}</div>}
       <div className="review-card__actions">

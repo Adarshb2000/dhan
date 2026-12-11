@@ -48,6 +48,7 @@ class ParsedTxn:
             "balance_after": None if self.balance_after is None else str(self.balance_after),
             "confidence": self.confidence,
             "source": self.source,
+            "read_by": "model" if self.source == "llm" else None,  # a model's reading is capped; a rule's is not
             "is_transaction": self.is_transaction,
             "has_receipt_attachment": self.has_receipt_attachment,
             "attachments": self.attachments,

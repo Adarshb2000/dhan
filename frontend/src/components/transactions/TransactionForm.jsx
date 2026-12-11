@@ -4,6 +4,7 @@ import { createTransaction, getTransaction, updateTransaction } from '../../api/
 import { getRates } from '../../api/currency.js'
 import { useAuth } from '../../context/AuthContext.jsx'
 import CurrencyPicker from '../ui/CurrencyPicker.jsx'
+import TagPicker from '../ui/TagPicker.jsx'
 import SplitEditor from '../splits/SplitEditor.jsx'
 import ComponentEditor from './ComponentEditor.jsx'
 import { categoryKind, kindForType } from '../../utils/categoryKind.js'
@@ -449,20 +450,7 @@ export default function TransactionForm({ accounts, categories, tags, transactio
           <div className="txn-form__step">
             <div className="form-field">
               <span className="component-editor__label">Tags</span>
-              <div className="tag-list">
-                {tags.map((tag) => (
-                  <label key={tag.id} className="tag-option">
-                    <input
-                      type="checkbox"
-                      checked={tagIds.includes(tag.id)}
-                      onChange={() => toggleTag(tag.id)}
-                    />
-                    <span className="tag-option__dot" style={{ backgroundColor: tag.color }} />
-                    {tag.name}
-                  </label>
-                ))}
-                {tags.length === 0 && <span className="muted">No tags available.</span>}
-              </div>
+              <TagPicker tags={tags} selected={tagIds} onToggle={toggleTag} />
             </div>
 
             <div className="form-field">

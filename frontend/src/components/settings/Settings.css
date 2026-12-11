@@ -233,3 +233,13 @@
   position: relative;
   z-index: 5;
 }
+
+.trusted-sender {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.trusted-sender__label {
+  overflow-wrap: anywhere;
+}

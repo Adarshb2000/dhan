@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import CategoryPicker from './CategoryPicker.jsx'
+import TagPicker from '../ui/TagPicker.jsx'
 
 const STATUS_OPTIONS = [
   { value: 'confirmed', label: 'Confirmed' },
@@ -166,7 +167,7 @@ export default function TransactionFilters({ accounts, categories, tags, filters
                   ))}
                 </select>
               </div>
-              <div className="form-field">
+              <div className="form-field txn-filters__wide">
                 <span className="component-editor__label">Category</span>
                 <CategoryPicker
                   categories={categories}
@@ -186,22 +187,9 @@ export default function TransactionFilters({ accounts, categories, tags, filters
                   ))}
                 </select>
               </div>
-              <div className="form-field">
+              <div className="form-field txn-filters__wide">
                 <span className="component-editor__label">Tags</span>
-                <div className="tag-list">
-                  {tags.map((tag) => (
-                    <label key={tag.id} className="tag-option">
-                      <input
-                        type="checkbox"
-                        checked={draft.tag_ids.includes(tag.id)}
-                        onChange={() => toggleTag(tag.id)}
-                      />
-                      <span className="tag-option__dot" style={{ backgroundColor: tag.color }} />
-                      {tag.name}
-                    </label>
-                  ))}
-                  {tags.length === 0 && <span className="muted">No tags available.</span>}
-                </div>
+                <TagPicker tags={tags} selected={draft.tag_ids} onToggle={toggleTag} />
               </div>
               <div className="form-row">
                 <div className="form-field">
@@ -222,7 +210,7 @@ export default function TransactionFilters({ accounts, categories, tags, filters
             </div>
           )}
 
-          <div className="modal__actions">
+          <div className="txn-filters__actions">
             <button type="button" className="btn btn-secondary" onClick={reset}>
               Reset
             </button>

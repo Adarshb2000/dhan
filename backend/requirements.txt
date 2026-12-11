@@ -15,3 +15,5 @@ pdfplumber==0.11.4
 pypdfium2==5.15.2  # pinned: rasterize_pdf renders encrypted PDFs in-process (also a pdfplumber dependency)
 openpyxl==3.1.5
 aiosmtpd==1.4.6
+dkimpy==1.1.8  # DKIM check of incoming mail (trusted senders)
+dnspython==2.9.2  # the DNS lookups dkimpy makes

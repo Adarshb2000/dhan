@@ -26,6 +26,7 @@ from app.categories.kinds import category_kind, required_kind
 from app.currency.service import RateUnavailable, get_rate
 from app.transactions.filters import TransactionFilters, apply_filters, apply_sort
 from app.transactions.schemas import ComponentCreate, TransactionCreate, TransactionUpdate
+from app.trusted import service as trusted
 
 ZERO = Decimal("0.00")
 
@@ -514,6 +515,7 @@ async def update_transaction(
             continue
         setattr(tx, field, value)
     tx.exchange_rate = exchange_rate
+    await trusted.revoke_for_tx(session, tx)  # a change to a transaction a trusted sender added ends that trust
     tx.updated_at = func.now()  # components / tags live in other tables: bump explicitly so "edited" is detectable
 
     if components_supplied:
@@ -550,6 +552,9 @@ async def delete_transaction(session: AsyncSession, user_id: uuid.UUID, tx_id: u
     if await _settled_split_count(session, tx.id):
         raise TransactionConflict("Transaction has settled splits and cannot be deleted")
     reward_id = (tx.pair_snapshot or {}).get("reward_tx_id")  # a card payment's small reward income goes with its transfer
+    await trusted.revoke_for_tx(session, tx)
+    if tx.status == "pending_review":
+        await trusted.record_dirty(session, tx)  # a model read thrown away unseen counts as a rejection
     await session.delete(tx)
     if reward_id:
         reward = await session.get(Transaction, uuid.UUID(reward_id))
@@ -568,6 +573,7 @@ async def add_tags_to_transaction(
     foreign transaction both surface as 404.
     """
     tx = await get_owned(session, user_id, tx_id)
+    await trusted.revoke_for_tx(session, tx)
     if tag_ids:
         tag_stmt = select(Tag.id).where(Tag.user_id == user_id, Tag.id.in_(tag_ids))
         owned = set((await session.execute(tag_stmt)).scalars().all())
@@ -588,6 +594,7 @@ async def remove_tag_from_transaction(
 ) -> None:
     """Detach a tag; 404 when the link (or the transaction) doesn't exist."""
     tx = await get_owned(session, user_id, tx_id)
+    await trusted.revoke_for_tx(session, tx)
     link_stmt = select(TransactionTag).where(
         TransactionTag.transaction_id == tx_id, TransactionTag.tag_id == tag_id
     )

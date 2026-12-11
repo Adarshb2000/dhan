@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { changeCredentials, countTransactions, updateProfile } from '../api/auth.js'
 import DocumentPasswords from '../components/settings/DocumentPasswords.jsx'
 import ResetDataModal from '../components/settings/ResetDataModal.jsx'
+import TrustedSenders from '../components/settings/TrustedSenders.jsx'
 import SegmentedControl from '../components/ui/SegmentedControl.jsx'
 import ThemePicker from '../components/settings/ThemePicker.jsx'
 import CurrencyPicker from '../components/ui/CurrencyPicker.jsx'
@@ -188,6 +189,10 @@ export default function Settings() {
 
       <Section title="Document passwords">
         <DocumentPasswords />
+      </Section>
+
+      <Section title="Trusted senders">
+        <TrustedSenders />
       </Section>
 
       <Section title="Appearance">

@@ -28,6 +28,7 @@ from app.splits.router import router as splits_router
 from app.statements.router import router as statements_router
 from app.tags.router import router as tags_router
 from app.transactions.router import router as transactions_router
+from app.trusted.router import router as trusted_router
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +74,7 @@ app.include_router(deposits_router, prefix="/deposits", tags=["deposits"])
 app.include_router(secrets_router, prefix="/secrets", tags=["secrets"])
 app.include_router(mail_router, prefix="/mail", tags=["mail"])
 app.include_router(documents_router, prefix="/documents", tags=["documents"])
+app.include_router(trusted_router, prefix="/trusted-senders", tags=["trusted-senders"])
 
 
 @app.get("/health")
