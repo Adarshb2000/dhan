@@ -13,13 +13,13 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from sqlalchemy import and_, func, or_, select, text
-from sqlalchemy.dialects.postgresql import array
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.investments import service as inv
 from app.investments import statement_parser
-from app.models import AITask, HoldingImport, InboxMessage, Receipt, StatementImport, User
+from app.mail.links import inbox_links
+from app.models import AITask, HoldingImport, Receipt, StatementImport
 from app.secrets import crypto as secrets_crypto
 from app.secrets import service as secrets_service
 from app.statements import service as statements_service
@@ -110,40 +110,6 @@ def _inside_receipts(path: Path) -> bool:
 # ------------------------------------------------------------------ listing
 
 
-async def _mail_links(
-    session: AsyncSession, user_id: uuid.UUID, receipt_task_ids: list[uuid.UUID], import_ids: list[uuid.UUID]
-) -> dict[str, uuid.UUID | None]:
-    """Receipt task ids and holdings import ids chained from a mail -> the Inbox message id, or None when that
-    message is gone or sealed to an old mail key. Two queries for any number of items, scoped to the user."""
-    wanted = [str(i) for i in (*receipt_task_ids, *import_ids)]
-    if not wanted:
-        return {}
-    conditions = []
-    if receipt_task_ids:
-        conditions.append(AITask.parsed_result["receipt_task_ids"].has_any(array([str(i) for i in receipt_task_ids])))
-    if import_ids:
-        conditions.append(AITask.parsed_result["holding_import_ids"].has_any(array([str(i) for i in import_ids])))
-    rows = await session.execute(
-        select(
-            AITask.parsed_result["receipt_task_ids"],
-            AITask.parsed_result["holding_import_ids"],
-            InboxMessage.id,
-            InboxMessage.key_id,
-        )
-        .select_from(AITask)
-        .outerjoin(InboxMessage, and_(InboxMessage.ai_task_id == AITask.id, InboxMessage.user_id == user_id))
-        .where(AITask.user_id == user_id, AITask.type == "email", or_(*conditions))
-    )
-    mail_key_id = (await session.execute(select(User.mail_key_id).where(User.id == user_id))).scalar_one_or_none()
-    links: dict[str, uuid.UUID | None] = {}
-    for receipts, imports, message_id, key_id in rows.all():
-        usable = message_id if message_id is not None and mail_key_id is not None and key_id == mail_key_id else None
-        for i in (*(receipts or []), *(imports or [])):
-            if str(i) in wanted and links.get(str(i)) is None:
-                links[str(i)] = usable
-    return links
-
-
 async def list_locked(session: AsyncSession, user_id: uuid.UUID) -> list[dict]:
     receipts = (
         await session.execute(
@@ -175,11 +141,11 @@ async def list_locked(session: AsyncSession, user_id: uuid.UUID) -> list[dict]:
             .limit(RETRY_CAP)
         )
     ).scalars().all()
-    links = await _mail_links(
+    links = await inbox_links(
         session,
         user_id,
-        [t.id for _, t in receipts],
-        [i.id for i in statements if i.source.startswith("email")],
+        receipt_task_ids=[t.id for _, t in receipts],
+        import_ids=[i.id for i in statements if i.source.startswith("email")],
     )
     items = [
         {

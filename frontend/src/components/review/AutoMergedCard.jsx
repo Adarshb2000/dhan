@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { formatDate } from '../../utils/format.js'
 import { formatMoney } from '../../utils/money.js'
 import Modal from '../ui/Modal.jsx'
+import ReviewSource from './ReviewSource.jsx'
 
 export default function AutoMergedCard({ item, onUndo, onViewReceipt }) {
   const [confirming, setConfirming] = useState(false)
@@ -43,6 +44,7 @@ export default function AutoMergedCard({ item, onUndo, onViewReceipt }) {
           {receipt.date ? ` · ${formatDate(receipt.date)}` : ''} · {(receipt.items || []).length} items
         </span>
       </div>
+      <ReviewSource origin={item.origin} title={receipt.store_name || receipt.filename} />
       {error && !confirming && (
         <div className="review-card__error" role="alert">
           {error}

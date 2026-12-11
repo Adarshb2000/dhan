@@ -24,10 +24,16 @@ function frameDocument(html) {
 }
 
 export default function InboxMessage() {
+  const [params] = useSearchParams()
   return (
     <div className="page-container page-container--narrow">
       <div className="inbox-header">
         <h1 className="page-title">Message</h1>
+        {params.get('from') === 'review' && (
+          <Link to="/review" className="btn btn-secondary">
+            Back to Review
+          </Link>
+        )}
         <Link to="/inbox" className="btn btn-secondary">
           Back to inbox
         </Link>

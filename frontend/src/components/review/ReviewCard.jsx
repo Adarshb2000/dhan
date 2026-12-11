@@ -5,6 +5,7 @@ import { dateKey, formatDate, formatTime } from '../../utils/format.js'
 import { formatMoney } from '../../utils/money.js'
 import ReviewEditForm from './ReviewEditForm.jsx'
 import DepositReview from './DepositReview.jsx'
+import ReviewSource from './ReviewSource.jsx'
 
 const SOURCE_LABEL = { sms: 'SMS', email: 'Email', receipt: 'Receipt', statement: 'Statement' }
 
@@ -53,7 +54,7 @@ const TIME_SOURCE = {
 const KIND_LABEL = { sms: 'SMS', email: 'Email', statement_row: 'Statement', receipt: 'Receipt', statement: 'Statement' }
 
 // One side of a possible duplicate: what the bank said, so the two can be compared by eye.
-function DuplicateSide({ title, side }) {
+function DuplicateSide({ title, side, onViewReceipt }) {
   const time = formatTime(side.date, side.time_precision)
   const how = TIME_SOURCE[side.time_source]
   return (
@@ -74,6 +75,7 @@ function DuplicateSide({ title, side }) {
       </span>
       {(side.merchant || side.description) && <span>{side.merchant || side.description}</span>}
       <span>{side.reference ? `Ref ${side.reference}` : 'No reference'}</span>
+      <ReviewSource origin={side.origin} title={side.merchant || side.description} onViewReceipt={onViewReceipt} />
     </div>
   )
 }
@@ -222,6 +224,10 @@ export default function ReviewCard({ item, accounts, categories, tags, error: se
         {item.categories.length > 0 && <span>{item.categories.join(', ')}</span>}
       </div>
 
+      {item.kind !== 'possible_duplicate' && item.kind !== 'possible_transfer' && (
+        <ReviewSource origin={item.origin} title={item.description} />
+      )}
+
       {item.kind === 'potential_match' && (
         <>
           <div className="review-card__notice">This may match an existing transaction</div>
@@ -237,16 +243,18 @@ export default function ReviewCard({ item, accounts, categories, tags, error: se
               If these are the same receipt, the copy with more items is kept and the other becomes a source you can undo.
             </div>
           )}
-          <DuplicateSide title="This one" side={item.duplicate.this} />
-          <DuplicateSide title="Already in your records" side={item.duplicate.other} />
+          <DuplicateSide title="This one" side={item.duplicate.this} onViewReceipt={onViewReceipt} />
+          <DuplicateSide title="Already in your records" side={item.duplicate.other} onViewReceipt={onViewReceipt} />
         </>
       )}
 
       {item.kind === 'possible_transfer' && item.transfer && (
         <>
           <div className="review-card__notice">{item.transfer.reason}</div>
-          <DuplicateSide title="This one" side={item.transfer.this} />
-          {item.transfer.other && <DuplicateSide title="Possibly the other side" side={item.transfer.other} />}
+          <DuplicateSide title="This one" side={item.transfer.this} onViewReceipt={onViewReceipt} />
+          {item.transfer.other && (
+            <DuplicateSide title="Possibly the other side" side={item.transfer.other} onViewReceipt={onViewReceipt} />
+          )}
           {item.transfer.other && item.transfer.reward_amount && (
             <div className="review-card__notice">
               If this is one card payment, the extra {formatMoney(item.transfer.reward_amount, currency)} the card received is

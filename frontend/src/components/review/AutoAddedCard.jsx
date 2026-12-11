@@ -1,9 +1,10 @@
 import { useState } from 'react'
 import { formatDate } from '../../utils/format.js'
 import { formatMoney } from '../../utils/money.js'
+import ReviewSource from './ReviewSource.jsx'
 
 // A transaction a trusted sender's message added without Review. "Send back to Review" ends that sender's trust.
-export default function AutoAddedCard({ item, onUndo }) {
+export default function AutoAddedCard({ item, onUndo, onViewReceipt }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const tx = item.transaction
@@ -31,6 +32,7 @@ export default function AutoAddedCard({ item, onUndo }) {
           {formatMoney(tx.total_amount, tx.currency)} · {formatDate(tx.date)} · {tx.account_name || 'No account'}
         </span>
       </div>
+      <ReviewSource origin={item.origin} title={tx.description} onViewReceipt={onViewReceipt} />
       {error && (
         <div className="review-card__error" role="alert">
           {error}

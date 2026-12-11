@@ -377,3 +377,44 @@
   font-size: var(--fs-sm);
   color: var(--text-2);
 }
+
+.review-source {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.review-source__label {
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-bold);
+  text-transform: uppercase;
+  color: var(--text-2);
+}
+
+.review-source__link {
+  align-self: flex-start;
+  padding-left: 0;
+  display: inline-flex;
+  align-items: center;
+}
+
+.review-source__quote {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  color: var(--text-1);
+  white-space: pre-wrap;
+}
+
+.review-source__meta {
+  font-size: var(--fs-xs);
+}
+
+.review-source__view {
+  align-self: flex-start;
+}

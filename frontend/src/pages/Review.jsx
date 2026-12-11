@@ -331,7 +331,7 @@ export default function Review() {
           {autoAdded && autoAdded.length > 0 && (
             <div className="review-list">
               {autoAdded.map((item) => (
-                <AutoAddedCard key={item.transaction.id} item={item} onUndo={undoAdded} />
+                <AutoAddedCard key={item.transaction.id} item={item} onUndo={undoAdded} onViewReceipt={openViewer} />
               ))}
             </div>
           )}

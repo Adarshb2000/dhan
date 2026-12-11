@@ -27,6 +27,7 @@ from app.models import (
     TransactionTag, TransferSuggestion, User,
 )
 from app.review import schemas
+from app.review import sources
 from app.transactions import service as tx_service
 from app.transactions.schemas import ComponentCreate, TransactionCreate, TransactionUpdate
 from app.trusted import service as trusted
@@ -370,6 +371,27 @@ async def list_pending(session: AsyncSession, user_id: uuid.UUID) -> list[schema
     acct_ids = [f["account_id"] for f in map(_parsed_fields, [*potentials, *unlinked]) if f["account_id"]]
     acct_names = await tx_service.account_names(session, acct_ids)
 
+    from app.review import duplicates as review_duplicates  # noqa: PLC0415 - it imports this module
+    from app.review import transfers as review_transfers  # noqa: PLC0415 - it imports this module
+    from app.deposits import service as deposits_service  # noqa: PLC0415 - it imports the transaction service
+
+    flagged = await review_duplicates.list_flagged(session, user_id)
+    open_transfers = await review_transfers.list_open(session, user_id)
+    deposits = await deposits_service.list_review(session, user_id)
+    flagged_infos = [f[1] for f in flagged]
+    transfer_infos = [o[1] for o in open_transfers]
+    sides = [x for i in flagged_infos for x in (i.this, i.other)] + [x for i in transfer_infos for x in (i.this, i.other) if x is not None]
+    own = {t.id: t for t in [*txs, *(f[0] for f in flagged), *(o[0] for o in open_transfers)]}
+    missing = {x.transaction_id for x in sides} - own.keys()
+    if missing:  # the other side of a pair: one query for all of them
+        own.update({t.id: t for t in (await session.execute(select(Transaction).where(Transaction.user_id == user_id, Transaction.id.in_(missing)))).scalars()})
+    refs = [sources.Ref(t.id, t.ai_task_id, t.statement_import_id, t) for t in own.values()]
+    refs += [sources.Ref(t.id, t.id) for t in [*potentials, *unlinked]]
+    refs += [sources.Ref(fd.id, fd.advice_task_id) for fd, _ in deposits]
+    origins = await sources.resolve(session, user_id, refs)
+    for side in sides:
+        side.origin = origins.get(side.transaction_id)
+
     items: list[tuple[datetime, schemas.ReviewItem]] = []
     for t in txs:
         s = summaries[t.id]
@@ -399,6 +421,7 @@ async def list_pending(session: AsyncSession, user_id: uuid.UUID) -> list[schema
                     transaction=s,
                     statement_import_id=t.statement_import_id,
                     statement_label=import_labels.get(t.statement_import_id),
+                    origin=origins[t.id],
                 ),
             )
         )
@@ -434,12 +457,11 @@ async def list_pending(session: AsyncSession, user_id: uuid.UUID) -> list[schema
                         ),
                         parsed=task.parsed_result,
                         transaction=summaries.get(task.matched_transaction_id) if kind == "potential_match" else None,
+                        origin=origins[task.id],
                     ),
                 )
             )
-    from app.review import duplicates as review_duplicates  # noqa: PLC0415 - it imports this module
-
-    for t, info, s in await review_duplicates.list_flagged(session, user_id):
+    for t, info, s in flagged:
         items.append(
             (
                 t.created_at,
@@ -464,12 +486,11 @@ async def list_pending(session: AsyncSession, user_id: uuid.UUID) -> list[schema
                     parsed=None,
                     transaction=s,
                     duplicate=info,
+                    origin=origins[t.id],
                 ),
             )
         )
-    from app.review import transfers as review_transfers  # noqa: PLC0415 - it imports this module
-
-    for t, tinfo, s in await review_transfers.list_open(session, user_id):
+    for t, tinfo, s in open_transfers:
         items.append(
             (
                 t.created_at,
@@ -494,12 +515,11 @@ async def list_pending(session: AsyncSession, user_id: uuid.UUID) -> list[schema
                     parsed=None,
                     transaction=s,
                     transfer=tinfo,
+                    origin=origins[t.id],
                 ),
             )
         )
-    from app.deposits import service as deposits_service  # noqa: PLC0415 - it imports the transaction service
-
-    for fd, info in await deposits_service.list_review(session, user_id):
+    for fd, info in deposits:
         items.append(
             (
                 fd.created_at,
@@ -524,6 +544,7 @@ async def list_pending(session: AsyncSession, user_id: uuid.UUID) -> list[schema
                     parsed=None,
                     transaction=None,
                     deposit=info,
+                    origin=origins[fd.id],
                 ),
             )
         )
@@ -570,6 +591,7 @@ async def list_auto_merged(session: AsyncSession, user_id: uuid.UUID, days: int)
         else []
     )
     summaries = await _summaries(session, targets)
+    origins = await sources.resolve(session, user_id, [sources.Ref(t.id, t.id) for t in tasks])
     out = []
     for task in tasks:
         parsed = task.parsed_result or {}
@@ -583,6 +605,7 @@ async def list_auto_merged(session: AsyncSession, user_id: uuid.UUID, days: int)
                     k: parsed.get(k) for k in ("filename", "store_name", "date", "total_amount", "currency", "tax", "discount", "items")
                 },
                 transaction=summaries.get(task.matched_transaction_id),
+                origin=origins[task.id],
             )
         )
     return out
@@ -876,6 +899,7 @@ async def list_auto_added(session: AsyncSession, user_id: uuid.UUID, days: int) 
         )
     ).all()
     summaries = await _summaries(session, [t for t, _ in rows])
+    origins = await sources.resolve(session, user_id, [sources.Ref(t.id, t.ai_task_id, t.statement_import_id, t) for t, _ in rows])
     out = []
     for tx, parsed in rows:
         ref = trusted.sender_in(parsed)
@@ -888,6 +912,7 @@ async def list_auto_added(session: AsyncSession, user_id: uuid.UUID, days: int) 
                 added_at=tx.created_at,
                 can_undo=note is None,
                 note=note,
+                origin=origins[tx.id],
             )
         )
     return out

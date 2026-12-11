@@ -36,6 +36,22 @@ class TransactionSummary(BaseModel):
     components: list[ReviewComponent]
 
 
+class ReviewSource(BaseModel):
+    """Where a Review item came from, so it can be checked by hand. Never mail text: a mail is only a link."""
+
+    kind: Literal["mail", "sms", "statement", "receipt", "manual"]
+    inbox_message_id: uuid.UUID | None = None  # mail: the Inbox message (None with gone=True)
+    gone: bool = False  # mail: deleted, or sealed to an old mail key
+    sms_text: str | None = None  # sms: the text, only while paisa still keeps it
+    sms_sender: str | None = None
+    received_at: datetime | None = None  # sms: when it arrived
+    statement_import_id: uuid.UUID | None = None
+    statement_line: int | None = None  # statement: the row number in the file (spreadsheets only)
+    statement_page: int | None = None  # statement: the page, for a PDF row that records one
+    filename: str | None = None  # statement file, or the receipt / attachment
+    receipt_task_id: uuid.UUID | None = None
+
+
 class DuplicateSide(BaseModel):
     """One side of a possible duplicate, as the card shows it."""
 
@@ -51,6 +67,7 @@ class DuplicateSide(BaseModel):
     description: str
     merchant: str | None  # the counterparty text the bank sent
     reference: str | None  # the UPI reference, when the text had one
+    origin: ReviewSource | None = None  # where this side came from (filled by the Review listing)
 
 
 class DuplicateInfo(BaseModel):
@@ -117,6 +134,7 @@ class ReviewItem(BaseModel):
     duplicate: DuplicateInfo | None = None  # kind=possible_duplicate: both sides and why
     transfer: TransferInfo | None = None  # kind=possible_transfer: both sides, why, the reward line, the card picker
     deposit: ReviewDeposit | None = None  # kind=fixed_deposit: check the amounts, what paid for it, or did a credit close it
+    origin: ReviewSource | None = None  # where it came from (the field `source` is the short badge kind)
 
 
 class AutoMergedItem(BaseModel):
@@ -125,6 +143,7 @@ class AutoMergedItem(BaseModel):
     score: str | None
     receipt: dict
     transaction: TransactionSummary | None
+    origin: ReviewSource | None = None
 
 
 class EvidenceOut(BaseModel):
@@ -169,6 +188,7 @@ class AutoAddedItem(BaseModel):
     added_at: datetime
     can_undo: bool = True
     note: str | None = None
+    origin: ReviewSource | None = None
 
 
 class CreateOverrides(BaseModel):
