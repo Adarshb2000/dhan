@@ -353,3 +353,36 @@ Link each locked document from mail to its mail, so the expected password can be
 - Approve-all: approves only plain model reads, counts them.
 - Frontend: build, check:tokens, check:contrast; Playwright (bundled Chromium) screenshots at 360px and 1280px of
   the form with 11 tags, the filter panel open, Settings trusted senders, Review approve-all sheet.
+
+---
+
+# Phase 22.6: every Review item shows where it came from
+
+## Why
+
+The owner cannot check a Review item by hand: the card shows the parsed fields but not the mail or message
+they came from ("each review should have the mail attached to it, so that I can manually check what happened").
+
+## Design
+
+- Review items (`/review/pending` and the auto-added / auto-merged lists) carry `source`:
+  `{kind: "mail"|"sms"|"statement"|"receipt"|"manual", inbox_message_id?, sms_text?, statement_import_id?,
+  statement_line?, filename?, receipt_task_id?}`.
+  - mail → the InboxMessage of the email task (same lookup as 22.4: `InboxMessage.ai_task_id` = the email task,
+    sealed to the current mail key, else null with `gone: true`). Generalise the 22.4 helper into one shared
+    function (documents and review both call it); one batched query per listing, no N+1.
+  - sms → the SMS text only if paisa still stores it today (find where: task raw_input or evidence). Do not start
+    storing anything new; if it is erased after processing, show sender + received time only.
+  - statement → file name and row number from the statement import / evidence.
+  - receipt → link to the existing receipt file view.
+- Review card: a "Source" row: "Open the mail" (to `/inbox/<id>`, link text names the item), the SMS text in a
+  quote block, "Statement <file>, row N", or "Receipt <file>". The mail is not inlined in Review (it stays sealed
+  and opens through the Inbox flow the user already unlocks).
+- The Inbox message page gets a "Back to Review" link when opened with `?from=review`.
+- Token-only CSS, 360px.
+
+## Tests
+
+- Each kind returns the right source; a mail sealed to an old key or deleted gives `gone: true`; another user's
+  message never; batched (query count flat); privacy: no mail text in the Review response.
+- Frontend build/checks; Playwright screenshots of Review cards for each source kind at 360px and 1280px.
