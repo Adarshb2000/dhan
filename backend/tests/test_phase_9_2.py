@@ -322,9 +322,9 @@ async def test_statement_email_opened_with_stored_pan(client, maker, user_auth, 
     secrets = (await client.get("/secrets", headers=h)).json()["items"]
     assert secrets[0]["id"] == sid and secrets[0]["last_used_at"] is not None
     assert await all_txns(maker) == []
-    # the review queue shows it as unlinked with the new reason
+    # nothing to decide in Review: the statement waits in Portfolio (the Processing page still lists the mail)
     pending = (await client.get("/review/pending", headers=h)).json()
-    assert [i["reason"] for i in pending] == ["holdings_statement"]
+    assert pending == []
     # applying works through the normal endpoint
     done = await client.post(f"/investments/imports/{imp['id']}/apply", headers=h)
     assert done.status_code == 200, done.text
@@ -716,6 +716,10 @@ async def test_contract_note_check_comes_first(client, maker, user_auth, data_di
     task = await email(maker, user_auth, data_dir, "Contract note and holdings statement", pdf=build_pdf(ZERODHA_STATEMENT))
     assert task.parsed_result["unlinked_reason"] == "investment_document"
     assert (await client.get("/investments/imports", headers=user_auth["headers"])).json() == []
+    # nothing to decide: a contract note is not in Review (it stays on the Processing page)
+    assert (await client.get("/review/pending", headers=user_auth["headers"])).json() == []
+    processing = (await client.get("/ai/tasks", headers=user_auth["headers"])).json()
+    assert any(t["id"] == str(task.id) for t in (processing["items"] if isinstance(processing, dict) else processing))
 
 
 def test_invalid_key_warning_logs_once(caplog):

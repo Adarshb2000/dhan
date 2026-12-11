@@ -54,6 +54,8 @@ REASON_TEXT = {
     "target_deleted": "The matched transaction was deleted.",
 }
 TARGET_DELETED = "target_deleted"
+# Reasons that need no decision in Review: the item is only information.
+INFO_ONLY_REASONS = ("investment_document", "holdings_statement")
 
 
 class ReviewError(Exception):
@@ -177,6 +179,12 @@ def _task_conditions(user_id: uuid.UUID, *, linked_ok: bool = False) -> list:
         AITask.parsed_result["dismissed"].as_boolean().is_not(True),
         # a locked receipt waits in "Needs a password", not here
         ~exists().where(Receipt.ai_task_id == AITask.id, Receipt.needs_password.is_(True)),
+        # Nothing to decide: a contract note never books anything, and a holdings statement waits in Portfolio.
+        # Both stay listed on the Processing page.
+        or_(
+            AITask.parsed_result["unlinked_reason"].astext.is_(None),
+            AITask.parsed_result["unlinked_reason"].astext.notin_(INFO_ONLY_REASONS),
+        ),
         # a locked mail statement: "Needs a password" covers it while waiting, Portfolio after unlock
         ~and_(
             AITask.type == "email",
