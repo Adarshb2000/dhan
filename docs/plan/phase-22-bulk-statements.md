@@ -165,3 +165,78 @@ naming any of them is that account. Ships in v1.10.0 with 22.1.
 - Adding an other number re-matches an unmatched message.
 - Validation: duplicate, equals main, non-digits, >8, a number used by another account (422).
 - Ambiguous number across two accounts matches neither.
+
+---
+
+# Phase 22.3: Apple Mail exports and big mail imports
+
+## Why
+
+The owner exported mail from Apple Mail and got "Choose one .mbox file, or up to 500 .eml files". Apple Mail's
+Export Mailbox writes a folder `Name.mbox/` holding a file named `mbox` (no extension) and `table_of_contents`;
+exporting several mailboxes writes several such folders. Safari zips a picked folder into `Name.mbox.zip`. The
+export was 1.57 GB, over the 500 MB cap, and a large mailbox can pass the 20,000-message cap.
+
+## Owner decision (2026-12-11)
+
+Build it now as 22.3; release separately from v1.10.0 (v1.10.1, tag needs the owner's yes).
+
+## Design
+
+### What can be chosen (frontend `ImportMail.jsx` + `api/mail.js`)
+
+- "Choose files" (existing input) accepts: `.mbox` files, a file named exactly `mbox`, `.zip` files, or `.eml` files.
+- New "Choose a folder" button (`<input type="file" webkitdirectory>`): from the picked tree, keep every file named
+  `mbox` or ending `.mbox`, else every `.eml`; ignore `table_of_contents`, `Info.plist`, dot files, anything else.
+  An Apple Mail export of one or many mailboxes therefore needs no renaming.
+- One import may hold up to 50 mbox files (several mailboxes), or one zip, or up to 500 .eml files. Kinds do not
+  mix in one import.
+- `checkFiles` returns a specific reason for each refusal: the total and the limit in MB/GB when too large; "Apple
+  Mail: choose the exported folder, or the file named mbox inside it" when a `table_of_contents` or a folder-like
+  name is seen; "Choose only one kind" for a mix; the counts when over 50 mboxes / 500 eml.
+- Short help text under the buttons: Apple Mail → Mailbox → Export Mailbox, then choose the exported folder.
+
+### Server (`backend/app/mail/importer.py`, `router.py`, `schemas.py`, `ai/limits.py`, `config.py`)
+
+- `kind` is `mbox | eml | zip`. mbox: 1..50 files stored as `mail-0000.mbox`, `mail-0001.mbox`, ...; zip: exactly 1
+  file stored as `upload.zip`; eml unchanged.
+- `_Source` reads several mbox files in order: `count` is the sum of their message counts, `read(i)` maps the
+  global index to (file, key). Positions stay global, so resume works unchanged.
+- Zip: unpacked by the job (worker), not the request, before `_Source` opens, into the same private import dir:
+  - only members whose base name is `mbox`, ends with `.mbox` (a member path like `X.mbox/mbox` counts), or ends
+    with `.eml`; everything else is skipped;
+  - written under generated names (`mail-NNNN.mbox`, `NNNN.eml`), never the member's own path (no traversal);
+  - streamed with a running byte count; stop and fail the import ("The zip holds more than the import limit")
+    when the unpacked total passes `MAIL_IMPORT_MAX_BYTES`, or when one member's ratio of unpacked to packed size is
+    over 200 (zip bomb);
+  - encrypted members, or none usable → fail with a plain reason;
+  - the zip is deleted after unpacking; resume after a restart re-unpacks only if the unpacked files are not
+    complete (write a marker file last).
+- Limits become settings (env), with the error texts naming them:
+  - `MAIL_IMPORT_MAX_BYTES` default 4 GiB (was 500 MB constant).
+  - `MAIL_IMPORT_MAX_MESSAGES` default 100,000 (was 20,000 constant).
+  - `limits.py` reads them from `settings`; the frontend gets the byte limit from the server (add it to an
+    existing mail status/config response the page already loads, or a small `GET /mail/imports/limits`) rather
+    than hard-coding it.
+- Disk check at start: `shutil.disk_usage(data_dir)`; refuse (507 "Not enough free disk space: the import needs
+  about X GB free") when free space is under 2 × total bytes (+ zip: 2 × the byte limit is not required; use
+  2 × declared size, the unpack check covers the rest).
+- Router error texts: BadUpload names the reason (kind mix, counts), UploadTooLarge says "The files add up to X;
+  the limit is Y (MAIL_IMPORT_MAX_BYTES)".
+- Never log file names, member names or message content.
+
+## Tests (mock providers only)
+
+- Two mbox files in one import: all messages stored in order; resume from a middle position crosses the file
+  boundary correctly.
+- Zip holding `A.mbox/mbox` + `A.mbox/table_of_contents` + `B.mbox/mbox`: both mailboxes imported, the toc ignored.
+- Zip with `../evil.mbox` member: written under a generated name inside the import dir only.
+- Zip bomb ratio and unpacked-total cap: import fails with the reason, files removed.
+- Encrypted zip / zip with nothing usable: failed with a reason.
+- Limits from settings (override in test): bytes over → 413 text with both numbers; messages over → counted as
+  skipped with the reason.
+- Disk check refuses with 507 (monkeypatch disk_usage).
+- 51 mbox files or mixed kinds → 422 with the specific text.
+- Frontend: build, check:tokens, check:contrast; `checkFiles` cases are pure functions — if the repo has no JS test
+  runner, cover them by a Playwright run of the page picking (a) an Apple-Mail-shaped folder, (b) a zip, (c) a
+  `table_of_contents` alone; screenshots at 360px and 1280px.
