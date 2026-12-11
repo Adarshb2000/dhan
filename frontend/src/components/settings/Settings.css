@@ -195,18 +195,39 @@
   gap: var(--space-6);
 }
 
-@media (min-width: 1024px) {
-  .settings-page {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    align-items: start;
-    column-gap: var(--space-8);
-  }
+/* Sections have very different heights, so they pack into CSS columns (top to bottom, then across)
+   instead of a grid whose rows are as tall as the tallest card. One column on narrow screens. */
+.settings-columns {
+  column-gap: var(--space-8);
+}
 
-  .settings-page > .page-title,
-  .settings-page > .settings-danger {
-    grid-column: 1 / -1;
+.settings-columns > .settings-section {
+  break-inside: avoid;
+  margin-bottom: var(--space-6);
+}
+
+@media (min-width: 1024px) {
+  .settings-columns {
+    column-count: 2;
   }
+}
+
+/* Fields and buttons keep a sensible width however wide the card is. */
+.settings-form > .form-field,
+.settings-form > .btn,
+.appearance .form-field,
+.settings-card .btn-block {
+  width: 100%;
+  max-width: 420px;
+}
+
+.settings-form > .btn,
+.settings-card .btn-block {
+  align-self: flex-start;
+}
+
+.settings-page > .btn-block {
+  max-width: 420px;
 }
 
 .settings-section__title {

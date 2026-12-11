@@ -135,38 +135,27 @@
   font-weight: var(--fw-regular);
 }
 
+/* Fills the width: as many columns as fit, each at least 300px (one column on a phone). */
 .accounts-grid {
   display: grid;
-  grid-template-columns: 1fr;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
   gap: var(--space-3);
 }
 
-@media (min-width: 768px) {
-  .accounts-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-/* Three columns only once a card is wide enough for a full account name next to its balance. */
-@media (min-width: 1360px) {
-  .accounts-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-}
-
+/* The swipe row around the card draws the surface (border, background, actions); the card is just content. */
 .account-card {
   display: flex;
   align-items: center;
   gap: var(--space-3);
-  height: 100%;
+  flex: 1;
   padding: var(--space-4);
   color: var(--text-1);
-  transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
-}
-
-.account-card:hover {
-  border-color: var(--border-2);
-  background: var(--surface-2);
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border-radius: var(--radius-lg);
 }
 
 .account-card__icon {
@@ -191,9 +180,11 @@
 .account-card__name {
   font-weight: var(--fw-bold);
   color: var(--text-1);
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .account-card__meta {

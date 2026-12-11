@@ -126,6 +126,7 @@ export default function Settings() {
     <div className="page-container settings-page">
       <h1 className="page-title">Settings</h1>
 
+      <div className="settings-columns">
       <Section title="Profile">
         <form onSubmit={saveProfile} className="settings-form">
           <p className="settings-email">@{user?.username}</p>
@@ -187,12 +188,12 @@ export default function Settings() {
         </form>
       </Section>
 
-      <Section title="Document passwords">
-        <DocumentPasswords />
-      </Section>
-
       <Section title="Trusted senders">
         <TrustedSenders />
+      </Section>
+
+      <Section title="Document passwords">
+        <DocumentPasswords />
       </Section>
 
       <Section title="Appearance">
@@ -243,6 +244,7 @@ export default function Settings() {
           </button>
         </div>
       </Section>
+      </div>
 
       <section className="settings-section settings-danger" aria-label="Danger zone">
         <h2 className="section-head__title settings-section__title">Danger zone</h2>

@@ -13,6 +13,7 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
+  flex-wrap: wrap;
   margin-bottom: var(--space-4);
 }
 
@@ -65,9 +66,11 @@
 
 .budget-card__name {
   font-size: var(--fs-lg);
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .budget-card__period {
@@ -182,8 +185,15 @@
   color: var(--text-3);
 }
 
+.budgets-suggest {
+  min-width: 0;
+  max-width: 100%;
+}
+
 .budgets-suggest .btn {
   min-height: 44px;
+  max-width: 100%;
+  white-space: normal;
 }
 
 /* ---------- Starter budget sheet ---------- */

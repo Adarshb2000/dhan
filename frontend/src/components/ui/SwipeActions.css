@@ -94,23 +94,44 @@
   }
 }
 
-/* Grid cards (Accounts): the buttons get their own row under the card's content, left-aligned beneath the name,
-   so the name and the balance keep their full width and nothing sits under the balance. */
+/* Grid cards (Accounts): the swipe row IS the card, one surface. The buttons sit inside it on their own row
+   under the content, left-aligned beneath the name. Cards without actions (Splits) stretch to the same height. */
+.swipe-row--card {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background: var(--surface-1);
+  border: 1px solid var(--border-1);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-1);
+  transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+}
+
+.swipe-row--card:hover {
+  border-color: var(--border-2);
+  background: var(--surface-2);
+}
+
+.swipe-row--card .swipe-row__content {
+  flex: 1;
+  flex-direction: column;
+  align-items: stretch;
+  background: transparent;
+}
+
+.swipe-row--card .swipe-row__main {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+}
+
 @media (hover: hover) and (pointer: fine) {
-  .swipe-row--card .swipe-row__content {
-    flex-wrap: wrap;
-  }
-
-  .swipe-row--card .swipe-row__main {
-    flex: 1 1 100%;
-  }
-
   .swipe-row--card .swipe-row__fallback {
     position: static;
     transform: none;
     flex: 0 0 auto;
     justify-content: flex-start;
-    padding: 0 var(--space-2) var(--space-1);
+    padding: 0 var(--space-3) var(--space-2);
     background: none;
     border: none;
     border-radius: 0;

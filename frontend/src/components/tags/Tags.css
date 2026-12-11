@@ -1,15 +1,10 @@
 
 
+/* As many columns as fit, each wide enough for a tag name beside its edit and delete buttons. */
 .tags-grid {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr));
   gap: var(--space-3);
-}
-
-@media (min-width: 420px) {
-  .tags-grid {
-    grid-template-columns: repeat(3, 1fr);
-  }
 }
 
 /* ---------- TagBadge ---------- */
