@@ -20,6 +20,7 @@ export default function Upload() {
   const busy = progress !== null
   const inFlight = useRef(false)
   const [working, setWorking] = useState(0)
+  const [paidInCash, setPaidInCash] = useState(false)
 
   const refreshWorking = useCallback(() => {
     getAiStatus()
@@ -37,7 +38,7 @@ export default function Upload() {
     setError('')
     setProgress(0)
     try {
-      const task = await uploadReceipt(file, { onProgress: setProgress })
+      const task = await uploadReceipt(file, { onProgress: setProgress, paidInCash })
       setTaskId(task.id)
       refreshWorking()
     } catch (err) {
@@ -72,6 +73,10 @@ export default function Upload() {
         </>
       ) : (
         <div className="upload-options">
+          <label className="upload-cash">
+            <input type="checkbox" checked={paidInCash} disabled={busy} onChange={(e) => setPaidInCash(e.target.checked)} />
+            Paid in cash
+          </label>
           <CameraCapture onFile={handleFile} disabled={busy} />
           <FileUpload onFile={handleFile} disabled={busy} />
           {busy && (

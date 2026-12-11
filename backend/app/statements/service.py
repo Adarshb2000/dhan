@@ -30,6 +30,7 @@ from app.ai import deposits
 from app.ai import duplicates as dup
 from app.ai import reverse_link
 from app.ai import service as ai_service
+from app.accounts import cash
 from app.ai import transfers
 from app.ai.categorizer import load_leaf_paths
 from app.ai.parsing import day_stamp, extract_rrn
@@ -987,8 +988,9 @@ async def _apply_one(session: AsyncSession, user: User, imp: StatementImport, ac
             # Under the lock taken above: the other side of a move between the user's own accounts?
             settled = await transfers.settle(session, tx_id, text=f"{row['description']} {row['reference'] or ''}")
             if settled is not None and settled.record is not None:
-                paired += 1
-                continue  # absorbed into the transaction it was paired with: nothing of its own to link
+                if settled.record.get("rule") != transfers.ATM_RULE:
+                    paired += 1  # an ATM row is moved to Cash but stays a transaction of its own: it still counts as added
+                continue  # absorbed into the transaction it was paired with, or now a transfer: nothing of its own to link
             if sa_inspect(tx).expired_attributes:  # an earlier failed lookup rolled its savepoint back
                 await session.refresh(tx)
             # Not a move between two of the user's accounts: a fixed deposit's funding or payout (Phase 22.7)?
@@ -1098,5 +1100,6 @@ async def approve_imports(session: AsyncSession, user_id: uuid.UUID, import_ids:
                 update(Transaction).where(Transaction.id.in_(rewards), Transaction.user_id == user_id, Transaction.status == "pending_review")
                 .values(status="confirmed")
             )
+        await cash.recompute_user(session, user_id)  # an ATM row moved to Cash counts once the statement is approved
     await session.commit()
     return len(ids)

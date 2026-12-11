@@ -246,3 +246,20 @@
   color: var(--text-2);
   margin-top: 2px;
 }
+
+.cash-panel {
+  margin: var(--space-4) 0;
+  padding: var(--space-4);
+  display: grid;
+  gap: var(--space-2);
+}
+.cash-panel__hint {
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
+.cash-panel__move {
+  display: grid;
+  gap: var(--space-2);
+  font-size: var(--fs-sm);
+}

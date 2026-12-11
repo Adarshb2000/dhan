@@ -556,7 +556,7 @@ async def test_a_duplicate_task_is_not_reprocessed_or_rechecked(client, maker, u
     assert (await client.post(f"/ai/tasks/{second}/reprocess", headers=h)).status_code == 409
     assert (await client.post(f"/ai/tasks/{second}/to-review", headers=h)).status_code == 409
     async with maker() as s:
-        assert await processing.recheck_unmatched(s, uid(user_auth), "1234") == 0
+        assert await processing.recheck_review(s, uid(user_auth), ["1234"]) == 0
     assert (await task_of(maker, second)).status == "completed"
 
 

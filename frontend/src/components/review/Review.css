@@ -516,3 +516,19 @@
   align-self: flex-start;
   margin-top: var(--space-2);
 }
+
+.review-recheck {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+}
+
+.review-recheck__hint {
+  flex: 1 1 14rem;
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}

@@ -3,7 +3,7 @@
 import uuid
 from typing import Literal
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from fastapi.responses import FileResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -45,13 +45,14 @@ async def enqueue_email(
 @router.post("/receipt", status_code=status.HTTP_202_ACCEPTED, response_model=AITaskOut)
 async def upload_receipt(
     file: UploadFile = File(...),
+    paid_in_cash: bool = Form(False),
     current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ) -> AITaskOut:
     # Read at most cap+1 bytes: an oversized body is detected without buffering all of it.
     content = await file.read(settings.max_attachment_bytes + 1)
     try:
-        return await service.upload_receipt(session, current_user.id, file.filename, content)
+        return await service.upload_receipt(session, current_user.id, file.filename, content, paid_in_cash=paid_in_cash)
     except service.AttachmentTooLarge as exc:
         raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=str(exc)) from exc
     except service.UnsupportedFileType as exc:

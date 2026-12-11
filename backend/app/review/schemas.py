@@ -86,7 +86,7 @@ class TransferInfo(BaseModel):
     """A possible transfer between the user's own accounts, as the Review card shows it."""
 
     reason: str
-    rule: str  # equal_amount | card_band | card_payment | shared_ref | card_pick
+    rule: str  # equal_amount | card_band | card_payment | shared_ref | card_pick | atm_cash
     reward_amount: Decimal | None  # a card pair: what the card was credited above the debit
     this: DuplicateSide
     other: DuplicateSide | None  # None: a card bill payment whose card is not known, pick one
@@ -224,6 +224,10 @@ class CreateOverrides(BaseModel):
 class CreateFromTask(BaseModel):
     account_id: uuid.UUID
     overrides: CreateOverrides | None = None
+
+
+class RecheckResult(BaseModel):
+    matched: int  # items that found their account and left Review
 
 
 class ActionResult(BaseModel):

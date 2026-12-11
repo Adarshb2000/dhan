@@ -79,6 +79,12 @@ export async function undoDuplicate(evidenceId) {
   return data
 }
 
+// Every waiting item that found no account is matched again from what was read; {matched} left Review.
+export async function recheckReview() {
+  const { data } = await api.post('/review/recheck')
+  return data
+}
+
 // A possible transfer between the user's own accounts: pair, refuse, or (a card bill) say which card.
 export async function transferPair(txId) {
   const { data } = await api.post(`/review/transfers/${txId}/pair`)

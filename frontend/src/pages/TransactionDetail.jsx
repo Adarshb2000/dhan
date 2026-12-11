@@ -127,20 +127,26 @@ export default function TransactionDetail() {
         </div>
       </div>
 
-      <div className="txn-detail__actions">
-        <button type="button" className="btn btn-secondary" onClick={() => setShowForm(true)}>
-          Edit
-        </button>
-        {confirmingDelete ? (
-          <button type="button" className="btn btn-danger" onClick={handleDelete}>
-            Confirm delete?
+      {tx.system_note ? (
+        <p className="review-card__notice" role="note">
+          {tx.system_note.charAt(0).toUpperCase() + tx.system_note.slice(1)}. Add or change the cash entries it comes from instead.
+        </p>
+      ) : (
+        <div className="txn-detail__actions">
+          <button type="button" className="btn btn-secondary" onClick={() => setShowForm(true)}>
+            Edit
           </button>
-        ) : (
-          <button type="button" className="btn btn-secondary" onClick={() => setConfirmingDelete(true)}>
-            Delete
-          </button>
-        )}
-      </div>
+          {confirmingDelete ? (
+            <button type="button" className="btn btn-danger" onClick={handleDelete}>
+              Confirm delete?
+            </button>
+          ) : (
+            <button type="button" className="btn btn-secondary" onClick={() => setConfirmingDelete(true)}>
+              Delete
+            </button>
+          )}
+        </div>
+      )}
 
       {tx.components.length > 0 && (
         <>
@@ -172,9 +178,11 @@ export default function TransactionDetail() {
               <div className="component-row" style={{ flexWrap: 'wrap' }}>
                 <div className="component-row__body">
                   <div className="component-row__name">
-                    {pair.one_sided && !pair.completed
-                      ? `Paid to ${pair.with_label}, as a transfer`
-                      : `Paired as a transfer with ${pair.with_label}`}
+                    {pair.rule === 'atm_cash'
+                      ? `Cash withdrawal, moved to ${pair.with_label}`
+                      : pair.one_sided && !pair.completed
+                        ? `Paid to ${pair.with_label}, as a transfer`
+                        : `Paired as a transfer with ${pair.with_label}`}
                     {pair.auto ? ' (automatic)' : ''}
                   </div>
                   <div className="component-row__path" style={{ whiteSpace: 'normal', overflow: 'visible', textOverflow: 'clip' }}>
@@ -185,7 +193,9 @@ export default function TransactionDetail() {
                 {confirmingUndo ? (
                   <div role="alertdialog" aria-label="Undo the transfer" style={{ display: 'flex', flexDirection: 'column', gap: 'var(--space-2)', width: '100%' }}>
                     <span className="component-row__path" style={{ whiteSpace: 'normal', overflow: 'visible', textOverflow: 'clip' }}>
-                      Undo the transfer? Both entries come back and this pair won't be suggested again.
+                      {pair.rule === 'atm_cash'
+                        ? "Undo it? The withdrawal goes back to being an expense and won't be moved to Cash again."
+                        : "Undo the transfer? Both entries come back and this pair won't be suggested again."}
                     </span>
                     <button type="button" className="btn btn-primary" onClick={handleUndoTransfer}>
                       Yes, undo

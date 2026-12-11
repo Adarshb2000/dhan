@@ -134,6 +134,8 @@ class Account(Base):
     )
     bank_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
     opening_balance: Mapped[float] = mapped_column(Numeric(15, 2), nullable=False, default=0)
+    # Cash accounts: what the user keeps on hand; the month's "Cash spent, not itemised" line leaves this much.
+    cash_kept: Mapped[float] = mapped_column(Numeric(15, 2), nullable=False, default=0, server_default=text("0"))
     icon: Mapped[str | None] = mapped_column(String(50), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)

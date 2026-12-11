@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.accounts import cash_job
 from app.ai import deposits
 from app.ai import duplicates as dup
 from app.ai import queue
@@ -175,6 +176,15 @@ async def main() -> None:
         price_task = asyncio.create_task(price_scheduler.run_if_due_bounded(async_session_maker, startup=startup))
 
     start_price_job(startup=True)
+    cash_task: asyncio.Task | None = None  # Cash lines: once per IST day, in the background
+
+    def start_cash_job() -> None:
+        nonlocal cash_task
+        if cash_task is not None and not cash_task.done():
+            return
+        cash_task = asyncio.create_task(cash_job.run_if_due_bounded(async_session_maker))
+
+    start_cash_job()
 
     # Mail imports run here, in the background, next to the AI queue: this process shares the data volume
     # with the backend (the uploaded files), already owns background jobs, and a backend restart never
@@ -200,6 +210,7 @@ async def main() -> None:
         if loop_time() - last_price_check >= price_check_every:
             last_price_check = loop_time()
             start_price_job(startup=False)
+            start_cash_job()
         if loop_time() - last_import_check >= 10.0:
             last_import_check = loop_time()
             if not settings.ai_worker_single_instance:  # another worker may have died mid-import
@@ -234,6 +245,8 @@ async def main() -> None:
             pass
     if price_task is not None and not price_task.done():
         price_task.cancel()
+    if cash_task is not None and not cash_task.done():
+        cash_task.cancel()
     if import_task is not None and not import_task.done():
         import_task.cancel()  # the import stays 'running' and is requeued at the next start
     logger.info("ai-worker shutting down")

@@ -11,6 +11,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.accounts import cash
 from app.splits.schemas import SplitOut
 from app.tags.schemas import TagOut
 
@@ -86,6 +87,7 @@ class TransactionOut(BaseModel):
     destination_account_name: str | None
     time_precision: str = "day"  # 'second' | 'minute' | 'day': how exact the time in ``date`` is
     time_source: str | None = None
+    system_note: str | None = None  # set on a line paisa keeps up to date itself (Cash spent, not itemised)
 
 
 class TransactionDetailOut(TransactionOut):
@@ -137,4 +139,5 @@ def tx_out(
         destination_account_name=destination_account_name,
         time_precision=tx.time_precision,
         time_source=tx.time_source,
+        system_note=cash.SYSTEM_NOTE if cash.is_rollup(tx) else None,
     )

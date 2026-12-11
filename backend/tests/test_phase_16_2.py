@@ -504,11 +504,14 @@ async def test_apply_creates_pending_review_transactions(client, user_auth, sess
     # Categories come from the keyword rules; no model call, anything unknown is Miscellaneous / Other.
     cats = {c["id"]: c["path"] for c in (await client.get("/categories", headers=h)).json()}
     detail = {k: (await client.get(f"/transactions/{t.id}", headers=h)).json() for k, t in by_desc.items()}
-    path = {k: cats[d["components"][0]["category_id"]] for k, d in detail.items()}
+    path = {k: cats[d["components"][0]["category_id"]] for k, d in detail.items() if d["components"]}
     assert path["UPI-NETFLI"] == "expenses/lifestyle/subscriptions"
     assert path["NEFT CR-AC"] == "income/salary"
     assert path["UPI-RAHUL "] == "expenses/miscellaneous/other"
-    assert path["ATM WDL 12"] == "expenses/miscellaneous/other"
+    # Phase 22.9: the ATM row is moved to a new Cash account (a transfer: no category), pending like its statement.
+    atm = by_desc["ATM WDL 12"]
+    assert atm.type == "transfer" and atm.status == "pending_review" and atm.pair_snapshot["rule"] == "atm_cash"
+    assert detail["ATM WDL 12"]["destination_account_name"] == "Cash" and "ATM WDL 12" not in path
     # Pending rows do not move the balance: only the confirmed SMS transaction (1250.50) counts.
     assert (await client.get(f"/accounts/{acct['id']}", headers=h)).json()["balance"] == "-1250.50"
     # No AI task, so nothing for the worker, nothing for notifications.

@@ -12,6 +12,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.accounts import cash
 from app.accounts.service import AccountNotFound, get_account as get_owned_account
 from app.ai.parsing import day_stamp
 from app.models import Account, Split, Transaction, TransactionComponent
@@ -125,6 +126,8 @@ async def create_split(
 
     if tx.type == "transfer":
         raise SplitValidationError("Splits cannot be added to a transfer")
+    if cash.is_rollup(tx):
+        raise SplitValidationError("paisa keeps this line up to date from your cash entries; it cannot be split")
     component_id = await _resolve_component(session, tx_id, data.component_id)
     name = _person_name(data)
     if data.type == "owed_to_me":

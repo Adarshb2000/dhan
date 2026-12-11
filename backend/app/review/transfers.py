@@ -15,7 +15,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from app.accounts import numbers
+from app.accounts import cash, numbers
 from app.ai import duplicates as dup
 from app.ai import transfers
 from app.ai import transfers as ai_transfers
@@ -73,10 +73,12 @@ async def list_open(session: AsyncSession, user_id: uuid.UUID) -> list[tuple[Tra
     legs = [a for t in txs for a in (t.source_account_id, t.destination_account_id) if a]
     names = await tx_service.account_names(session, legs)
     summaries = await _summaries(session, [t for _, t, _ in rows])
-    cards = list(
+    targets = list(
         (
             await session.execute(
-                select(Account).where(Account.user_id == user_id, Account.type == "credit_card", Account.is_active.is_(True)).order_by(Account.name, Account.id)
+                select(Account)
+                .where(Account.user_id == user_id, Account.type.in_(("credit_card", "cash")), Account.is_active.is_(True))
+                .order_by(Account.name, Account.id)
             )
         ).scalars()
     )
@@ -90,8 +92,9 @@ async def list_open(session: AsyncSession, user_id: uuid.UUID) -> list[tuple[Tra
             other=review_dup._side(o, evidence.get(o.id), names, None) if o is not None else None,
             cards=[
                 schemas.TransferCard(id=c.id, name=c.name, last_four=_shown_four(c, evidence.get(t.id)))
-                for c in cards
+                for c in targets
                 if o is None and c.currency == t.currency and c.id != t.source_account_id
+                and c.type == ("cash" if sug.rule == transfers.ATM_RULE else "credit_card")
             ],
         )
         out.append((t, info, summaries[t.id]))
@@ -119,9 +122,18 @@ async def accept(session: AsyncSession, user_id: uuid.UUID, tx_id: uuid.UUID) ->
     try:
         await dup.lock_user(session, user_id)
         sug = await _suggestion(session, user_id, tx_id)
-        if sug.other_id is None:
+        if sug.other_id is None and sug.rule != transfers.ATM_RULE:
             raise ReviewConflict("Pick the card this payment was for")
         tx = (await session.execute(select(Transaction).where(Transaction.id == tx_id, Transaction.user_id == user_id))).scalar_one()
+        if sug.other_id is None:  # a cash withdrawal: to the one Cash account (or a new one); several need pick_card
+            hit = transfers.Hit("possible", sug.rule, sug.reason)
+            try:
+                survivor, record = await transfers.apply(session, user_id, tx, hit, auto=False)
+            except transfers.PairRefused as exc:
+                raise ReviewConflict(str(exc)) from exc
+            task_id = tx.ai_task_id
+            await session.commit()
+            return await _commit_result(session, survivor.id, task_id)
         other = (await session.execute(select(Transaction).where(Transaction.id == sug.other_id, Transaction.user_id == user_id))).scalar_one_or_none()
         if other is None:
             raise ReviewNotFound("The other transaction no longer exists")
@@ -149,8 +161,8 @@ async def pick_card(session: AsyncSession, user_id: uuid.UUID, tx_id: uuid.UUID,
         card = (
             await session.execute(select(Account).where(Account.id == card_id, Account.user_id == user_id, Account.is_active.is_(True)))
         ).scalar_one_or_none()
-        if card is None or card.type != "credit_card":
-            raise ReviewConflict("Pick one of your credit cards")
+        if card is None or card.type != ("cash" if sug.rule == transfers.ATM_RULE else "credit_card"):
+            raise ReviewConflict("Pick one of your Cash accounts" if sug.rule == transfers.ATM_RULE else "Pick one of your credit cards")
         hit = transfers.Hit("possible", sug.rule, sug.reason, card=card)
         try:
             survivor, record = await transfers.apply(session, user_id, tx, hit, auto=False)
@@ -336,6 +348,7 @@ async def undo(session: AsyncSession, user_id: uuid.UUID, tx_id: uuid.UUID) -> s
         else:
             await _revert(session, user_id, keep, snap["original"])
             await ai_transfers.drop_reward(session, keep)
+            await cash.recompute_user(session, user_id)
             keep.pair_snapshot = {"declined": True} if not gone else None  # a payment with no card side, undone: never auto again
             result_id = keep.id
             if not gone and keep.ai_task_id is not None:  # nothing was absorbed: the message that made it says so no more

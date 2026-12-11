@@ -336,18 +336,22 @@ async def test_a_suggestion_does_not_hide_a_transaction_whose_other_side_was_dis
     assert (await client.get("/review/count", headers=H(user_auth))).json() == {"pending": 1}
 
 
-async def test_a_cash_withdrawal_is_never_paired(maker, user_auth, acct, acct_b):
+async def test_a_cash_withdrawal_is_never_paired_with_a_credit(maker, user_auth, acct, acct_b):
+    # Phase 22.9: it moves to Cash instead; the deposit that looks like its other side stays an income.
     await book(maker, user_auth, acct, "debit", "5000.00", ist(5), "ATM Withdrawal", rrn="444444444444", text="Rs 5000 withdrawn at ATM withdrawal")
     _, settled = await book(maker, user_auth, acct_b, "credit", "5000.00", ist(5), "Deposit", rrn="444444444444")
     assert settled is None or (settled.record is None and settled.suggested is None)
-    assert {t.type for t in await all_txs(maker)} == {"expense", "income"}
+    own = [t for t in await all_txs(maker) if "cash_rollup" not in (t.pair_snapshot or {})]  # not the month's Cash line
+    assert sorted(t.type for t in own) == ["income", "transfer"]
+    assert [t.pair_snapshot["rule"] for t in await by_type(maker, "transfer")] == ["atm_cash"]
 
 
 async def test_a_cash_withdrawal_arriving_second_is_never_paired_either(maker, user_auth, acct, acct_b):
     await book(maker, user_auth, acct_b, "credit", "5000.00", ist(5), "Deposit", rrn="444444444444")
     _, settled = await book(maker, user_auth, acct, "debit", "5000.00", ist(5), "ATM", rrn="444444444444", text="ATM withdrawal of Rs 5000")
-    assert settled is None
-    assert {t.type for t in await all_txs(maker)} == {"expense", "income"}
+    assert settled is not None and settled.record is not None and settled.record["rule"] == "atm_cash"
+    own = [t for t in await all_txs(maker) if "cash_rollup" not in (t.pair_snapshot or {})]
+    assert sorted(t.type for t in own) == ["income", "transfer"]
 
 
 async def test_different_currencies_never_pair(maker, user_auth, acct, client):

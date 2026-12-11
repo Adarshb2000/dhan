@@ -187,19 +187,19 @@ def test_a_statement_marker_knows_every_number_of_the_account():
 # ------------------------------------------------------------------ recheck
 
 
-async def test_adding_an_other_number_requeues_unmatched_messages(client, maker, user_auth, card):
+async def test_adding_an_other_number_rematches_waiting_messages(client, maker, user_auth, card):
     hit = await make_unmatched(maker, user_auth, "5678")
     miss = await make_unmatched(maker, user_auth, "6666")
     assert (await put(client, user_auth, card, other_last_fours=["5678"])).status_code == 200
-    assert (await reload_task(maker, hit)).status == "queued"
-    assert (await reload_task(maker, miss)).status == "completed"
-    # saving the same numbers again requeues nothing new
+    assert (await reload_task(maker, hit)).linked_transaction_id is not None
+    assert (await reload_task(maker, miss)).linked_transaction_id is None
+    # saving the same numbers again matches nothing new
     again = await make_unmatched(maker, user_auth, "5678")
     await put(client, user_auth, card, other_last_fours=["5678"])
-    assert (await reload_task(maker, again)).status == "completed"
+    assert (await reload_task(maker, again)).linked_transaction_id is None
 
 
-async def test_creating_an_account_with_other_numbers_requeues_each(client, maker, user_auth):
+async def test_creating_an_account_with_other_numbers_rematches_each(client, maker, user_auth):
     a = await make_unmatched(maker, user_auth, "7001")
     b = await make_unmatched(maker, user_auth, "7002")
     r = await client.post(
@@ -208,7 +208,8 @@ async def test_creating_an_account_with_other_numbers_requeues_each(client, make
         headers=H(user_auth),
     )
     assert r.status_code == 201
-    assert (await reload_task(maker, a)).status == "queued" and (await reload_task(maker, b)).status == "queued"
+    assert (await reload_task(maker, a)).linked_transaction_id is not None
+    assert (await reload_task(maker, b)).linked_transaction_id is not None
 
 
 async def test_a_later_account_sharing_an_other_number_does_not_lock_the_first(client, user_auth, card):

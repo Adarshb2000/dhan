@@ -14,7 +14,7 @@ from app.ai.llm.mock_provider import MockProvider
 from app.ai.sms_parser import parse_sms
 from app.ai.worker_main import run_once
 from app.documents import service as documents
-from app.models import AITask, Receipt, Transaction
+from app.models import Account, AITask, Receipt, Transaction
 from tests.test_ai_worker import add_task, all_txns, reload_task
 from tests.test_phase_8_1 import NETFLIX
 from tests.test_receipt_flow import add_receipt
@@ -305,7 +305,10 @@ async def test_reprocess_shares_the_retry_limit(client, maker, user_auth, acct, 
 
 async def make_unmatched(maker, user_auth, last_four="3005", *, days_old=1, dismissed=None, reason="no_account_match",
                          type_="sms", raw='{"sender":"X","body":"b","received_at":"2026-12-01T00:00:00+00:00"}'):
-    parsed = {"unlinked_reason": reason, "last_four": last_four}
+    parsed = {
+        "unlinked_reason": reason, "last_four": last_four, "amount": "100.00", "type": "debit", "merchant": "Corner Shop",
+        "date": "2026-12-01", "currency": "INR", "confidence": 0.98, "source": "regex", "is_transaction": True,
+    }
     if dismissed == "auto":
         parsed.update(unlinked_reason="not_transaction", dismissed=True, dismissed_by="auto", dismiss_reason="not_transaction")
     elif dismissed == "user":
@@ -329,56 +332,65 @@ async def add_card(client, user_auth, last_four="3005"):
     return resp.json()
 
 
-async def test_account_create_requeues_matching_tasks(client, maker, user_auth):
+async def test_account_create_rematches_waiting_items(client, maker, user_auth):
     plain = await make_unmatched(maker, user_auth)
     auto = await make_unmatched(maker, user_auth, dismissed="auto")
     user_dismissed = await make_unmatched(maker, user_auth, dismissed="user")
     otp = await make_unmatched(maker, user_auth, dismissed="otp")
     other_digits = await make_unmatched(maker, user_auth, last_four="1111")
-    old = await make_unmatched(maker, user_auth, days_old=91)
-    erased = await make_unmatched(maker, user_auth, raw=None)
+    old = await make_unmatched(maker, user_auth, days_old=400)  # Phase 22.9: no time limit
+    erased = await make_unmatched(maker, user_auth, raw=None)  # nor does it need the message text
     await add_card(client, user_auth)
-    for tid in (plain, auto):
+    for tid in (plain, old, erased):
         t = await reload_task(maker, tid)
-        assert t.status == "queued" and t.priority == 1 and t.model == "text" and t.parsed_result is None
-        assert t.queued_at >= t.created_at
-    for tid in (user_dismissed, otp, other_digits, old, erased):
-        assert (await reload_task(maker, tid)).status == "completed"
+        assert t.status == "completed" and t.linked_transaction_id is not None
+        assert "unlinked_reason" not in t.parsed_result
+    for tid in (auto, user_dismissed, otp, other_digits):  # dismissed ones are never brought back
+        t = await reload_task(maker, tid)
+        assert t.status == "completed" and t.linked_transaction_id is None
 
 
 async def test_account_create_with_other_users_tasks_untouched(client, maker, user_auth):
     other = await register_other(client)
     mine = await make_unmatched(maker, user_auth)
     await add_card(client, user_auth)
-    assert (await reload_task(maker, mine)).status == "queued"
+    assert (await reload_task(maker, mine)).linked_transaction_id is not None
     # another user's card with the same digits does not touch mine
     again = await make_unmatched(maker, user_auth)
     r = await client.post("/accounts", json={"name": "C", "type": "credit_card", "last_four_digits": "3005"}, headers=other)
     assert r.status_code == 201
-    assert (await reload_task(maker, again)).status == "completed"
+    assert (await reload_task(maker, again)).linked_transaction_id is None
 
 
-async def test_last_four_change_requeues_and_unrelated_edit_does_not(client, maker, user_auth):
+async def test_last_four_change_rematches_and_unrelated_edit_does_not(client, maker, user_auth):
     h = user_auth["headers"]
     card = await add_card(client, user_auth, "1111")
     tid = await make_unmatched(maker, user_auth)
     assert (await client.put(f"/accounts/{card['id']}", json={"name": "Renamed"}, headers=h)).status_code == 200
-    assert (await reload_task(maker, tid)).status == "completed"
+    assert (await reload_task(maker, tid)).linked_transaction_id is None
     assert (await client.put(f"/accounts/{card['id']}", json={"last_four_digits": "3005"}, headers=h)).status_code == 200
-    assert (await reload_task(maker, tid)).status == "queued"
+    assert (await reload_task(maker, tid)).linked_transaction_id is not None
 
 
 async def test_recheck_is_bounded_and_idempotent(client, maker, user_auth, monkeypatch):
-    monkeypatch.setattr(processing, "RECHECK_CAP", 3)
     ids = [await make_unmatched(maker, user_auth) for _ in range(5)]
+    # an account that is not there yet: the items stay as they are
+    monkeypatch.setattr(processing, "RECHECK_CAP", 3)
+    monkeypatch.setattr(processing, "RECHECK_BATCH", 2)
     async with maker() as s:
-        assert await processing.recheck_unmatched(s, uid(user_auth), "3005") == 3
+        assert await processing.recheck_review(s, uid(user_auth), ["3005"]) == 0
+    async with maker() as s:  # the account arrives without going through the account endpoints
+        s.add(Account(user_id=uid(user_auth), name="C", type="credit_card", currency="INR", last_four_digits="3005"))
+        await s.commit()
     async with maker() as s:
-        assert await processing.recheck_unmatched(s, uid(user_auth), "3005") == 2  # the rest, never the same ones
+        assert await processing.recheck_review(s, uid(user_auth), ["3005"]) == 3
     async with maker() as s:
-        assert await processing.recheck_unmatched(s, uid(user_auth), "3005") == 0
-    statuses = [(await reload_task(maker, i)).status for i in ids]
-    assert statuses == ["queued"] * 5
+        assert await processing.recheck_review(s, uid(user_auth), ["3005"]) == 2  # the rest, never the same ones
+    async with maker() as s:
+        assert await processing.recheck_review(s, uid(user_auth), ["3005"]) == 0
+    for i in ids:
+        assert (await reload_task(maker, i)).linked_transaction_id is not None
+    assert len(await all_txns(maker)) == 5
 
 
 async def test_recheck_swallows_internal_errors(maker, user_auth, monkeypatch):
@@ -387,15 +399,14 @@ async def test_recheck_swallows_internal_errors(maker, user_auth, monkeypatch):
             raise RuntimeError("db hiccup")
 
         monkeypatch.setattr(s, "execute", fail)
-        assert await processing.recheck_unmatched(s, uid(user_auth), "3005") == 0
+        assert await processing.recheck_review(s, uid(user_auth), ["3005"]) == 0
 
 
 async def test_requeued_message_books_a_transaction_once_the_account_exists(client, maker, user_auth):
     tid = await add_task(maker, uid(user_auth), body=ICICI_ON, sender="ICICIB")
     await run_once(maker, "w1", MockProvider())
     assert (await reload_task(maker, tid)).parsed_result["unlinked_reason"] == "no_account_match"
-    await add_card(client, user_auth)
-    await run_once(maker, "w1", MockProvider())
+    await add_card(client, user_auth)  # the Review item is matched again at once, from its stored fields
     task = await reload_task(maker, tid)
     assert task.status == "completed" and task.linked_transaction_id is not None
     (tx,) = await all_txns(maker)
@@ -429,9 +440,10 @@ async def test_recheck_skips_tasks_with_chained_work(client, maker, user_auth):
                        parsed_result={"unlinked_reason": "no_account_match", "last_four": "3005", **extra})
             s.add(t)
         await s.commit()
-    async with maker() as s:
-        assert await processing.recheck_unmatched(s, uid(user_auth), "3005") == 1
-    assert (await reload_task(maker, plain)).status == "queued"
+    async with maker() as s:  # the account does not exist yet: nothing matches, nothing changes
+        assert await processing.recheck_review(s, uid(user_auth), ["3005"]) == 0
+    await add_card(client, user_auth)
+    assert (await reload_task(maker, plain)).linked_transaction_id is not None
 
 
 async def test_add_account_offer_disappears_once_the_account_exists(client, maker, user_auth):

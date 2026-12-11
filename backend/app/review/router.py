@@ -11,7 +11,7 @@ from app.models import User
 from app.review import duplicates as duplicates_service
 from app.review import service
 from app.review import transfers as transfers_service
-from app.review.schemas import ActionResult, ApproveAllResult, ApproveModelReads, AutoAddedItem, AutoMergedItem, ModelReadGroups, ModelReads, EvidenceOut, CreateFromTask, PairInfo, PickCard, ReviewCount, ReviewItem
+from app.review.schemas import ActionResult, ApproveAllResult, ApproveModelReads, AutoAddedItem, AutoMergedItem, ModelReadGroups, ModelReads, EvidenceOut, CreateFromTask, PairInfo, PickCard, RecheckResult, ReviewCount, ReviewItem
 from app.transactions.schemas import TransactionUpdate
 
 router = APIRouter()
@@ -36,6 +36,14 @@ async def pending(current_user: User = Depends(get_active_user), session: AsyncS
 @router.get("/count", response_model=ReviewCount)
 async def count(current_user: User = Depends(get_active_user), session: AsyncSession = Depends(get_db)):
     return ReviewCount(pending=await service.count_pending(session, current_user.id))
+
+
+@router.post("/recheck", response_model=RecheckResult)
+async def recheck(current_user: User = Depends(get_active_user), session: AsyncSession = Depends(get_db)):
+    """"Check Review again": every waiting item that found no account is matched again from its stored fields."""
+    from app.ai.processing import recheck_review  # noqa: PLC0415 - processing imports review.service
+
+    return RecheckResult(matched=await recheck_review(session, current_user.id))
 
 
 @router.get("/model-reads", response_model=ModelReads)

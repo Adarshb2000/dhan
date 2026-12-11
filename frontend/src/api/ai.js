@@ -1,9 +1,10 @@
 import api from './client.js'
 
 // Uploads can be large and slow on mobile: no 15s default timeout.
-export async function uploadReceipt(file, { onProgress, signal } = {}) {
+export async function uploadReceipt(file, { onProgress, signal, paidInCash = false } = {}) {
   const form = new FormData()
   form.append('file', file, file.name)
+  if (paidInCash) form.append('paid_in_cash', 'true') // the receipt goes to the Cash account
   const { data } = await api.post('/ai/receipt', form, {
     timeout: 0,
     signal,

@@ -261,11 +261,11 @@ export default function ReviewCard({ item, accounts, categories, tags, error: se
               added as a small reward income.
             </div>
           )}
-          {!item.transfer.other && (
+          {!item.transfer.other && (item.transfer.rule !== 'atm_cash' || item.transfer.cards.length > 1) && (
             <div className="form-field">
-              <label htmlFor={`rc-card-${item.id}`}>Which card?</label>
+              <label htmlFor={`rc-card-${item.id}`}>{item.transfer.rule === 'atm_cash' ? 'Which Cash account?' : 'Which card?'}</label>
               <select id={`rc-card-${item.id}`} value={cardId} onChange={(e) => setCardId(e.target.value)}>
-                <option value="">Choose a card</option>
+                <option value="">{item.transfer.rule === 'atm_cash' ? 'Choose a Cash account' : 'Choose a card'}</option>
                 {item.transfer.cards.map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.name}
@@ -369,7 +369,20 @@ export default function ReviewCard({ item, accounts, categories, tags, error: se
           )}
           {item.kind === 'possible_transfer' && (
             <>
-              {item.transfer?.other ? (
+              {item.transfer?.rule === 'atm_cash' && item.transfer.cards.length <= 1 ? (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={busy}
+                  onClick={() => run((api) => api.transferPair(item.id), {
+                    optimistic: true,
+                    haptic: true,
+                    message: 'Moved to Cash. Undo it from the transaction.',
+                  })}
+                >
+                  Moved to Cash
+                </button>
+              ) : item.transfer?.other ? (
                 <button
                   type="button"
                   className="btn btn-primary"
@@ -390,10 +403,12 @@ export default function ReviewCard({ item, accounts, categories, tags, error: se
                   onClick={() => run((api) => api.transferToCard(item.id, cardId), {
                     optimistic: true,
                     haptic: true,
-                    message: 'Booked as a payment to your card. Undo it from the transaction.',
+                    message: item.transfer?.rule === 'atm_cash'
+                      ? 'Moved to Cash. Undo it from the transaction.'
+                      : 'Booked as a payment to your card. Undo it from the transaction.',
                   })}
                 >
-                  Paid to this card
+                  {item.transfer?.rule === 'atm_cash' ? 'Moved to this Cash account' : 'Paid to this card'}
                 </button>
               )}
               <button
@@ -402,7 +417,7 @@ export default function ReviewCard({ item, accounts, categories, tags, error: se
                 disabled={busy}
                 onClick={() => run((api) => api.transferNotATransfer(item.id), { optimistic: true })}
               >
-                {item.transfer?.other ? 'Not a transfer' : 'Not a card bill'}
+                {item.transfer?.other ? 'Not a transfer' : item.transfer?.rule === 'atm_cash' ? 'Not a cash withdrawal' : 'Not a card bill'}
               </button>
             </>
           )}

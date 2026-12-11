@@ -11,7 +11,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.accounts import numbers
+from app.accounts import cash, numbers
 from app.accounts.schemas import AccountCreate, AccountUpdate
 from app.currency.service import RateUnavailable, get_rate
 from app.models import Account, Holding, Split, Transaction
@@ -160,14 +160,13 @@ async def list_accounts(
 
 
 async def _recheck_messages(session: AsyncSession, user_id: uuid.UUID, account_type: str, *last_fours: str | None) -> None:
-    """Messages that found no account ending in each of these digits get another go. Never fails the account save."""
-    if account_type == "splits":
+    """Review items that found no account ending in these digits are matched again. Never fails the account save."""
+    digits = [n for n in last_fours if n]
+    if account_type == "splits" or not digits:
         return
-    from app.ai.processing import recheck_unmatched  # noqa: PLC0415 - ai.processing imports review, which imports accounts
+    from app.ai.processing import recheck_review  # noqa: PLC0415 - ai.processing imports review, which imports accounts
 
-    for last_four in last_fours:
-        if last_four:
-            await recheck_unmatched(session, user_id, last_four)
+    await recheck_review(session, user_id, digits)
 
 
 async def _check_numbers(
@@ -228,6 +227,7 @@ async def create_account(session: AsyncSession, user_id: uuid.UUID, data: Accoun
         client_id=data.client_id,
         bank_name=data.bank_name,
         opening_balance=data.opening_balance,
+        cash_kept=data.cash_kept,
         icon=data.icon,
     )
     session.add(account)
@@ -294,6 +294,11 @@ async def update_account(
     previous = set(numbers.last_fours(account))
     for field, value in updates.items():
         setattr(account, field, value)
+    if account.type == "cash" and ({"cash_kept", "opening_balance", "type", "currency"} & updates.keys()):
+        await session.flush()
+        await cash.recompute(session, user_id, {account.id})  # the monthly lines follow the setting
+    elif "type" in updates and account.type != "cash":
+        await cash.remove_lines(session, user_id, account.id)  # no longer Cash: its monthly lines go
     await session.commit()
     await _recheck_messages(session, user_id, account.type, *(n for n in numbers.last_fours(account) if n not in previous))
     await session.refresh(account)

@@ -21,7 +21,13 @@ Everything that merely looks like a pair becomes a ``TransferSuggestion`` (a Rev
 two accounts within a day with no shared reference, a card payment where one side lacks its wording, a debit that
 looks like a card bill with no unique card, or any rule whose candidate is not unique.
 
-Never paired: another currency, a cash withdrawal, two legs on one account, a leg that is a split, has a receipt,
+A cash withdrawal (ATM) is never paired with a credit; it moves to the user's Cash account instead (Phase 22.9):
+a bank or card debit that ``is_cash_withdrawal`` reads becomes a transfer to the one active Cash account of its
+currency, automatically when it is confirmed (or a statement row, which stays pending until its statement is
+approved), as a suggestion when it still waits for review or was entered by hand. With no Cash account one is created
+(in the user's currency); with several the user picks.
+
+Never paired: another currency, two legs on one account, a leg that is a split, has a receipt,
 waits as a possible duplicate, is already a transfer, or sits on a brokerage or splits account. A manual entry, a
 Review approve and a Review edit only ever produce suggestions, never an automatic pairing.
 
@@ -53,6 +59,7 @@ from app.models import (
     TransactionComponent,
     TransactionEvidence,
     TransferSuggestion,
+    User,
 )
 
 CARD_PAYMENT_DAYS = 2
@@ -62,6 +69,18 @@ CARD_BAND = Decimal("0.01")
 WIDE_BAND = Decimal("0.05")  # a pair that says card payment on both sides but is further apart: only ever suggested
 AUTO_TYPES = ("bank", "credit_card", "wallet")
 PAIRABLE_TYPES = (*AUTO_TYPES, "cash")  # cash legs are only ever suggested
+ATM_RULE = "atm_cash"
+_FEE = r"\b(?:charges?|chgs?|chrgs?|fees?|gst|interest|finance|markup|surcharge)\b"
+# A charge, tax or interest ON a cash withdrawal is spend, never money that reached the Cash account.
+_ATM_FEE = re.compile(
+    _FEE + r"[^\n]{0,30}?\b(?:atm|cash)\b|\b(?:atm|cash)[ \t]+(?:withdrawal|wdl|cash)\b[^\n]{0,30}?" + _FEE,
+    re.IGNORECASE,
+)
+
+
+def is_atm_withdrawal(text: str | None) -> bool:
+    """Cash that left a bank or card for the user's pocket: a cash withdrawal that is not a fee for one."""
+    return is_cash_withdrawal(None, text) and _ATM_FEE.search((text or "")[:300]) is None
 REWARD_PATH = "income/refunds-and-cashback"  # the seeded "Refunds & Cashback" leaf
 MONEY = Decimal("0.01")
 
@@ -163,6 +182,7 @@ class Hit:
     card: Account | None = None
     reward: Decimal | None = None  # what the card was credited above the debit
     ambiguous: bool = False
+    defer_cash: bool = False  # a batch of cash withdrawals: the caller rebuilds the Cash lines once at the end
 
 
 def ist_day(value: datetime):
@@ -442,18 +462,25 @@ async def find_pair(session: AsyncSession, tx: Transaction, *, allow_auto: bool 
     """The pairing ``tx`` takes part in, or None. Reads only. ``allow_auto=False`` (a manual entry, a Review approve
     or edit) turns an automatic hit into a suggestion; nothing then moves without the user's answer."""
     leg = await load_leg(session, tx, text)
-    if leg is None or (leg.direction == "debit" and is_cash_withdrawal(None, leg.text)):
+    if leg is None:
         return None
-    partners = await _partners(session, leg)
-    hit = (
-        await _by_reference(session, leg, partners)
-        or await _by_card_payment(session, leg, partners)
-        or _by_look(leg, partners)
-        or await _by_card_name(session, leg)
-    )
+    if leg.direction == "debit" and is_cash_withdrawal(None, leg.text):
+        hit = await _by_atm(session, leg) if is_atm_withdrawal(leg.text) else None  # a fee: never paired, as before
+    else:
+        partners = await _partners(session, leg)
+        hit = (
+            await _by_reference(session, leg, partners)
+            or await _by_card_payment(session, leg, partners)
+            or _by_look(leg, partners)
+            or await _by_card_name(session, leg)
+        )
     if hit is not None and hit.kind == "auto" and not allow_auto:
         hit.kind = "possible"
-    if hit is not None and hit.kind == "auto" and not _all_confirmed(leg.tx, hit.other):
+    if hit is not None and hit.kind == "auto" and hit.rule == ATM_RULE:
+        if leg.tx.status != "confirmed" and leg.tx.ai_source != "statement":
+            hit.kind = "possible"
+            hit.reason += " It still waits for your review, so it is left to you."
+    elif hit is not None and hit.kind == "auto" and not _all_confirmed(leg.tx, hit.other):
         # A leg that still waits for the user's review is never merged on its own: discarding the survivor later
         # would take a confirmed transaction with it.
         hit.kind = "possible"
@@ -593,6 +620,32 @@ async def _by_card_name(session: AsyncSession, leg: Leg) -> Hit | None:
     return Hit("possible", "card_pick", "Looks like a card bill payment. Which card was it?")
 
 
+async def _cash_targets(session: AsyncSession, user_id: uuid.UUID, currency: str, *, lock: bool = False) -> tuple[list[Account], bool]:
+    """(the user's active Cash accounts of this currency, whether the user has any active Cash account at all)."""
+    stmt = select(Account).where(Account.user_id == user_id, Account.type == "cash", Account.is_active.is_(True)).order_by(Account.created_at, Account.id)
+    if lock:
+        stmt = stmt.with_for_update()
+    accounts = list((await session.execute(stmt)).scalars())
+    return [a for a in accounts if a.currency == currency], bool(accounts)
+
+
+async def _by_atm(session: AsyncSession, leg: Leg) -> Hit | None:
+    """A bank or card debit that reads as an ATM withdrawal: money moved to the user's Cash account."""
+    if leg.one_sided or leg.tx.type != "expense" or not _plain(leg.account):
+        return None
+    candidates, any_cash = await _cash_targets(session, leg.tx.user_id, leg.tx.currency)
+    if len(candidates) == 1:
+        return Hit("auto", ATM_RULE, f"A cash withdrawal: the money went to your Cash account {candidates[0].name}.", card=candidates[0])
+    if len(candidates) > 1:
+        return Hit("possible", ATM_RULE, "A cash withdrawal. Which Cash account did the money go to?")
+    if any_cash:
+        return None  # a Cash account of another currency only
+    user_currency = (await session.execute(select(User.default_currency).where(User.id == leg.tx.user_id))).scalar_one()
+    if user_currency != leg.tx.currency:
+        return None
+    return Hit("auto", ATM_RULE, "A cash withdrawal: the money went to a new Cash account.")
+
+
 # --------------------------------------------------------------------------- suggestions
 
 
@@ -685,6 +738,9 @@ async def apply(session: AsyncSession, user_id: uuid.UUID, this: Transaction, hi
         raise PairRefused("One of the two transactions can no longer be paired")
     this_leg, other_leg = legs[this.id], (legs[other.id] if other is not None else None)
     now = datetime.now(timezone.utc).isoformat()
+
+    if other_leg is None and hit.rule == ATM_RULE:
+        return await _apply_atm(session, user_id, this, this_leg, hit, auto, now)
 
     if other_leg is None:  # a debit and a card, the card's own message not in yet
         card = (
@@ -811,7 +867,53 @@ async def apply(session: AsyncSession, user_id: uuid.UUID, this: Transaction, hi
     await session.delete(gone)
     await clear_suggestions(session, user_id, keep.id, gone.id)
     await session.flush()
+    from app.accounts import cash  # noqa: PLC0415
+
+    await cash.recompute_user(session, user_id)  # a leg on a Cash account may have been absorbed
     return keep, record
+
+
+async def _apply_atm(
+    session: AsyncSession, user_id: uuid.UUID, this: Transaction, leg: Leg, hit: Hit, auto: bool, now: str
+) -> tuple[Transaction, dict]:
+    """An ATM withdrawal becomes a transfer to Cash. Checked again on the locked rows: still a plain bank or card
+    debit, and exactly one Cash account to receive it (or none, and one is created)."""
+    # The reading itself ("this is an ATM withdrawal") was made by the caller from text that is not stored any more
+    # (the message body): a fresh read, the history conversion, or the user's own answer in Review.
+    if leg.direction != "debit" or leg.one_sided or this.type != "expense" or not _plain(leg.account):
+        raise PairRefused("This is not a debit from a bank, card or wallet")
+    if auto and this.status != "confirmed" and this.ai_source != "statement":
+        raise PairRefused("It still waits for your review")
+    from app.accounts import cash  # noqa: PLC0415
+
+    # The Cash lock before the Cash account rows: a rebuild holds it while it books a line on that account.
+    await cash.lock_cash(session, user_id)
+    candidates, any_cash = await _cash_targets(session, user_id, this.currency, lock=True)
+    if hit.card is not None:
+        chosen = next((c for c in candidates if c.id == hit.card.id), None)
+    elif len(candidates) == 1:
+        chosen = candidates[0]
+    else:
+        chosen = None
+    if chosen is None:
+        user_currency = (await session.execute(select(User.default_currency).where(User.id == user_id))).scalar_one()
+        if hit.card is not None or candidates or any_cash or user_currency != this.currency:
+            raise PairRefused("Pick the Cash account the money went to")
+        chosen = Account(user_id=user_id, name="Cash", type="cash", currency=this.currency, opening_balance=0)
+        session.add(chosen)
+        await session.flush()
+    original = await _snapshot(session, this)
+    await _make_transfer(session, this, leg, this.source_account_id, chosen.id, this.total_amount, this.description)
+    await session.execute(delete(TransactionComponent).where(TransactionComponent.transaction_id == this.id))
+    this.pair_snapshot = {
+        "rule": hit.rule, "reason": hit.reason, "auto": auto, "paired_at": now, "original": original,
+        "one_sided": False, "with": chosen.name,
+    }
+    await clear_suggestions(session, user_id, this.id)
+    await session.flush()
+    if not hit.defer_cash:
+        await cash.recompute(session, user_id, {chosen.id})
+    return this, pair_record(this, hit, auto=auto, with_label=chosen.name, reward=None)
 
 
 async def _make_transfer(

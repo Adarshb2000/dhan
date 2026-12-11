@@ -57,6 +57,7 @@ class AccountCreate(BaseModel):
     client_id: str | None = None
     bank_name: str | None = Field(default=None, max_length=100)
     opening_balance: Decimal = Field(default=Decimal("0.00"))
+    cash_kept: Decimal = Field(default=Decimal("0.00"), ge=0, max_digits=15, decimal_places=2)
     icon: str | None = Field(default=None, max_length=50)
 
     _type_not_system = field_validator("type")(_reject_system_type)
@@ -73,6 +74,7 @@ class AccountUpdate(BaseModel):
     client_id: str | None = None
     bank_name: str | None = Field(default=None, max_length=100)
     opening_balance: Decimal | None = None
+    cash_kept: Decimal | None = Field(default=None, ge=0, max_digits=15, decimal_places=2)
     icon: str | None = Field(default=None, max_length=50)
 
     _type_not_system = field_validator("type")(_reject_system_type)
@@ -92,6 +94,7 @@ class AccountOut(BaseModel):
     client_id: str | None = None
     bank_name: str | None
     opening_balance: Decimal
+    cash_kept: Decimal = Decimal("0.00")
     icon: str | None
     is_active: bool
     balance: Decimal

@@ -25,6 +25,7 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.accounts import cash
 from app.ai import card_statement, deposits
 from app.ai import duplicates as dup
 from app.ai import receipt_evidence
@@ -636,6 +637,10 @@ async def process_receipt(
 
     # ---- account (only from a card number printed on the receipt)
     account, _ = await _match_account(session, task.user_id, find_last_four(text))
+    if account is None and flags.get("paid_in_cash"):  # "Paid in cash" on the upload: the Cash account (Phase 22.9)
+        account = await cash.account_for_cash_payment(session, task.user_id, data.currency)
+        if account is not None:
+            result["payment_method"] = "cash"
     if account is not None:
         result["account_id"] = str(account.id)
 

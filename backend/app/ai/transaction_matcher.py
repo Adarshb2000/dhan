@@ -231,6 +231,7 @@ async def find_candidates(
             Transaction.type == "expense",
             Transaction.status.in_(("confirmed", "pending_review")),
             Transaction.ai_source != "receipt",  # created from a receipt: already carries its items
+            Transaction.pair_snapshot["cash_rollup"].is_(None),  # the month's Cash line is paisa's own (Phase 22.9)
             Transaction.total_amount == _q(Decimal(receipt_total)),
             Transaction.date >= start,
             Transaction.date < end,

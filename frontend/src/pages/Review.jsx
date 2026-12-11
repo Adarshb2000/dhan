@@ -66,6 +66,7 @@ export default function Review() {
   const [dirty, setDirty] = useState({}) // item key -> its edit form holds unsaved changes
   // Errors live here (not in the card) so they survive an optimistic removal that rolls back.
   const [errors, setErrors] = useState({})
+  const [rechecking, setRechecking] = useState(false)
   const [lockedKey, setLockedKey] = useState(0) // bumped by pull-to-refresh so the locked list reloads too
 
   useEffect(() => {
@@ -236,6 +237,19 @@ export default function Review() {
     return refreshCurrent()
   }, [refreshCurrent])
 
+  const recheck = useCallback(async () => {
+    setRechecking(true)
+    try {
+      const { matched } = await reviewApi.recheckReview()
+      toast.success(`${matched} ${matched === 1 ? 'item' : 'items'} matched`)
+      await refreshCurrent()
+    } catch (err) {
+      toast.fromError(err, 'Could not check Review again.')
+    } finally {
+      setRechecking(false)
+    }
+  }, [refreshCurrent, toast])
+
   const openViewer = useCallback((taskId, transaction) => setViewer({ taskId, transaction }), [])
 
   // One review card; a transaction card can be swiped (right approves, left discards).
@@ -302,6 +316,14 @@ export default function Review() {
             everyCard={everyCard}
             onEveryCard={setEveryCard}
           />
+          {pending && pending.some((i) => i.kind === 'unlinked') && (
+            <div className="review-recheck">
+              <p className="review-recheck__hint">Items with no account are matched again when you add an account number.</p>
+              <button type="button" className="btn btn-secondary" disabled={rechecking} onClick={recheck}>
+                {rechecking ? 'Checking...' : 'Check Review again'}
+              </button>
+            </div>
+          )}
           {pending === null && !loadError && <Skeleton count={3} height={120} />}
           {pending && pending.length === 0 && (
             <EmptyState title="All caught up" hint="Nothing is waiting for your review." />

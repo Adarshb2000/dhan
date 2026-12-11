@@ -12,6 +12,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
+from app.accounts import cash
 from app.models import (
     Account,
     Category,
@@ -242,6 +243,11 @@ async def _validate_tags(
         raise TransactionError("Tag does not belong to you")
 
 
+def _refuse_system_line(tx: Transaction) -> None:
+    if cash.is_rollup(tx):
+        raise TransactionConflict(f"This line is {cash.SYSTEM_NOTE} and cannot be changed")
+
+
 async def get_owned(session: AsyncSession, user_id: uuid.UUID, tx_id: uuid.UUID) -> Transaction:
     """Fetch a transaction owned by user_id; other users' rows raise 404."""
     result = await session.execute(
@@ -326,6 +332,8 @@ async def create_transaction(
         )
     for tag_id in data.tag_ids:
         session.add(TransactionTag(transaction_id=tx.id, tag_id=tag_id))
+    await session.flush()
+    await cash.recompute_for_legs(session, user_id, tx.source_account_id, tx.destination_account_id)
     if commit:
         await session.commit()
     else:
@@ -434,6 +442,8 @@ async def update_transaction(
     with the same rules as create. ``commit=False`` only flushes, so a caller
     (the Phase 7 review edit) can commit it atomically with its own change."""
     tx = await get_owned(session, user_id, tx_id)
+    _refuse_system_line(tx)
+    legs_before = (tx.source_account_id, tx.destination_account_id)
     updates = data.model_dump(exclude_unset=True)
     # An explicit null exchange_rate means "not supplied" (the column is NOT NULL).
     if updates.get("exchange_rate", 0) is None:
@@ -536,6 +546,8 @@ async def update_transaction(
         for tag_id in updates["tag_ids"] or []:
             session.add(TransactionTag(transaction_id=tx.id, tag_id=tag_id))
 
+    await session.flush()
+    await cash.recompute_for_legs(session, user_id, *legs_before, tx.source_account_id, tx.destination_account_id)
     if commit:
         await session.commit()
     else:
@@ -547,6 +559,8 @@ async def update_transaction(
 async def delete_transaction(session: AsyncSession, user_id: uuid.UUID, tx_id: uuid.UUID) -> None:
     """Hard delete — components, tag links and splits cascade."""
     tx = await get_owned(session, user_id, tx_id)
+    _refuse_system_line(tx)
+    legs = (tx.source_account_id, tx.destination_account_id)
     # A settled split's settlement transfer would outlive the cascade and
     # leave the Splits balance permanently off — refuse (R2).
     if await _settled_split_count(session, tx.id):
@@ -560,6 +574,8 @@ async def delete_transaction(session: AsyncSession, user_id: uuid.UUID, tx_id: u
         reward = await session.get(Transaction, uuid.UUID(reward_id))
         if reward is not None and reward.user_id == user_id:
             await session.delete(reward)
+    await session.flush()
+    await cash.recompute_for_legs(session, user_id, *legs)
     await session.commit()
 
 

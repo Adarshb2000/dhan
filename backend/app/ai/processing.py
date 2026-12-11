@@ -9,6 +9,7 @@ import json
 import logging
 import time
 import uuid
+from collections.abc import Collection
 from decimal import Decimal
 from datetime import datetime, timedelta, timezone
 
@@ -25,13 +26,17 @@ from app.ai.wake_retry import is_local_server
 from app.config import settings
 from app.mail import service as mail_service
 from app.models import Account, AITask, InboxMessage, JobRun, Receipt, StatementImport, Transaction
+from app.review import service as review_service
 from app.review.service import REASON_TEXT, task_outcome
 
 SMS_PREVIEW = 80
 RETRY_LIMIT = 30
 RETRY_WINDOW = timedelta(hours=1)
 RECHECK_CAP = 200
-RECHECK_DAYS = 90
+RECHECK_BATCH = 25
+RECHECK_REASONS = ("no_account_match", "ambiguous_account_match")
+# What a re-check may change a waiting item's reason to (a reading that lacks an amount or type stays as it is).
+RECHECK_REWRITES = (*RECHECK_REASONS, "currency_mismatch", "no_income_category")
 HEALTH_TTL = 15.0
 HEALTH_TIMEOUT = httpx.Timeout(2.0, connect=1.0)
 HEALTH_OVERALL = 3.0
@@ -724,55 +729,71 @@ async def not_a_statement(session: AsyncSession, user_id: uuid.UUID, task_id: uu
     return (await decorate(session, user_id, [task]))[0]
 
 
-async def recheck_unmatched(session: AsyncSession, user_id: uuid.UUID, last_four: str | None) -> int:
-    """An account now ends in ``last_four``: requeue the user's SMS/email from the last 90 days that found no
-    account for it (including ones dismissed automatically because of that). Bounded, idempotent (a requeued
-    task is no longer completed), priority 1 so live work goes first. Never raises: the account save already
-    committed and must not fail because of this."""
-    if not last_four:
-        return 0
+async def recheck_review(session: AsyncSession, user_id: uuid.UUID, last_fours: Collection[str] | None = None) -> int:
+    """Every SMS/email that waits in Review because no account (or more than one) matched is matched again from its
+    stored fields (last four, amount, direction, date, merchant): no message text, no model, no time limit. When an
+    account now resolves, the message is booked as a fresh read would be (confidence and trust rules, duplicates,
+    transfers, deposits). ``last_fours`` limits it to messages with those digits (an account number was just added).
+
+    Bounded (RECHECK_CAP per run, RECHECK_BATCH per database transaction, newest first) and idempotent: a booked
+    message leaves Review, one that still does not match is left exactly as it is. Approved transactions, other users'
+    items and auto-dismissed messages are never touched. Returns how many were booked. Never raises: the account save
+    that triggered it already committed and must not fail because of this."""
     try:
         parsed = AITask.parsed_result
-        dismissed = parsed["dismissed"].as_boolean().is_(True)
-        not_dismissed = parsed["dismissed"].as_boolean().is_not(True)
-        eligible = or_(
-            and_(not_dismissed, parsed["unlinked_reason"].astext == "no_account_match"),
-            and_(dismissed, parsed["dismissed_by"].astext == "auto", parsed["dismiss_reason"].astext == "not_transaction"),
-            and_(dismissed, parsed["dismissed_by"].astext.is_(None), parsed["unlinked_reason"].astext == "not_transaction"),
-        )
-        since = datetime.now(timezone.utc) - timedelta(days=RECHECK_DAYS)
+        eligible = [
+            *review_service._unlinked_where(user_id),
+            AITask.type.in_(("sms", "email")),
+            AITask.matched_transaction_id.is_(None),
+            parsed["unlinked_reason"].astext.in_(RECHECK_REASONS),
+            parsed["last_four"].astext.is_not(None),
+            ~or_(*(parsed.has_key(k) for k in (*_CHAINED_KEYS, "duplicate_of"))),
+        ]
+        if last_fours is not None:
+            if not last_fours:
+                return 0
+            eligible.append(parsed["last_four"].astext.in_(list(last_fours)))
         ids = (
-            await session.execute(
-                select(AITask.id)
-                .where(
-                    AITask.user_id == user_id,
-                    AITask.type.in_(("sms", "email")),
-                    AITask.status == "completed",
-                    AITask.linked_transaction_id.is_(None),
-                    AITask.matched_transaction_id.is_(None),
-                    AITask.raw_input.is_not(None),
-                    ~or_(*(parsed.has_key(k) for k in (*_CHAINED_KEYS, "duplicate_of"))),
-                    AITask.created_at >= since,
-                    parsed["last_four"].astext == last_four,
-                    eligible,
-                )
-                .order_by(AITask.created_at.desc())
-                .limit(RECHECK_CAP)
-                .with_for_update(skip_locked=True)
-            )
+            await session.execute(select(AITask.id).where(*eligible).order_by(AITask.created_at.desc(), AITask.id).limit(RECHECK_CAP))
         ).scalars().all()
-        if ids:
-            await session.execute(
-                update(AITask)
-                .where(AITask.id.in_(ids), AITask.user_id == user_id, AITask.status == "completed")
-                .values(**_REQUEUE, priority=1, queued_at=func.now())
-            )
-        await session.commit()
-        return len(ids)
-    except Exception:  # noqa: BLE001 - a recheck is a convenience; the account save already committed
-        logger.warning("recheck of unmatched messages failed", exc_info=True)
+        await session.commit()  # end the read's transaction (nothing is written, nothing expires); each batch starts its own
+        booked = 0
+        for at in range(0, len(ids), RECHECK_BATCH):
+            booked += await _recheck_batch(session, user_id, ids[at : at + RECHECK_BATCH], eligible)
+        return booked
+    except Exception:  # noqa: BLE001 - a recheck is a convenience
+        logger.warning("recheck of Review items failed", exc_info=True)
         await session.rollback()
         return 0
+
+
+async def _recheck_batch(session: AsyncSession, user_id: uuid.UUID, ids: list[uuid.UUID], eligible: list) -> int:
+    booked = 0
+    try:
+        await dup.lock_user(session, user_id)  # first, before any row lock, as every booking actor does
+        tasks = (
+            await session.execute(
+                select(AITask).where(AITask.id.in_(ids), *eligible).order_by(AITask.created_at.desc(), AITask.id)
+                .with_for_update(skip_locked=True).execution_options(populate_existing=True)
+            )
+        ).scalars().all()
+        for task in tasks:
+            try:
+                async with session.begin_nested():  # one item failing never loses the others
+                    outcome = await service.rematch_task(session, task)
+                    if isinstance(outcome, tuple):
+                        task.parsed_result, task.linked_transaction_id = outcome
+                    elif outcome in RECHECK_REWRITES and outcome != (task.parsed_result or {}).get("unlinked_reason"):
+                        task.parsed_result = {**(task.parsed_result or {}), "unlinked_reason": outcome}
+            except Exception as exc:  # noqa: BLE001 - logged without any message content (a DB error's text carries row values)
+                logger.warning("recheck of one Review item failed (%s)", exc.__class__.__name__)
+                continue
+            booked += isinstance(outcome, tuple)
+        await session.commit()
+    except BaseException:
+        await session.rollback()
+        raise
+    return booked
 
 
 # ------------------------------------------------------------------ status

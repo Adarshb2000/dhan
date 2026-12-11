@@ -16,6 +16,7 @@ import shutil
 import uuid
 from email.utils import parseaddr
 from datetime import datetime, timezone
+from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
@@ -345,9 +346,12 @@ def _write_receipt_file(path: Path, content: bytes) -> None:
     path.write_bytes(content)
 
 
-async def upload_receipt(session: AsyncSession, user_id: uuid.UUID, filename: str | None, content: bytes) -> AITask:
+async def upload_receipt(
+    session: AsyncSession, user_id: uuid.UUID, filename: str | None, content: bytes, *, paid_in_cash: bool = False
+) -> AITask:
     """Validate by magic bytes + size, store under receipts/{user_id}/{uuid}.{ext}, and
-    create the receipt task + row in ONE DB transaction (file removed if it fails)."""
+    create the receipt task + row in ONE DB transaction (file removed if it fails). ``paid_in_cash``: the
+    receipt's account is the user's Cash account (Phase 22.9)."""
     if len(content) > settings.max_attachment_bytes:
         raise AttachmentTooLarge(f"File exceeds {settings.max_attachment_bytes} bytes")
     detected = detect_file_type(content[:16])
@@ -364,6 +368,8 @@ async def upload_receipt(session: AsyncSession, user_id: uuid.UUID, filename: st
         raise InvalidAttachment(f"File could not be stored: {exc.strerror or exc}") from exc
     try:
         task, receipt = new_receipt_rows(user_id, str(path), file_type, filename or "")
+        if paid_in_cash:
+            task.raw_input = json.dumps({"paid_in_cash": True})
         session.add(task)
         await session.flush()  # task row first: receipts.ai_task_id FK
         session.add(receipt)
@@ -598,7 +604,8 @@ async def _broker_transfer(
 async def _settle_duplicate(session: AsyncSession, task: AITask, cand: dup.Candidate) -> dup.Hit | None:
     """The authoritative duplicate check: under the user's duplicate lock, which is held until the task's DB
     transaction ends, so a copy booked at the same moment by an API import cannot slip between check and insert."""
-    await dup.lock_task(session, task)
+    if task.status != "completed":  # a re-read from Review (Phase 22.9) holds the user's lock already
+        await dup.lock_task(session, task)
     return await dup.find(session, cand)
 
 
@@ -888,18 +895,59 @@ async def _process_message(
             payload.get("subject", ""), payload.get("body", ""), payload.get("attachments", []), llm, received_at
         )
 
+    origin = _Origin(
+        subject=payload.get("subject", "") if task.type == "email" else None,
+        received_at=received_at, received_source=received_source, body_source=body_source,
+        fallback_description=fallback_description, raw_description=raw_description,
+        content_hash=(
+            dup.sms_hash(payload["sender"], payload["body"]) if task.type == "sms"
+            else dup.mail_hash(payload.get("subject", ""), strip_html(payload.get("body", "")))
+        ),
+    )
+    return await _book_read(session, task, llm, parsed, origin, sender_payload=payload)
+
+
+@dataclass
+class _Origin:
+    """What the booking step needs to know about the message it was read from."""
+
+    subject: str | None  # an email's subject: income rules scan it, never a footer
+    received_at: datetime
+    received_source: str
+    body_source: str
+    fallback_description: str
+    raw_description: str
+    content_hash: str | None
+
+
+async def _book_read(
+    session: AsyncSession, task: AITask, llm: LLMProvider | None, parsed: ParsedTxn, origin: "_Origin", *,
+    sender_payload: dict | None = None, stored: dict | None = None,
+) -> tuple[dict, float, uuid.UUID | None]:
+    """Everything after a message was read: account, duplicates, category, trust, the transaction, transfers and
+    deposits. ``stored`` is a re-read of a message that waits in Review (Phase 22.9): the same steps run on the stored
+    fields, with no model (``llm`` None), no message text and no new dismissal."""
+    received_at, received_source, body_source = origin.received_at, origin.received_source, origin.body_source
+    fallback_description, raw_description = origin.fallback_description, origin.raw_description
+    rematch = stored is not None
     result = parsed.to_dict()
     confidence = parsed.confidence
     model_says_no = parsed.is_transaction is False
-    sender = trusted.sender_of(task.type, payload) if parsed.source == "llm" else None
-    if sender is not None:
-        result["sender"] = sender.as_dict()  # keyed hash and label only; learning (Review) reads it back
-    group = trusted.group_sender_of(task.type, payload) if parsed.source == "llm" else None
-    if group is not None:
-        result["sender_group"] = group.as_dict()  # keyed hash and label only; Review groups model reads by it
+    if rematch:
+        for key in ("sender", "sender_group"):
+            if stored.get(key):
+                result[key] = stored[key]
+        sender = trusted.Sender(**stored["sender"]) if stored.get("sender") else None
+    else:
+        sender = trusted.sender_of(task.type, sender_payload) if parsed.source == "llm" else None
+        if sender is not None:
+            result["sender"] = sender.as_dict()  # keyed hash and label only; learning (Review) reads it back
+        group = trusted.group_sender_of(task.type, sender_payload) if parsed.source == "llm" else None
+        if group is not None:
+            result["sender_group"] = group.as_dict()  # keyed hash and label only; Review groups model reads by it
 
     def unlinked(reason: str) -> tuple[dict, float, None]:
-        if model_says_no and reason in ("missing_amount", "no_account_match", "ambiguous_account_match"):
+        if not rematch and model_says_no and reason in ("missing_amount", "no_account_match", "ambiguous_account_match"):
             # Fail safe: the model's "not a transaction" only dismisses when there is nothing to book AND the
             # text does not say money moved against a card or account (an amount, a word like "spent" AND a
             # last four digits). A promo ("Rs 500 cashback credited") has no card reference. Such a message goes to
@@ -932,10 +980,7 @@ async def _process_message(
     )
     result["occurred_at"] = moment[0].isoformat()
     result["time_precision"], result["time_source"] = moment[1], moment[2]
-    if task.type == "sms":
-        content_hash = dup.sms_hash(payload["sender"], payload["body"])
-    else:
-        content_hash = dup.mail_hash(payload.get("subject", ""), strip_html(payload.get("body", "")))
+    content_hash = origin.content_hash
     await dup.forget_task(session, task.id)  # processed again: the copy-evidence of an earlier run goes
     cand = dup.Candidate(
         user_id=task.user_id,
@@ -991,7 +1036,7 @@ async def _process_message(
         leaf_paths = await load_leaf_paths(session, task.user_id)
         path, source = await categorize_message(
             session, llm, task.user_id, leaf_paths, parsed.type, parsed.merchant, raw_description, use_llm=use_llm,
-            rule_text=payload.get("subject", "") if task.type == "email" else None,
+            rule_text=origin.subject,
         )
         category_id = leaf_paths.get(path, category_id)
         result["category_source"] = source if path in leaf_paths else "fallback"
@@ -1073,3 +1118,71 @@ async def _process_message(
         if merged is not None:
             result["receipt_merged_task_id"] = str(merged)
     return result, confidence, tx_id
+
+
+# --------------------------------------------------------------------------- Review re-check (Phase 22.9)
+
+
+def _parsed_from_stored(stored: dict) -> ParsedTxn | None:
+    """The reading a task kept in ``parsed_result``, as a ParsedTxn again. None when it is not a usable reading."""
+    try:
+        return ParsedTxn(
+            amount=Decimal(stored["amount"]) if stored.get("amount") is not None else None,
+            type=stored.get("type"),
+            last_four=stored.get("last_four"),
+            merchant=stored.get("merchant"),
+            date=datetime.fromisoformat(stored["date"]).date() if stored.get("date") else None,
+            currency=stored.get("currency"),
+            balance_after=Decimal(stored["balance_after"]) if stored.get("balance_after") is not None else None,
+            confidence=float(stored.get("confidence") or 0.0),
+            source=stored.get("source") or "llm",
+            is_transaction=stored.get("is_transaction"),
+            has_receipt_attachment=bool(stored.get("has_receipt_attachment")),
+            attachments=list(stored.get("attachments") or []),
+            time=datetime.fromisoformat(f"2000-01-01T{stored['time']}").time() if stored.get("time") else None,
+            time_precision=stored.get("time_precision"),
+            rrn=stored.get("rrn"),
+        )
+    except (ArithmeticError, KeyError, TypeError, ValueError):
+        return None
+
+
+def _stored_arrival(task: AITask) -> tuple[datetime, str]:
+    """When the message arrived: from its input while that is still stored, else when the task was created."""
+    source = "sms_received" if task.type == "sms" else "mail_received"
+    if task.raw_input and not is_mail_origin(task):
+        try:
+            payload = load_raw_input(task.raw_input)
+            value = payload.get("received_at") or payload.get("sent_at")
+            if value:
+                return _aware(datetime.fromisoformat(value)), source if task.type == "sms" else "mail_date"
+        except (ValueError, TypeError):
+            pass
+    return _aware(task.created_at), source
+
+
+async def rematch_task(session: AsyncSession, task: AITask) -> tuple[dict, uuid.UUID] | str | None:
+    """Book a completed SMS/email that waits in Review without an account, from its stored fields (no message text,
+    no model). The same steps as a fresh read run (``_book_read``): account resolution, currency, duplicates,
+    category rules, confidence and trusted-sender status, the transaction, transfers and deposits. The caller holds
+    the user's duplicate lock and a savepoint, and commits.
+
+    Returns (new parsed_result, transaction id) when it was booked, the reason it still is not booked (the account
+    still does not resolve, or another reason applies), or None when the stored reading is not usable."""
+    stored = dict(task.parsed_result or {})
+    parsed = _parsed_from_stored(stored)
+    if parsed is None:
+        return None
+    received_at, received_source = _stored_arrival(task)
+    origin = _Origin(
+        subject=None, received_at=received_at, received_source=received_source,
+        body_source="sms_body" if task.type == "sms" else "mail_body",
+        fallback_description="SMS" if task.type == "sms" else "Email",
+        raw_description=parsed.merchant or "", content_hash=None,
+    )
+    result, _confidence, linked = await _book_read(session, task, None, parsed, origin, stored=stored)
+    if linked is None:
+        return result.get("unlinked_reason") or "not_transaction"
+    merged = {k: v for k, v in stored.items() if k not in ("unlinked_reason", "model_said_not_transaction")}
+    merged.update(result)
+    return merged, linked

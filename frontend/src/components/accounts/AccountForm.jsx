@@ -13,6 +13,7 @@ const EMPTY_FORM = {
   other_last_fours: [],
   bank_name: '',
   opening_balance: '0.00',
+  cash_kept: '0.00',
   icon: '',
 }
 
@@ -35,6 +36,7 @@ export default function AccountForm({ account, initialLastFour = '', onClose, on
       other_last_fours: account.other_last_fours || [],
       bank_name: account.bank_name || '',
       opening_balance: account.opening_balance ?? '0.00',
+      cash_kept: account.cash_kept ?? '0.00',
       icon: account.icon || '',
     })
   }, [account])
@@ -102,6 +104,7 @@ export default function AccountForm({ account, initialLastFour = '', onClose, on
         ...(isBrokerage ? {} : { other_last_fours: others }),
         bank_name: form.bank_name.trim() || null,
         opening_balance: form.opening_balance || '0.00',
+        ...(form.type === 'cash' ? { cash_kept: form.cash_kept || '0.00' } : {}),
         icon: form.icon.trim() || null,
       }
       if (isEdit) {
@@ -254,6 +257,24 @@ export default function AccountForm({ account, initialLastFour = '', onClose, on
               onChange={(e) => set('opening_balance', e.target.value)}
               placeholder="0.00"
             />
+          </>
+        )}
+
+        {form.type === 'cash' && (
+          <>
+            <label htmlFor="account-cash-kept">Cash kept on hand</label>
+            <input
+              id="account-cash-kept"
+              type="number"
+              step="0.01"
+              min="0"
+              value={form.cash_kept}
+              onChange={(e) => set('cash_kept', e.target.value)}
+              placeholder="0.00"
+            />
+            <div className="form-hint">
+              Each month, cash you withdrew above this amount that you did not itemise is booked as spent.
+            </div>
           </>
         )}
 

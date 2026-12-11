@@ -198,7 +198,7 @@ async def _two_stage(llm, groups: dict[str, str], leaves: dict[str, uuid.UUID], 
 
 async def categorize_message(
     session: AsyncSession,
-    llm: LLMProvider,
+    llm: LLMProvider | None,
     user_id: uuid.UUID,
     leaf_paths: dict[str, uuid.UUID],
     tx_type: str,
@@ -231,7 +231,7 @@ async def categorize_message(
             return DEFAULT_CATEGORY_PATH, "rule"  # cash / person-to-person: no spend category fits
         expense_leaves = {p: i for p, i in expense.items() if p.startswith("expenses/")}
         groups = await load_expense_groups(session, user_id)
-        path = await _two_stage(llm, groups, expense_leaves, tx_type, merchant, raw_description) if groups else None
+        path = await _two_stage(llm, groups, expense_leaves, tx_type, merchant, raw_description) if groups and llm is not None else None
         if path == ABSTAIN:
             return DEFAULT_CATEGORY_PATH, "llm_abstain"
         return (path, "llm") if path else (DEFAULT_CATEGORY_PATH, "fallback")
@@ -242,7 +242,7 @@ async def categorize_message(
     )
     if rule is not None:
         return rule, "rule"
-    if not income or not use_llm:
+    if not income or not use_llm or llm is None:  # no model: a re-read of a stored reading (Phase 22.9)
         return fallback, "fallback"
     path = await _single_stage(llm, income, tx_type, merchant, raw_description, allow_none=True)
     if path == ABSTAIN:

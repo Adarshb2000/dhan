@@ -4,9 +4,11 @@ import uuid
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.accounts import service
+from app.ai import atm_history
 from app.accounts.schemas import (
     AccountCreate,
     AccountDetailOut,
@@ -46,6 +48,7 @@ def _to_out(
         client_id=account.client_id,
         bank_name=account.bank_name,
         opening_balance=account.opening_balance,
+        cash_kept=account.cash_kept,
         icon=account.icon,
         is_active=account.is_active,
         balance=balance,
@@ -147,6 +150,35 @@ async def update_account(
     await session.commit()
     held = await _holdings(session, current_user.id, [account])
     return _to_out(account, balance, in_default[account.id], held.get(account.id))
+
+
+class AtmHistory(BaseModel):
+    count: int  # past ATM withdrawals that would move into this Cash account
+
+
+class AtmMoved(BaseModel):
+    moved: int
+    left: int
+
+
+@router.get("/{account_id}/cash/atm-history", response_model=AtmHistory)
+async def atm_history_preview(
+    account_id: uuid.UUID, current_user: User = Depends(get_active_user), session: AsyncSession = Depends(get_db)
+) -> AtmHistory:
+    try:
+        return AtmHistory(count=await atm_history.preview(session, current_user.id, account_id))
+    except atm_history.NotCashAccount as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.post("/{account_id}/cash/atm-history", response_model=AtmMoved)
+async def atm_history_convert(
+    account_id: uuid.UUID, current_user: User = Depends(get_active_user), session: AsyncSession = Depends(get_db)
+) -> AtmMoved:
+    try:
+        return AtmMoved(**await atm_history.convert(session, current_user.id, account_id))
+    except atm_history.NotCashAccount as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
 
 @router.delete("/{account_id}", status_code=status.HTTP_204_NO_CONTENT)

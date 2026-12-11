@@ -17,6 +17,7 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from sqlalchemy import DateTime, and_, case, cast, delete, exists, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.accounts import cash
 from app.ai import transaction_matcher as matcher
 from app.ai.parsing import LLM_MAX_CONFIDENCE, day_stamp
 from app.ai.service import _default_category_id
@@ -703,6 +704,7 @@ async def _set_status(session: AsyncSession, tx: Transaction, new_status: str) -
         parsed["merge"] = {**parsed["merge"], "status_after": new_status, "previous_status": new_status}
         task.parsed_result = parsed
     await session.flush()
+    await cash.recompute_for_legs(session, tx.user_id, tx.source_account_id, tx.destination_account_id)  # Cash lines follow the status
 
 
 async def _summary_of(session: AsyncSession, tx: Transaction) -> schemas.TransactionSummary:

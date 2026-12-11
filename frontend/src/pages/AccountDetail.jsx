@@ -4,6 +4,7 @@ import { deleteAccount, getAccount } from '../api/accounts.js'
 import Skeleton from '../components/ui/Skeleton.jsx'
 import { useAuth } from '../context/AuthContext.jsx'
 import AccountForm from '../components/accounts/AccountForm.jsx'
+import CashPanel from '../components/accounts/CashPanel.jsx'
 import DepositPanel from '../components/accounts/DepositPanel.jsx'
 import { accountTypeMeta } from '../components/accounts/accountTypes.js'
 import { formatDate } from '../utils/format.js'
@@ -94,6 +95,7 @@ export default function AccountDetail() {
       </div>
 
       <DepositPanel account={account} onChanged={load} />
+      <CashPanel account={account} onChanged={load} />
 
       <div className="account-actions">
         <button type="button" className="btn btn-secondary" onClick={() => setShowForm(true)}>
