@@ -234,7 +234,7 @@ export default function Sync() {
         id="mail"
         title="Old mail"
         lead="Import an exported mailbox to pick up bank and card alerts you already have."
-        reach="One .mbox file, or up to 500 .eml files, 500 MB in all. As far back as the mail goes."
+        reach="Mailbox files (Apple Mail folders too), one .zip, or up to 500 .eml files. As far back as the mail goes."
       >
         <ImportMail onChange={bump} />
       </Card>

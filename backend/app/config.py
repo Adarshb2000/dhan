@@ -80,6 +80,9 @@ class Settings(BaseSettings):
     mail_domain: str = Field(default="", alias="MAIL_DOMAIN")
     # Largest accepted raw message (default 25 MiB).
     mail_max_bytes: int = Field(default=26214400, alias="MAIL_MAX_BYTES")
+    # Old-mail import (Settings > Sync data): total upload bytes per import (default 4 GiB) and messages per import.
+    mail_import_max_bytes: int = Field(default=4 * 1024**3, alias="MAIL_IMPORT_MAX_BYTES")
+    mail_import_max_messages: int = Field(default=100_000, alias="MAIL_IMPORT_MAX_MESSAGES")
     # Public host name of the MX target; names the self-signed certificate and the SMTP greeting
     # (falls back to MAIL_DOMAIN).
     mail_mx_host: str = Field(default="", alias="MAIL_MX_HOST")

@@ -713,7 +713,7 @@ class MailImport(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     # uploading, queued, running, done, failed, cancelled
     status: Mapped[str] = mapped_column(String(10), nullable=False, default="queued")
-    kind: Mapped[str] = mapped_column(String(4), nullable=False, default="mbox", server_default=text("'mbox'"))  # mbox or eml
+    kind: Mapped[str] = mapped_column(String(4), nullable=False, default="mbox", server_default=text("'mbox'"))  # mbox, eml or zip
     file_sizes: Mapped[list] = mapped_column(JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb"))  # declared bytes per file
     total: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
     stored: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))

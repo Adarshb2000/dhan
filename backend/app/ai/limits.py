@@ -12,11 +12,23 @@ import re
 
 EMAIL_PATH = "/ai/email"
 RECEIPT_PATH = "/ai/receipt"
-MAIL_IMPORT_MAX_BYTES = 500 * 1024 * 1024  # total of the uploaded export files
 MAIL_IMPORT_CHUNK_MAX = 16 * 1024 * 1024  # one PUT /mail/imports/{id}/files/{n} body
 _MAIL_CHUNK_PATH = re.compile(r"^/mail/imports/[0-9a-fA-F-]{36}/files/\d{1,4}$")
 FOUR_MIB = 4 * 1024 * 1024
 ONE_MIB = 1024 * 1024
+
+
+def mail_import_max_bytes() -> int:
+    """Total of the uploaded export files (MAIL_IMPORT_MAX_BYTES)."""
+    from app.config import settings
+
+    return settings.mail_import_max_bytes
+
+
+def mail_import_max_messages() -> int:
+    from app.config import settings
+
+    return settings.mail_import_max_messages
 
 
 def email_body_limit() -> int:

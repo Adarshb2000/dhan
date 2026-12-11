@@ -61,9 +61,16 @@ class ImportFile(BaseModel):
 
 
 class ImportStart(BaseModel):
-    kind: Literal["mbox", "eml"]
+    kind: Literal["mbox", "eml", "zip"]
     files: list[ImportFile]
     total_bytes: int
+
+
+class ImportLimitsOut(BaseModel):
+    max_bytes: int
+    max_messages: int
+    max_mbox_files: int
+    max_eml_files: int
 
 
 class ChunkOut(BaseModel):

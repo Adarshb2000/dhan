@@ -179,12 +179,13 @@ async def test_bad_declarations_are_422_and_leave_nothing(client, session, maker
     u = await new_user(client, session)
     h = u["headers"]
     for kind, sizes, total in (
-        ("mbox", [5, 5], 10),
+        ("mbox", [5, 5], 11),
         ("mbox", [], 0),
         ("eml", [0], 0),
         ("eml", [1] * 501, 501),
         ("eml", [5, 5], 11),
-        ("zip", [5], 5),
+        ("zip", [5, 5], 10),
+        ("mbox", [1] * 51, 51),
     ):
         resp = await start(client, h, kind, sizes, total)
         assert resp.status_code == 422, (kind, sizes, resp.status_code)
@@ -193,7 +194,7 @@ async def test_bad_declarations_are_422_and_leave_nothing(client, session, maker
 
 async def test_size_cap_is_413_at_the_declaration(client, session, maker, mail_on, monkeypatch):
     u = await new_user(client, session)
-    monkeypatch.setattr(limits, "MAIL_IMPORT_MAX_BYTES", 3000)
+    monkeypatch.setattr(settings, "mail_import_max_bytes", 3000)
     assert (await start(client, u["headers"], "eml", [2000, 1500])).status_code == 413
     assert (await client.get("/mail/imports", headers=u["headers"])).json() == []
     assert (await start(client, u["headers"], "eml", [2000, 1000])).status_code == 201
@@ -306,7 +307,7 @@ async def test_idle_uploads_are_swept_after_24_hours(client, session, maker, mai
 async def test_folders_without_a_row_are_swept(client, session, maker, mail_on):
     ghost = Path(mail_on) / "mail-imports" / str(uuid.uuid4()) / str(uuid.uuid4())
     ghost.mkdir(parents=True)
-    (ghost / "mail.mbox").write_bytes(b"x")
+    (ghost / "mail-0000.mbox").write_bytes(b"x")
     await importer.sweep_files(maker)
     assert not ghost.exists() and not ghost.parent.exists()
 
@@ -480,13 +481,13 @@ async def test_unstorable_message_is_skipped_as_unreadable(client, session, make
 
 async def test_message_cap_counts_the_rest_as_skipped(client, session, maker, mail_on, monkeypatch):
     u = await new_user(client, session)
-    monkeypatch.setattr(importer, "MAX_MESSAGES", 4)
+    monkeypatch.setattr(settings, "mail_import_max_messages", 4)
     raws = [mail_dated(None) for _ in range(7)]
     resp = await post_import(client, u["headers"], mbox_files(mbox_bytes(mail_on, raws)))
     await run_jobs(maker)
     done = await get_import(client, u["headers"], resp.json()["id"])
     assert (done["status"], done["total"], done["stored"], done["skipped"]) == ("done", 7, 4, 3)
-    assert done["skipped_reasons"] == {importer.REASON_LIMIT: 3}
+    assert done["skipped_reasons"] == {importer.reason_limit(): 3}
     assert files_left(mail_on) == []
 
 

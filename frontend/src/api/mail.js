@@ -49,14 +49,38 @@ export async function deleteAllMail() {
 // Import old mail. The export is sent in chunks (a proxy in front of paisa limits one request to about 25 MB):
 // declare the files, PUT each file in pieces, then complete. A piece that fails (network, 5xx) is tried again
 // up to 3 times; a 409 says how many bytes the server really has, and the upload carries on from there.
-export const IMPORT_MAX_BYTES = 500 * 1024 * 1024
 export const CHUNK_BYTES = 8 * 1024 * 1024
 const ATTEMPTS = 3
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
+// What one import may hold (max_bytes, max_messages, max_mbox_files, max_eml_files), from the server.
+export async function getMailImportLimits() {
+  const { data } = await api.get('/mail/imports/limits')
+  return data
+}
+
+const lower = (f) => f.name.toLowerCase()
+export const isMbox = (f) => lower(f) === 'mbox' || lower(f).endsWith('.mbox')
+export const isZip = (f) => lower(f).endsWith('.zip')
+export const isEml = (f) => lower(f).endsWith('.eml')
+
+// 'mbox' | 'zip' | 'eml' when every file is of that kind, else null.
 export function importKind(files) {
-  return files.length === 1 && files[0].name.toLowerCase().endsWith('.mbox') ? 'mbox' : 'eml'
+  if (files.length === 0) return null
+  if (files.every(isMbox)) return 'mbox'
+  if (files.every(isZip)) return 'zip'
+  if (files.every(isEml)) return 'eml'
+  return null
+}
+
+// From a picked folder tree (an Apple Mail export, or a folder of .eml files): every file named mbox or ending
+// .mbox, else every .eml. Table of contents, Info.plist, dot files and anything else are left out.
+export function filesFromFolder(files) {
+  // An empty mailbox (Apple Mail writes one for a mailbox that only holds sub-mailboxes) has nothing to import.
+  const usable = files.filter((f) => !lower(f).startsWith('.') && f.size > 0)
+  const boxes = usable.filter(isMbox)
+  return boxes.length > 0 ? boxes : usable.filter(isEml)
 }
 
 export async function startMailImport(files) {

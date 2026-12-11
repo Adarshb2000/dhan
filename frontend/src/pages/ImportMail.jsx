@@ -1,13 +1,25 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { cancelMailImport, IMPORT_MAX_BYTES, listMailImports, sendMailImportFiles, startMailImport } from '../api/mail.js'
+import {
+  cancelMailImport,
+  filesFromFolder,
+  getMailImportLimits,
+  importKind,
+  isEml,
+  isMbox,
+  isZip,
+  listMailImports,
+  sendMailImportFiles,
+  startMailImport,
+} from '../api/mail.js'
 import { useToast } from '../context/ToastContext.jsx'
 import { formatWhen } from '../mail/format.js'
 import '../components/mail/Inbox.css'
 import '../components/upload/Upload.css'
 
 const POLL_MS = 5000
-const MAX_EML = 500
+const DEFAULT_LIMITS = { max_mbox_files: 50, max_eml_files: 500 }
+const APPLE_HELP = 'Apple Mail: choose the exported folder, or the file named mbox inside it.'
 const ACTIVE = ['queued', 'running']
 const STATUS_TEXT = {
   uploading: 'Upload not finished',
@@ -28,16 +40,44 @@ function detail(err, fallback) {
   return typeof d === 'string' ? d : fallback
 }
 
-// Checks the chosen files before sending: one .mbox, or up to 500 .eml files. Returns an error text or ''.
-export function checkFiles(files) {
+export function formatSize(bytes) {
+  return bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(2)} GB` : `${(bytes / 1024 ** 2).toFixed(1)} MB`
+}
+
+// Apple Mail writes a folder holding `mbox` and `table_of_contents`. A table of contents, a message file (.emlx)
+// or an empty .mbox (a folder the browser passed as a file) means the folder was picked the wrong way.
+function looksLikeAppleMail(file) {
+  const name = file.name.toLowerCase()
+  return name === 'table_of_contents' || name.endsWith('.emlx') || (name.endsWith('.mbox') && file.size === 0)
+}
+
+// Checks the chosen files before sending: several .mbox files (or files named mbox), one .zip, or .eml files.
+// `limits` comes from the server (null until loaded: the size is then left to the server). Returns an error text or ''.
+export function checkFiles(files, limits = null) {
   if (files.length === 0) return ''
-  if (files.reduce((sum, f) => sum + f.size, 0) > IMPORT_MAX_BYTES) return 'The files add up to more than 500 MB. Export fewer mails.'
-  const names = files.map((f) => f.name.toLowerCase())
-  if (files.length === 1 && names[0].endsWith('.mbox')) return ''
-  if (names.every((n) => n.endsWith('.eml'))) {
-    return files.length > MAX_EML ? `Choose up to ${MAX_EML} .eml files at a time.` : ''
+  const lim = { ...DEFAULT_LIMITS, ...(limits || {}) }
+  if (files.some(looksLikeAppleMail)) return APPLE_HELP
+  const empty = files.find((f) => f.size === 0)
+  if (empty) return `${empty.name} is empty: leave it out.`
+  const kind = importKind(files)
+  if (kind === null) {
+    const known = files.every((f) => isMbox(f) || isZip(f) || isEml(f))
+    return known
+      ? 'Choose only one kind: .mbox files, one .zip, or .eml files.'
+      : 'These are not mail exports. Choose .mbox files (or a file named mbox), one .zip, or .eml files.'
   }
-  return 'Choose one .mbox file, or up to 500 .eml files.'
+  const total = files.reduce((sum, f) => sum + f.size, 0)
+  if (lim.max_bytes && total > lim.max_bytes) {
+    return `The files add up to ${formatSize(total)}; the limit is ${formatSize(lim.max_bytes)}.`
+  }
+  if (kind === 'mbox' && files.length > lim.max_mbox_files) {
+    return `Choose up to ${lim.max_mbox_files} mailbox files at a time (you chose ${files.length}).`
+  }
+  if (kind === 'eml' && files.length > lim.max_eml_files) {
+    return `Choose up to ${lim.max_eml_files} .eml files at a time (you chose ${files.length}).`
+  }
+  if (kind === 'zip' && files.length > 1) return `Choose one .zip file at a time (you chose ${files.length}).`
+  return ''
 }
 
 function Counters({ imp }) {
@@ -76,6 +116,8 @@ export default function ImportMail({ onChange }) {
   const [confirmResume, setConfirmResume] = useState(null)
   const inFlight = useRef(null)
   const input = useRef(null)
+  const folderInput = useRef(null)
+  const [limits, setLimits] = useState(null)
 
   // One load at a time; a newer request aborts the one still in flight.
   const load = useCallback(async (signal) => {
@@ -99,6 +141,9 @@ export default function ImportMail({ onChange }) {
 
   useEffect(() => {
     load()
+    getMailImportLimits()
+      .then(setLimits)
+      .catch(() => {}) // the server checks the size anyway
     return () => inFlight.current?.abort()
   }, [load])
 
@@ -142,8 +187,17 @@ export default function ImportMail({ onChange }) {
 
   function pick(e) {
     const chosen = Array.from(e.target.files || [])
+    if (folderInput.current) folderInput.current.value = ''
     setFiles(chosen)
-    setError(checkFiles(chosen))
+    setError(checkFiles(chosen, limits))
+  }
+
+  function pickFolder(e) {
+    const chosen = filesFromFolder(Array.from(e.target.files || []))
+    const picked = (e.target.files || []).length > 0
+    if (input.current) input.current.value = ''
+    setFiles(chosen)
+    setError(picked && chosen.length === 0 ? `No mail files found in that folder. ${APPLE_HELP}` : checkFiles(chosen, limits))
   }
 
   // The unfinished upload of exactly these files, if there is one.
@@ -170,6 +224,7 @@ export default function ImportMail({ onChange }) {
       await sendMailImportFiles({ id: made.id, files, have: made.uploaded_bytes, onProgress: setProgress })
       setFiles([])
       if (input.current) input.current.value = ''
+      if (folderInput.current) folderInput.current.value = ''
       await load()
       onChange?.()
     } catch (err) {
@@ -208,7 +263,7 @@ export default function ImportMail({ onChange }) {
   const uploading = progress !== null
   const unfinished = imports ? imports.some((i) => i.status === 'uploading') : false
   const blocked = working || uploading
-  const problem = checkFiles(files)
+  const problem = checkFiles(files, limits)
 
   const open = (imports || []).filter((i) => isActive(i) || i.status === 'uploading') // finished ones are under Recent imports
 
@@ -241,6 +296,19 @@ export default function ImportMail({ onChange }) {
       </details>
 
       <details className="sync-how">
+        <summary>How to export from Apple Mail</summary>
+        <ol>
+          <li>In Apple Mail, select a mailbox in the sidebar.</li>
+          <li>Choose Mailbox, then Export Mailbox, and pick a place to save it.</li>
+          <li>
+            Apple writes a folder named after the mailbox (ending <code>.mbox</code>) that holds a file called{' '}
+            <code>mbox</code>. Repeat for other mailboxes, or export them into one folder.
+          </li>
+          <li>Below, choose "Choose a folder" and pick that folder. A .zip of it works too.</li>
+        </ol>
+      </details>
+
+      <details className="sync-how">
         <summary>How to export from Outlook</summary>
         <ol>
           <li>
@@ -258,15 +326,17 @@ export default function ImportMail({ onChange }) {
 
       <div className="sync-field">
         <label htmlFor="sync-mail-files">Mail export files</label>
-        <input
-          id="sync-mail-files"
-          ref={input}
-          type="file"
-          multiple
-          accept=".mbox,.eml"
-          onChange={pick}
-          disabled={blocked}
-        />
+        <input id="sync-mail-files" ref={input} type="file" multiple onChange={pick} disabled={blocked} />
+        <input ref={folderInput} type="file" webkitdirectory="" multiple hidden onChange={pickFolder} disabled={blocked} />
+        <div className="sync-actions">
+          <button type="button" className="btn btn-secondary" onClick={() => folderInput.current?.click()} disabled={blocked}>
+            Choose a folder
+          </button>
+        </div>
+        <p className="sync-hint">
+          Apple Mail: Mailbox, then Export Mailbox. Then choose the exported folder. Or choose .mbox files, one .zip, or
+          .eml files.
+        </p>
         {files.length > 0 && !problem && (
           <p className="sync-hint">{files.length === 1 ? files[0].name : `${files.length} files chosen`}</p>
         )}

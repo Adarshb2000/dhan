@@ -1,4 +1,4 @@
-"""Import old mail from an uploaded export (an .mbox file, or up to 500 .eml files).
+"""Import old mail from an uploaded export (up to 50 .mbox files, one .zip of them, or up to 500 .eml files).
 
 The upload endpoint stores the files and a ``mail_imports`` row; the ai-worker runs the job (see
 run_pending). Every message goes through ``service.store_raw`` exactly like forwarded mail: sealed to
@@ -8,12 +8,16 @@ Nothing here logs mail content, addresses, subjects or file names.
 """
 
 import asyncio
+import bisect
+import errno
 import fcntl
 import logging
 import mailbox
 import os
 import shutil
 import uuid
+import zipfile
+import zlib
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -21,6 +25,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.ai import duplicates as dup
+from app.ai import limits
 from app.ai.service import InvalidAttachment, StorageFull
 from app.config import settings
 from app.mail import service
@@ -28,14 +33,24 @@ from app.models import AITask, MailAlias, MailImport, User
 
 logger = logging.getLogger("ai-worker.mail-import")
 
-MAX_MESSAGES = 20_000
 FLUSH_EVERY = 25
-MBOX_NAME = "mail.mbox"
+ZIP_NAME = "upload.zip"
+UNPACKED_MARKER = ".unpacked"  # written last, so an interrupted unpack is redone
+MAX_MBOX_FILES = 50
+MAX_ZIP_MAILBOXES = 1000
+MAX_RATIO = 500  # unpacked bytes per packed byte of one zip member
+ZIP_ENTRY_SLACK = 2000  # entries beyond the message limit that a zip may hold (folders, table_of_contents, ...)
+UNPACK_BLOCK = 1024 * 1024
 STALE_AFTER = timedelta(minutes=10)  # a running import not touched for this long is requeued (idle sweep)
 
 REASON_TOO_LARGE = "Larger than the mail size limit"
 REASON_UNREADABLE = "Could not be read"
-REASON_LIMIT = "Over the 20,000 message limit"
+
+
+def reason_limit() -> str:
+    return f"Over the message limit of {limits.mail_import_max_messages():,} (MAIL_IMPORT_MAX_MESSAGES)"
+
+
 ACTIVE = ("queued", "running")
 PENDING = ("uploading",) + ACTIVE  # an import that still counts as "the one import at a time"
 UPLOAD_IDLE = timedelta(hours=24)
@@ -75,11 +90,35 @@ class ImportBusy(MailImportError):
 
 
 class BadUpload(MailImportError):
-    """The files are not one .mbox or up to 500 .eml, or the upload does not match what was declared (422)."""
+    """The files are not up to 50 .mbox, one .zip or up to 500 .eml, or the upload does not match what was
+    declared (422). ``reason`` is shown to the user."""
+
+    def __init__(self, reason: str = "The upload does not match what was declared") -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
 class UploadTooLarge(MailImportError):
-    """Over the total size cap, or a chunk past the declared file size (413)."""
+    """Over the total size cap, or a chunk past the declared file size (413). ``total`` and ``limit`` are
+    set when the declared total is over the cap."""
+
+    def __init__(self, total: int | None = None, limit: int | None = None) -> None:
+        super().__init__(total, limit)
+        self.total = total
+        self.limit = limit
+
+
+class NotEnoughDisk(MailImportError):
+    """Free disk space is under what the import needs (507): twice the declared size, or for a zip the smaller of
+    the zip plus the byte limit and three times the zip. ``needed`` is that amount in bytes."""
+
+    def __init__(self, needed: int) -> None:
+        super().__init__(needed)
+        self.needed = needed
+
+
+class ZipRefused(MailImportError):
+    """The zip cannot be imported; the text is shown to the user as the import's error."""
 
 
 class NotCancellable(MailImportError):
@@ -112,7 +151,12 @@ def _private_dir(path: Path) -> None:
 
 
 def _file_path(user_id: uuid.UUID, import_id: uuid.UUID, kind: str, n: int) -> Path:
-    return import_dir(user_id, import_id) / (MBOX_NAME if kind == "mbox" else f"{n:04d}.eml")
+    name = {"mbox": f"mail-{n:04d}.mbox", "zip": ZIP_NAME}.get(kind) or f"{n:04d}.eml"
+    return import_dir(user_id, import_id) / name
+
+
+def fmt_bytes(n: int) -> str:
+    return f"{n / 1024**3:.2f} GB" if n >= 1024**3 else f"{n / 1024**2:.1f} MB"
 
 
 def uploaded_bytes(row: MailImport) -> list[int] | None:
@@ -135,17 +179,28 @@ async def _pending_import(session: AsyncSession, user_id: uuid.UUID) -> MailImpo
 
 
 async def start_import(session: AsyncSession, user: User, kind: str, sizes: list[int], total_bytes: int, max_bytes: int) -> MailImport:
-    """Declare an upload: one .mbox, or up to 500 .eml files, with their sizes. Commits. No bytes yet."""
+    """Declare an upload: up to 50 .mbox files, one .zip, or up to 500 .eml files, with their sizes. Commits.
+    No bytes yet."""
     if user.mail_public_key is None or user.mail_key_id is None:
         raise NoMailKey()
-    if kind not in ("mbox", "eml"):
-        raise BadUpload()
+    if kind not in ("mbox", "eml", "zip"):
+        raise BadUpload("Choose .mbox files, one .zip, or .eml files")
     if not sizes or any(n <= 0 for n in sizes) or sum(sizes) != total_bytes:
         raise BadUpload()
-    if (kind == "mbox" and len(sizes) != 1) or len(sizes) > MAX_EML_FILES:
-        raise BadUpload()
+    if kind == "mbox" and len(sizes) > MAX_MBOX_FILES:
+        raise BadUpload(f"Choose up to {MAX_MBOX_FILES} .mbox files at a time (you chose {len(sizes)})")
+    if kind == "eml" and len(sizes) > MAX_EML_FILES:
+        raise BadUpload(f"Choose up to {MAX_EML_FILES} .eml files at a time (you chose {len(sizes)})")
+    if kind == "zip" and len(sizes) != 1:
+        raise BadUpload("Choose one .zip file at a time")
     if total_bytes > max_bytes:
-        raise UploadTooLarge()
+        raise UploadTooLarge(total_bytes, max_bytes)
+    # An mbox/eml upload is stored once and read in place: twice its size leaves room. A zip is stored and then
+    # unpacked next to itself, and the unpack is capped at the byte limit: its own size plus that limit, but
+    # at most three times its size (mail packs about 3 to 5 to 1, and the unpack check covers the rest).
+    needed = min(total_bytes + max_bytes, 3 * total_bytes) if kind == "zip" else 2 * total_bytes
+    if await asyncio.to_thread(_free_bytes) < needed:
+        raise NotEnoughDisk(needed)
     await session.execute(select(User.id).where(User.id == user.id).with_for_update())  # one import at a time
     if await _pending_import(session, user.id) is not None:
         await session.rollback()
@@ -164,6 +219,14 @@ async def start_import(session: AsyncSession, user: User, kind: str, sizes: list
         await session.commit()
         raise
     return row
+
+
+def _free_bytes() -> int:
+    """Blocking. Free bytes where the import files go (the nearest folder that exists)."""
+    path = Path(settings.data_dir)
+    while not path.exists() and path != path.parent:
+        path = path.parent
+    return shutil.disk_usage(path).free
 
 
 def _append(path: Path, offset: int, data: bytes) -> int:
@@ -267,33 +330,66 @@ def _iter_files(directory: Path) -> list[Path]:
     return sorted(p for p in directory.iterdir() if p.is_file() and p.suffix == ".eml")
 
 
+def _iter_mboxes(directory: Path) -> list[Path]:
+    return sorted(p for p in directory.iterdir() if p.is_file() and p.suffix == ".mbox")
+
+
 class _Source:
-    """The messages of one import, read one at a time. ``count`` is the number of messages; ``read(i)``
-    returns the raw bytes of message i, or None when it is larger than the limit."""
+    """The messages of one import, read one at a time. ``count`` is the number of messages (all mbox files in
+    order, or all .eml files); ``read(i)`` returns the raw bytes of message i by its global position, or None
+    when it is larger than the limit.
+
+    Only one mbox file is open at a time (a zip can hold hundreds of mailboxes, and the process has a limited
+    number of file descriptors): each file is opened once to list its messages, then closed; ``read`` opens the
+    file a message is in and keeps it until a message from another file is asked for."""
 
     def __init__(self, directory: Path) -> None:
-        self.mbox: mailbox.mbox | None = None
+        self.paths: list[Path] = []
+        self.keys: list[list] = []
+        self.tocs: list[dict] = []  # key -> (start, stop) per box, so a reopened box is not scanned again
+        self.starts: list[int] = []  # global index of each box's first message
         self.files: list[Path] = []
-        self.keys: list = []
-        mbox_path = directory / MBOX_NAME
-        if mbox_path.is_file():
-            self.mbox = mailbox.mbox(str(mbox_path), create=False)
-            self.keys = list(self.mbox.iterkeys())  # offsets only; no message is loaded
-        else:
+        self._count = 0
+        self._open: tuple[int, mailbox.mbox] | None = None
+        for path in _iter_mboxes(directory):
+            box = mailbox.mbox(str(path), create=False)
+            try:
+                keys = list(box.iterkeys())  # offsets only; no message is loaded
+                toc = dict(getattr(box, "_toc", None) or {})
+            finally:
+                box.close()
+            self.paths.append(path)
+            self.starts.append(self._count)
+            self.keys.append(keys)
+            self.tocs.append(toc)
+            self._count += len(keys)
+        if not self.paths:
             self.files = _iter_files(directory)
+            self._count = len(self.files)
 
     @property
     def count(self) -> int:
-        return len(self.keys) if self.mbox is not None else len(self.files)
+        return self._count
+
+    def _box(self, b: int) -> mailbox.mbox:
+        if self._open is not None and self._open[0] == b:
+            return self._open[1]
+        self.close()
+        box = mailbox.mbox(str(self.paths[b]), create=False)
+        if self.tocs[b]:
+            box._toc = self.tocs[b]  # already known: skip scanning the file again
+        self._open = (b, box)
+        return box
 
     def read(self, index: int) -> bytes | None:
         limit = settings.mail_max_bytes
-        if self.mbox is not None:
-            key = self.keys[index]
-            span = getattr(self.mbox, "_toc", {}).get(key)
+        if self.paths:
+            b = bisect.bisect_right(self.starts, index) - 1
+            key = self.keys[b][index - self.starts[b]]
+            span = self.tocs[b].get(key)
             if span is not None and span[1] - span[0] > limit * 2:  # cheap check before reading it
                 return None
-            raw = self.mbox.get_bytes(key)
+            raw = self._box(b).get_bytes(key)
         else:
             path = self.files[index]
             if path.stat().st_size > limit:
@@ -302,8 +398,122 @@ class _Source:
         return raw if len(raw) <= limit else None
 
     def close(self) -> None:
-        if self.mbox is not None:
-            self.mbox.close()
+        if self._open is not None:
+            _, box = self._open
+            self._open = None
+            box.close()
+
+
+# --------------------------------------------------------------------------- unpacking a zip
+
+
+def _member_kind(name: str) -> str | None:
+    """'mbox' or 'eml' for a member worth importing, else None. Only the last path part is looked at, so
+    ``X.mbox/mbox`` (an Apple Mail export) counts; dot files and macOS ``__MACOSX`` entries do not."""
+    parts = name.replace("\\", "/").split("/")
+    base = parts[-1].lower()
+    if not base or base.startswith(".") or "__macosx" in (p.lower() for p in parts[:-1]):
+        return None
+    if base == "mbox" or base.endswith(".mbox"):
+        return "mbox"
+    return "eml" if base.endswith(".eml") else None
+
+
+def _fsync_dir(directory: Path) -> None:
+    fd = os.open(directory, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _unpack_zip(directory: Path, max_bytes: int) -> None:
+    """Blocking. Unpack the usable members of ``upload.zip`` into ``directory`` under generated names, write
+    the marker (after the files are on disk), then delete the zip. Raises ZipRefused with a plain reason.
+    Nothing is written under a name taken from the zip. A crash after the marker leaves the zip behind; the
+    job deletes it on resume (``finish_unpack``)."""
+    zip_path = directory / ZIP_NAME
+    for leftover in directory.iterdir():  # a half-finished earlier unpack
+        if leftover.name != ZIP_NAME:
+            leftover.unlink()
+    max_messages = limits.mail_import_max_messages()
+    try:
+        archive = zipfile.ZipFile(zip_path)
+    except (zipfile.BadZipFile, OSError):
+        raise ZipRefused("The zip could not be read") from None
+    with archive:
+        entries = archive.infolist()
+        if len(entries) > max_messages + ZIP_ENTRY_SLACK:
+            raise ZipRefused(f"The zip holds more than {max_messages + ZIP_ENTRY_SLACK:,} files")
+        found = [(i, k) for i in entries if not i.is_dir() and (k := _member_kind(i.filename))]
+        kind = "mbox" if any(k == "mbox" for _, k in found) else "eml"
+        members = [i for i, k in found if k == kind]
+        if not members:
+            raise ZipRefused("The zip holds no mailbox (.mbox) or .eml files")
+        if kind == "mbox" and len(members) > MAX_ZIP_MAILBOXES:
+            raise ZipRefused(f"The zip holds more than {MAX_ZIP_MAILBOXES} mailboxes")
+        if kind == "eml" and len(members) > max_messages:
+            raise ZipRefused(f"The zip holds more than {max_messages:,} .eml files")
+        if any(i.flag_bits & 0x1 for i in members):
+            raise ZipRefused("The zip is password protected")
+        if sum(i.file_size for i in members) > max_bytes:
+            raise ZipRefused("The zip holds more than the import limit (MAIL_IMPORT_MAX_BYTES)")
+        total = 0
+        try:
+            for n, info in enumerate(members):
+                target = directory / (f"mail-{n:04d}.mbox" if kind == "mbox" else f"{n:06d}.eml")
+                written = 0
+                with archive.open(info) as src:
+                    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                    with os.fdopen(fd, "wb") as dst:
+                        while block := src.read(UNPACK_BLOCK):
+                            written += len(block)
+                            total += len(block)
+                            if total > max_bytes:
+                                raise ZipRefused("The zip holds more than the import limit (MAIL_IMPORT_MAX_BYTES)")
+                            if written > MAX_RATIO * max(info.compress_size, 1):
+                                raise ZipRefused("The zip is packed far tighter than mail normally is, so it is refused")
+                            dst.write(block)
+                        dst.flush()
+                        os.fsync(dst.fileno())
+            _fsync_dir(directory)
+        except ZipRefused:
+            raise
+        except NotImplementedError:
+            raise ZipRefused("The zip uses a packing method paisa cannot read") from None
+        except OSError as exc:
+            if exc.errno == errno.ENOSPC:
+                raise ZipRefused("Not enough free disk space to unpack the zip") from None
+            raise ZipRefused("The zip could not be read") from None
+        except (zipfile.BadZipFile, RuntimeError, EOFError, zlib.error):
+            raise ZipRefused("The zip could not be read") from None
+    # The marker first (and on disk), then the zip goes: a crash between the two leaves both, and the
+    # next run only deletes the zip. The other order would lose the import.
+    try:
+        marker = directory / UNPACKED_MARKER
+        fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        _fsync_dir(directory)
+    except OSError as exc:
+        if exc.errno == errno.ENOSPC:
+            raise ZipRefused("Not enough free disk space to unpack the zip") from None
+        raise
+    zip_path.unlink(missing_ok=True)
+
+
+def prepare_zip(directory: Path, max_bytes: int) -> None:
+    """Blocking. Make a zip import ready to read: unpack it unless that is already done; when it is done,
+    only remove a zip that a crash left behind. Raises ZipRefused (or FileNotFoundError when nothing is left)."""
+    zip_path = directory / ZIP_NAME
+    if (directory / UNPACKED_MARKER).exists():
+        zip_path.unlink(missing_ok=True)
+        return
+    if not zip_path.exists():
+        raise FileNotFoundError
+    _unpack_zip(directory, max_bytes)
 
 
 # --------------------------------------------------------------------------- the job
@@ -412,6 +622,13 @@ async def process_import(session_maker: async_sessionmaker[AsyncSession], imp_id
                 return await _finish(session_maker, imp_id, user_id, "failed", REASON_NO_KEY)
             if not directory.is_dir():
                 return await _finish(session_maker, imp_id, user_id, "failed", "The uploaded files are gone")
+            if row.kind == "zip":
+                try:
+                    await asyncio.to_thread(prepare_zip, directory, limits.mail_import_max_bytes())
+                except ZipRefused as exc:
+                    return await _finish(session_maker, imp_id, user_id, "failed", str(exc))
+                except FileNotFoundError:
+                    return await _finish(session_maker, imp_id, user_id, "failed", "The uploaded files are gone")
             source = await asyncio.to_thread(_Source, directory)
             total = source.count
             await _flush(session, imp_id, c, start, total)
@@ -421,11 +638,12 @@ async def process_import(session_maker: async_sessionmaker[AsyncSession], imp_id
                 c["reasons"][reason] = c["reasons"].get(reason, 0) + 1
 
             done = start
+            max_messages = limits.mail_import_max_messages()
             for index in range(start, total):
-                if index >= MAX_MESSAGES:  # everything past the cap is counted, not read
+                if index >= max_messages:  # everything past the cap is counted, not read
                     over = total - index
                     c["skipped"] += over
-                    c["reasons"][REASON_LIMIT] = c["reasons"].get(REASON_LIMIT, 0) + over
+                    c["reasons"][reason_limit()] = c["reasons"].get(reason_limit(), 0) + over
                     done = total
                     break
                 try:

@@ -25,9 +25,13 @@ On the Connect email page choose Get a new address. The old one stops working at
 
 Forwarding only catches new mail. To bring in mail you already have, export it and upload it on the **Inbox**, **Import old mail** page. Each mail goes through the same reading as forwarded mail and shows up in Processing. Mail is stored sealed, like forwarded mail, and mail you already have (same Message-ID) is skipped. An imported message keeps its own date. The import can take a while and keeps going if you leave the page.
 
-Limits: up to 500 MB and 20,000 messages per import, one import at a time for every user of the server. The page sends the files in pieces of 8 MB, so the proxy's 25 MB request limit is no problem, and an upload that is cut off can be continued by choosing the same files again. An upload left unfinished for 24 hours is dropped.
+Limits: by default up to 4 GiB (`MAIL_IMPORT_MAX_BYTES`) and 100,000 messages (`MAIL_IMPORT_MAX_MESSAGES`) per import, in up to 50 `.mbox` files, one `.zip`, or 500 `.eml` files, one import at a time for every user of the server. The page sends the files in pieces of 8 MB, so the proxy's 25 MB request limit is no problem, and an upload that is cut off can be continued by choosing the same files again. An upload left unfinished for 24 hours is dropped.
 
 Import old mail **before** importing bank statements for the same period. Statement import skips rows already captured from mail, but mail import does not check statement rows.
+
+### Apple Mail
+
+In Apple Mail choose Mailbox, then Export Mailbox, and pick a folder. Apple writes a folder named after the mailbox (ending `.mbox`) holding a file called `mbox`. On the import page choose "Choose a folder" and pick that folder (or the folder holding several exported mailboxes). A `.zip` of the folder works too. The file `table_of_contents` is ignored. The server needs free disk space of about twice the upload size.
 
 ### Gmail
 

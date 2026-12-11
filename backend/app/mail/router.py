@@ -16,7 +16,7 @@ from app.database import get_db
 from app.dependencies import get_active_user
 from app.ai import limits
 from app.mail import importer, keys, service
-from app.mail.schemas import AddressOut, CursorOut, ChunkOut, DeleteAllRequest, ImportOut, ImportStart, MessageOut, MessagePage, OutcomeOut, RawOut
+from app.mail.schemas import AddressOut, CursorOut, ChunkOut, DeleteAllRequest, ImportLimitsOut, ImportOut, ImportStart, MessageOut, MessagePage, OutcomeOut, RawOut
 from app.models import User
 
 logger = logging.getLogger(__name__)
@@ -150,28 +150,46 @@ def _import_out(row) -> ImportOut:
     return out
 
 
+@router.get("/imports/limits", response_model=ImportLimitsOut)
+async def import_limits(user: User = Depends(get_active_user)) -> ImportLimitsOut:
+    """What one import may hold, for the page to check the chosen files before sending."""
+    return ImportLimitsOut(
+        max_bytes=limits.mail_import_max_bytes(),
+        max_messages=limits.mail_import_max_messages(),
+        max_mbox_files=importer.MAX_MBOX_FILES,
+        max_eml_files=importer.MAX_EML_FILES,
+    )
+
+
 @router.post("/imports", response_model=ImportOut, status_code=status.HTTP_201_CREATED)
 async def start_import(
     data: ImportStart, user: User = Depends(get_active_user), session: AsyncSession = Depends(get_db)
 ) -> ImportOut:
-    """Declare an upload (one .mbox, or up to 500 .eml files, with their sizes). The files follow in chunks
+    """Declare an upload (up to 50 .mbox files, one .zip, or up to 500 .eml files, with their sizes). The files follow in chunks
     (PUT .../files/{n}) and POST .../complete queues the job."""
     if not service.mail_enabled():
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Mail is not enabled")
     try:
         row = await importer.start_import(
-            session, user, data.kind, [f.size for f in data.files], data.total_bytes, limits.MAIL_IMPORT_MAX_BYTES
+            session, user, data.kind, [f.size for f in data.files], data.total_bytes, limits.mail_import_max_bytes()
         )
     except importer.NoMailKey:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Open Inbox, Connect email first") from None
     except importer.ImportBusy:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="An import is already running") from None
-    except importer.BadUpload:
+    except importer.BadUpload as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=exc.reason) from None
+    except importer.NotEnoughDisk as exc:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Choose one .mbox file, or up to 500 .eml files"
+            status_code=status.HTTP_507_INSUFFICIENT_STORAGE,
+            detail=f"Not enough free disk space: the import needs about {importer.fmt_bytes(exc.needed)} free",
         ) from None
-    except importer.UploadTooLarge:
-        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="The files are too large") from None
+    except importer.UploadTooLarge as exc:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=f"The files add up to {importer.fmt_bytes(exc.total or 0)}; the limit is "
+            f"{importer.fmt_bytes(exc.limit or 0)} (MAIL_IMPORT_MAX_BYTES)",
+        ) from None
     return _import_out(row)
 
 
