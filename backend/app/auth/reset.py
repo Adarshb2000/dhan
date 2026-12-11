@@ -2,7 +2,7 @@
 
 Deleted: transactions (with their components, tags links and splits), transaction evidence, transfer suggestions,
 remembered duplicate pairs, AI tasks (with their receipts), Review items, statement imports, mail import jobs,
-Inbox messages, holdings and holding imports, budgets, casino sessions, fixed deposits and the deposit accounts
+Inbox messages, remembered statement columns, holdings and holding imports, budgets, casino sessions, fixed deposits and the deposit accounts
 made for them.
 Kept: the user, sessions and credentials, accounts (opening balances are kept as entered; balances are computed),
 categories, tags (there is no table of taught merchant rules: what a merchant maps to is learned from the
@@ -43,6 +43,7 @@ from app.models import (
     MailImport,
     Receipt,
     StatementImport,
+    StatementLayout,
     Transaction,
     TransactionEvidence,
     TransferSuggestion,
@@ -65,6 +66,7 @@ RESET_MODELS: tuple[type, ...] = (
     InboxMessage,
     AITask,
     StatementImport,
+    StatementLayout,
     MailImport,
     Holding,
     HoldingImport,

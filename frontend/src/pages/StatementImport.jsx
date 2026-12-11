@@ -4,81 +4,11 @@ import * as api from '../api/statements.js'
 import Skeleton from '../components/ui/Skeleton.jsx'
 import { useToast } from '../context/ToastContext.jsx'
 import { useReviewCount } from '../context/ReviewCountContext.jsx'
+import ColumnEditor from '../components/statements/ColumnEditor.jsx'
+import RowsTable from '../components/statements/RowsTable.jsx'
+import { detail, skippedLabel } from '../components/statements/helpers.js'
 import { formatDate } from '../utils/format.js'
-import { formatMoney } from '../utils/money.js'
 import '../components/statements/Statements.css'
-
-const FIELDS = [
-  { key: 'date', label: 'Date', required: true },
-  { key: 'description', label: 'Description' },
-  { key: 'reference', label: 'Reference' },
-  { key: 'debit', label: 'Money out (debit)' },
-  { key: 'credit', label: 'Money in (credit)' },
-  { key: 'amount', label: 'Amount (one column)' },
-  { key: 'type', label: 'Dr / Cr column' },
-  { key: 'balance', label: 'Balance' },
-]
-
-function detail(err, fallback) {
-  const d = err.response?.data?.detail
-  return typeof d === 'string' ? d : fallback
-}
-
-function toDraft(mapping) {
-  return Object.fromEntries(Object.entries(mapping).map(([k, v]) => [k, v === null || v === undefined ? '' : String(v)]))
-}
-
-// unsigned_as is "debit" or "credit"; every other field is a number.
-function fromDraft(draft) {
-  return Object.fromEntries(
-    Object.entries(draft).map(([k, v]) => [k, v === '' ? null : k === 'unsigned_as' ? v : Number(v)]),
-  )
-}
-
-function RowsTable({ rows }) {
-  return (
-    <div className="statement-table-wrap" tabIndex={0} role="region" aria-label="Statement rows">
-      <table className="statement-table">
-        <thead>
-          <tr>
-            <th>Date</th>
-            <th>Description</th>
-            <th className="statement-table__num">Amount</th>
-            <th>Status</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((r) => (
-            <tr key={r.line} className={r.state === 'duplicate' ? 'statement-table__dup' : undefined}>
-              <td className="statement-table__date">{formatDate(r.date)}</td>
-              <td className="statement-table__desc">
-                {r.description}
-                {r.low_confidence && (
-                  <span className="statement-table__low"> Read by the model, please check</span>
-                )}
-              </td>
-              <td className={`amount statement-table__num statement-table__amount statement-table__${r.direction}`}>
-                {r.direction === 'debit' ? '-' : '+'}
-                {formatMoney(r.amount)}
-              </td>
-              <td className="statement-table__status">
-                {r.state === 'duplicate' && r.duplicate_of ? (
-                  <Link to={`/transactions/${r.duplicate_of}`}>Already there</Link>
-                ) : r.state === 'duplicate' ? (
-                  'Already there'
-                ) : r.state === 'added' ? (
-                  'Added'
-                ) : (
-                  'New'
-                )}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  )
-}
 
 // Preview of an uploaded statement: the mapping as dropdowns, the first rows, the counts, Import and Cancel.
 export default function StatementImport() {
@@ -87,18 +17,15 @@ export default function StatementImport() {
   const toast = useToast()
   const { refresh } = useReviewCount()
   const [imp, setImp] = useState(null)
-  const [draft, setDraft] = useState(null)
+  const [dirty, setDirty] = useState(false)
   const [loadError, setLoadError] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
-  const [showMapping, setShowMapping] = useState(false)
+  const [openColumns, setOpenColumns] = useState(false)
   const [showDuplicates, setShowDuplicates] = useState(false)
   const processing = imp?.status === 'processing'
 
-  const show = useCallback((data) => {
-    setImp(data)
-    setDraft(toDraft(data.mapping))
-  }, [])
+  const show = useCallback((data) => setImp(data), [])
 
   // Pages read by the model take a while: look again until they are all done. A hidden tab waits, and looks
   // again as soon as it is shown.
@@ -121,7 +48,7 @@ export default function StatementImport() {
       .getStatementImport(id)
       .then((data) => {
         show(data)
-        setShowMapping(data.mapping.header_row === null || data.counts.new + data.counts.duplicate === 0)
+        setOpenColumns(data.mapping.header_row === null || data.counts.new + data.counts.duplicate === 0)
       })
       .catch((err) => setLoadError(detail(err, 'Could not load this statement.')))
   }, [id, show])
@@ -145,7 +72,7 @@ export default function StatementImport() {
   const pending = imp.status === 'pending_review' || processing
   const applied = imp.status === 'applied'
   const total = imp.counts.new + imp.counts.duplicate
-  const changed = JSON.stringify(fromDraft(draft)) !== JSON.stringify(imp.mapping)
+  const changed = dirty
 
   async function run(fn) {
     setBusy(true)
@@ -159,9 +86,9 @@ export default function StatementImport() {
     }
   }
 
-  const applyMapping = () =>
+  const applyMapping = (mapping) =>
     run(async () => {
-      show(await api.saveMapping(imp.id, fromDraft(draft)))
+      show(await api.saveMapping(imp.id, mapping))
     })
 
   const doImport = () =>
@@ -244,52 +171,17 @@ export default function StatementImport() {
         </div>
       </div>
 
-      <section className="statement-section glass">
-        <button type="button" className="statement-section__head" aria-expanded={showMapping} disabled={processing} onClick={() => setShowMapping((v) => !v)}>
-          <span>Columns</span>
-          <span className="statement-section__hint">{showMapping ? 'Hide' : 'Check or change'}</span>
-        </button>
-        {showMapping && !processing && (
-          <div className="statement-mapping">
-            <div className="form-field">
-              <label htmlFor="map-header_row">Header row (row number in the file)</label>
-              <input
-                id="map-header_row"
-                type="number"
-                min="1"
-                inputMode="numeric"
-                value={draft.header_row}
-                onChange={(e) => setDraft({ ...draft, header_row: e.target.value })}
-              />
-            </div>
-            {FIELDS.map((f) => (
-              <div className="form-field" key={f.key}>
-                <label htmlFor={`map-${f.key}`}>{f.label}</label>
-                <select id={`map-${f.key}`} value={draft[f.key]} onChange={(e) => setDraft({ ...draft, [f.key]: e.target.value })}>
-                  <option value="">{f.required ? 'Choose a column' : 'Not in this file'}</option>
-                  {imp.columns.map((label, index) => (
-                    <option key={index} value={index}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            ))}
-            {draft.amount !== '' && (
-              <div className="form-field">
-                <label htmlFor="map-unsigned_as">Amounts without Dr/Cr are</label>
-                <select id="map-unsigned_as" value={draft.unsigned_as || 'credit'} onChange={(e) => setDraft({ ...draft, unsigned_as: e.target.value })}>
-                  <option value="debit">Money out</option>
-                  <option value="credit">Money in</option>
-                </select>
-              </div>
-            )}
-            <button type="button" className="btn btn-secondary btn-block" disabled={busy || !changed} onClick={applyMapping}>
-              {busy ? 'Reading…' : 'Apply columns'}
-            </button>
-          </div>
-        )}
-      </section>
+      <ColumnEditor
+        mapping={imp.mapping}
+        columns={imp.columns}
+        source={imp.mapping_source}
+        accountName={imp.account_name}
+        busy={busy}
+        disabled={processing}
+        defaultOpen={openColumns}
+        onApply={applyMapping}
+        onDirtyChange={setDirty}
+      />
 
       {imp.preview.length > 0 && (
         <section className="statement-section">
@@ -330,7 +222,7 @@ export default function StatementImport() {
           <ul className="statement-skipped">
             {imp.skipped.map((s) => (
               <li key={s.line}>
-                <span className="statement-skipped__row">{s.line >= 1000000 ? `Page ${Math.floor((s.line % 1000000) / 10000)}` : `Row ${s.line}`}</span>
+                <span className="statement-skipped__row">{skippedLabel(s.line)}</span>
                 <span className="statement-skipped__text">{s.text || '(empty)'}</span>
                 <span className="statement-skipped__reason">{s.reason}</span>
               </li>
@@ -355,7 +247,6 @@ export default function StatementImport() {
       {pending && imp.counts.new === 0 && total > 0 && (
         <p className="upload-status__detail">Everything in this file is already in paisa.</p>
       )}
-      {changed && pending && <p className="upload-status__detail">Apply the column changes before importing.</p>}
     </div>
   )
 }

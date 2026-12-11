@@ -548,6 +548,7 @@ class StatementImport(Base):
     __tablename__ = "statement_imports"
     __table_args__ = (
         Index("ix_statement_imports_user_id", "user_id"),
+        Index("ix_statement_imports_batch_id", "batch_id"),
         UniqueConstraint("user_id", "account_id", "file_sha256", name="uq_statement_imports_user_account_sha"),
     )
 
@@ -574,6 +575,30 @@ class StatementImport(Base):
     file_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Phase 22: the imports of one multi-file upload share a batch id (no batch table; all of them are one user's, one account's).
+    batch_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    # sha256 of the normalised header row; the key a remembered column layout is found by. NULL: no header row known.
+    layout_signature: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # Where the mapping came from: detected from the file, saved (a remembered layout of this account), or user (edited).
+    mapping_source: Mapped[str] = mapped_column(String(8), nullable=False, default="detected", server_default=text("'detected'"))
+
+
+class StatementLayout(Base):
+    """The columns a user last chose for one account and one header layout (Phase 22). Positions and the Dr/Cr
+    setting only: no cell contents, no amounts. It only ever pre-fills a preview; nothing is added without a press."""
+
+    __tablename__ = "statement_layouts"
+    __table_args__ = (
+        Index("ix_statement_layouts_user_id", "user_id"),
+        UniqueConstraint("account_id", "signature", name="uq_statement_layouts_account_signature"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=_uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    account_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("accounts.id", ondelete="CASCADE"), nullable=False)
+    signature: Mapped[str] = mapped_column(String(64), nullable=False)
+    mapping: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
 class SecurityPrice(Base):

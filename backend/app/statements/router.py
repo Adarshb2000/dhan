@@ -7,9 +7,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
 from app.dependencies import get_active_user
+from app.documents import service as documents
 from app.models import User
-from app.statements import parser, service
-from app.statements.schemas import ApproveAllOut, ImportOut, ImportSummary, MappingIn
+from app.statements import batch, parser, service
+from app.statements.schemas import (
+    ApproveAllOut,
+    BatchMappingIn,
+    BatchOut,
+    BatchUnlockIn,
+    BatchUnlockOut,
+    ImportOut,
+    ImportSummary,
+    MappingIn,
+)
 
 router = APIRouter()
 
@@ -110,6 +120,121 @@ async def approve_all(
 ) -> dict:
     try:
         return {"approved": await service.approve_all(session, current_user.id, import_id)}
+    except service.StatementImportError as exc:
+        await session.rollback()
+        raise _http(exc) from exc
+    except BaseException:
+        await session.rollback()
+        raise
+
+
+# ------------------------------------------------------------------ batches: many files, one combined preview
+#
+# The routes are declared with plain paths under /batches; the request body of a batch upload can be 24 x 10 MB
+# (nginx raises its limit for POST /api/statements/batches only).
+
+_DOCUMENT_STATUS = {
+    documents.NotFound: status.HTTP_404_NOT_FOUND,
+    documents.Conflict: status.HTTP_409_CONFLICT,
+    documents.Invalid: status.HTTP_422_UNPROCESSABLE_ENTITY,
+    documents.RateLimited: status.HTTP_429_TOO_MANY_REQUESTS,
+}
+
+
+@router.post("/batches", response_model=BatchOut, status_code=status.HTTP_201_CREATED)
+async def create_batch(
+    account_id: uuid.UUID = Form(...),
+    files: list[UploadFile] = File(...),
+    current_user: User = Depends(get_active_user),
+    session: AsyncSession = Depends(get_db),
+) -> dict:
+    try:
+        return await batch.create_batch(
+            session, current_user.id, account_id, [(f.filename or "", f.read) for f in files]
+        )
+    except service.StatementImportError as exc:
+        await session.rollback()
+        raise _http(exc) from exc
+
+
+@router.get("/batches/{batch_id}", response_model=BatchOut)
+async def get_batch(
+    batch_id: uuid.UUID, current_user: User = Depends(get_active_user), session: AsyncSession = Depends(get_db)
+) -> dict:
+    try:
+        return await batch.batch_view(session, current_user.id, batch_id)
+    except service.StatementImportError as exc:
+        await session.rollback()
+        raise _http(exc) from exc
+
+
+@router.put("/batches/{batch_id}/mapping", response_model=BatchOut)
+async def update_batch_mapping(
+    batch_id: uuid.UUID,
+    data: BatchMappingIn,
+    current_user: User = Depends(get_active_user),
+    session: AsyncSession = Depends(get_db),
+) -> dict:
+    try:
+        await batch.update_batch_mapping(
+            session, current_user.id, batch_id, data.signature, data.import_id, data.mapping.model_dump()
+        )
+        return await batch.batch_view(session, current_user.id, batch_id)
+    except service.StatementImportError as exc:
+        await session.rollback()
+        raise _http(exc) from exc
+
+
+@router.post("/batches/{batch_id}/unlock", response_model=BatchUnlockOut)
+async def unlock_batch(
+    batch_id: uuid.UUID,
+    data: BatchUnlockIn,
+    current_user: User = Depends(get_active_user),
+    session: AsyncSession = Depends(get_db),
+) -> dict:
+    try:
+        return await documents.unlock_statement_batch(session, current_user.id, batch_id, data.password, data.remember)
+    except documents.DocumentError as exc:
+        await session.rollback()
+        raise HTTPException(status_code=_DOCUMENT_STATUS.get(type(exc), status.HTTP_400_BAD_REQUEST), detail=str(exc)) from exc
+
+
+@router.post("/batches/{batch_id}/discard-file/{import_id}", response_model=BatchOut)
+async def discard_batch_file(
+    batch_id: uuid.UUID,
+    import_id: uuid.UUID,
+    current_user: User = Depends(get_active_user),
+    session: AsyncSession = Depends(get_db),
+) -> dict:
+    try:
+        await batch.discard_file(session, current_user.id, batch_id, import_id)
+        return await batch.batch_view(session, current_user.id, batch_id)
+    except service.StatementImportError as exc:
+        await session.rollback()
+        raise _http(exc) from exc
+
+
+@router.post("/batches/{batch_id}/apply", response_model=BatchOut)
+async def apply_batch(
+    batch_id: uuid.UUID, current_user: User = Depends(get_active_user), session: AsyncSession = Depends(get_db)
+) -> dict:
+    try:
+        await batch.apply_batch(session, current_user, batch_id)
+        return await batch.batch_view(session, current_user.id, batch_id)
+    except service.StatementImportError as exc:
+        await session.rollback()
+        raise _http(exc) from exc
+    except BaseException:
+        await session.rollback()
+        raise
+
+
+@router.post("/batches/{batch_id}/approve-all", response_model=ApproveAllOut)
+async def approve_batch(
+    batch_id: uuid.UUID, current_user: User = Depends(get_active_user), session: AsyncSession = Depends(get_db)
+) -> dict:
+    try:
+        return {"approved": await batch.approve_batch(session, current_user.id, batch_id)}
     except service.StatementImportError as exc:
         await session.rollback()
         raise _http(exc) from exc

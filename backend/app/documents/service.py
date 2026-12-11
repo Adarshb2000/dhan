@@ -379,6 +379,75 @@ async def unlock_statement_import(
     return remembered, state
 
 
+async def unlock_statement_batch(
+    session: AsyncSession, user_id: uuid.UUID, batch_id: uuid.UUID, password: str, remember: bool
+) -> dict:
+    """Try one password on every locked PDF of a statement batch. Counts as ONE attempt toward the hourly limit,
+    and only when it opens none of them (a password that fits some files was right). Files it does not open stay
+    locked. One transaction: a file that cannot be read is left out, the others still open."""
+    now = datetime.now(timezone.utc)
+    await session.execute(text("SELECT pg_advisory_xact_lock(hashtext('unlock:' || :uid))"), {"uid": str(user_id)})
+    try:
+        await inv._unlock_gate(session, user_id, now)
+    except inv.InvestmentError as exc:
+        raise _wrap(exc) from exc
+    known = (
+        await session.execute(
+            select(StatementImport.id, StatementImport.status).where(
+                StatementImport.user_id == user_id, StatementImport.batch_id == batch_id
+            )
+        )
+    ).all()
+    if not known:
+        raise NotFound("Batch not found")
+    waiting = sorted(i for i, state in known if state == "needs_password")
+    attempt = _attempt_of(password)
+    opened: list[uuid.UUID] = []
+    locked: list[uuid.UUID] = []
+    olds: list[Path] = []
+    copies: list[Path | None] = []
+    wrong = 0
+    try:
+        for import_id in waiting:
+            imp = await _locked_statement_import(session, user_id, import_id)
+            if imp is None:
+                continue
+            copy = _copy_path(Path(imp.file_path).resolve()) if imp.file_path else None
+            try:
+                async with session.begin_nested():  # a file that fails leaves no half-filled import behind
+                    old = await _open_statement_import(session, imp, attempt)
+            except DocumentError:
+                await _drop_copy(copy)
+                locked.append(import_id)
+                continue
+            if old is None:
+                wrong += 1
+                locked.append(import_id)
+                continue
+            opened.append(import_id)
+            olds.append(old)
+            copies.append(copy)
+        if waiting and not opened:
+            if wrong:
+                await inv._record_unlock_failure(session, user_id, now)  # one attempt for the call; commits
+                raise Invalid("Wrong password")
+            raise Invalid("The PDFs could not be read")
+        remembered = False
+        if remember and opened:
+            try:
+                remembered = await secrets_service.upsert_secret(session, user_id, _kind_of(attempt), "statement", attempt)
+            except secrets_service.SecretError:
+                remembered = False
+        await session.commit()
+    except BaseException:
+        for copy in copies:
+            await _drop_copy(copy)  # never leave an unprotected copy no row points at
+        raise
+    for old in olds:
+        await inv.remove_file(old)
+    return {"opened": opened, "locked": locked, "remembered": remembered}
+
+
 async def discard_statement_import(session: AsyncSession, user_id: uuid.UUID, import_id: uuid.UUID) -> None:
     if await _locked_statement_import(session, user_id, import_id) is None:
         raise NotFound("Document not found")

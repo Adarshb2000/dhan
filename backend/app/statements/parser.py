@@ -8,6 +8,7 @@ Nothing here logs: statement contents (descriptions, amounts) must never reach a
 """
 
 import csv
+import hashlib
 import io
 import re
 import zipfile
@@ -315,6 +316,16 @@ def validate_mapping(mapping: dict, width: int, row_count: int) -> dict:
 
 def table_width(cells: list[list[str]]) -> int:
     return max((len(r) for r in cells), default=0)
+
+
+def layout_signature(cells: list[list[str]], header_row: int | None) -> str | None:
+    """sha256 hex of the header row (cells lower-cased, whitespace collapsed, joined with \\x1f) and the table width:
+    the same bank export gives the same signature, a different column order or width does not. None when there is
+    no header row. Only the header text goes in: no transaction data."""
+    if not header_row or header_row > len(cells):
+        return None
+    header = "\x1f".join(" ".join(cell.lower().split()) for cell in cells[header_row - 1])
+    return hashlib.sha256(f"{header}\x1e{table_width(cells)}".encode()).hexdigest()
 
 
 def column_labels(cells: list[list[str]], header_row: int | None) -> list[str]:

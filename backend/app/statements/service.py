@@ -20,6 +20,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from sqlalchemy import delete, func, inspect as sa_inspect, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import undefer
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -34,7 +35,7 @@ from app.ai.receipt_processor import password_candidates
 from app.ai.merchant_rules import income_rule_category, known_category, non_spend_reason, rule_category
 from app.ai.service import _default_category_id
 from app.investments import service as inv_service
-from app.models import Account, AITask, StatementImport, Transaction, TransactionComponent, TransactionEvidence, User
+from app.models import Account, AITask, StatementImport, StatementLayout, Transaction, TransactionComponent, TransactionEvidence, User
 from app.secrets import service as secrets_service
 from app.statements import pages as model_pages
 from app.statements import parser, pdf
@@ -334,6 +335,49 @@ def _empty_mapping() -> dict:
     return {"header_row": None, **{f: None for f in parser.MAPPING_FIELDS}, "unsigned_as": None}
 
 
+def _with_unsigned(cells: list[list[str]], mapping: dict, account: Account) -> dict:
+    """A validated mapping with ``unsigned_as`` settled: only meaningful for one amount column, else inferred."""
+    if mapping["amount"] is None:
+        mapping["unsigned_as"] = None
+    elif mapping["unsigned_as"] is None:
+        mapping["unsigned_as"] = parser.infer_unsigned(cells, mapping, default_unsigned(account))
+    return mapping
+
+
+async def _columns_for(
+    session: AsyncSession, account: Account, cells: list[list[str]], mapping: dict, rows: list[dict]
+) -> tuple[dict, list[dict], str | None, str]:
+    """(mapping, rows, layout signature, mapping source) for a freshly read file. When the account has a saved
+    layout for this file's header it pre-fills the columns (source "saved"); it is only ever a starting point, since
+    nothing is added before the user presses Add. A saved mapping that does not fit this file is ignored."""
+    signature = parser.layout_signature(cells, mapping.get("header_row"))
+    saved = dict(
+        (
+            await session.execute(
+                select(StatementLayout.signature, StatementLayout.mapping).where(
+                    StatementLayout.user_id == account.user_id, StatementLayout.account_id == account.id
+                )
+            )
+        ).all()
+    )
+    if not saved:
+        return mapping, rows, signature, "detected"
+    if signature is not None:
+        candidates = [(signature, {**saved[signature], "header_row": mapping["header_row"]})] if signature in saved else []
+    else:  # no header row found: a saved layout whose own header row, in this file, reads the same
+        candidates = [(sig, m) for sig, m in saved.items() if parser.layout_signature(cells, m.get("header_row")) == sig]
+    for sig, layout in candidates:
+        try:
+            chosen = _with_unsigned(cells, parser.validate_mapping(layout, parser.table_width(cells), len(cells)), account)
+        except parser.StatementError:
+            continue
+        fresh = parser.parse_rows(cells, chosen)
+        if len(fresh) > parser.MAX_ROWS:
+            continue
+        return chosen, fresh + [r for r in rows if r.get("model") or r.get("fixed")], sig, "saved"
+    return mapping, rows, signature, "detected"
+
+
 async def _write_pdf(user_id: uuid.UUID, content: bytes) -> Path:
     """The upload, stored like a receipt (``receipts/{user}/{uuid}.pdf``) until the import is applied or discarded."""
     path = inv_service._receipts_root() / str(user_id) / f"{uuid.uuid4()}.pdf"
@@ -364,8 +408,10 @@ async def _fill_pdf(session: AsyncSession, imp: StatementImport, account: Accoun
     the model has to read. The import waits as ``processing`` until they are all done. Not committed."""
     plan = await asyncio.to_thread(pdf.plan, read.pages, default_unsigned(account))
     _row_limit_check(plan.rows)
-    rows = plan.rows + [_model_skip(n, "Not read: a statement is limited to 50 pages read by the model") for n in plan.skipped_pages]
-    imp.file_type, imp.cells, imp.mapping, imp.rows = "pdf", plan.cells, plan.mapping, rows
+    mapping, found, signature, source = await _columns_for(session, account, plan.cells, plan.mapping, plan.rows)
+    rows = found + [_model_skip(n, "Not read: a statement is limited to 50 pages read by the model") for n in plan.skipped_pages]
+    imp.file_type, imp.cells, imp.mapping, imp.rows = "pdf", plan.cells, mapping, rows
+    imp.layout_signature, imp.mapping_source = signature, source
     imp.row_count = _usable_count(rows)
     imp.status = "processing" if plan.model_pages else "pending_review"
     await session.flush()  # the tasks reference the import
@@ -402,6 +448,7 @@ async def _open_pdf_import(
     read = await _read_pdf(path, candidates)
     if read.locked:
         imp.file_type, imp.cells, imp.mapping, imp.rows, imp.row_count = "pdf", [], _empty_mapping(), [], 0
+        imp.layout_signature, imp.mapping_source = None, "detected"
         imp.status, imp.file_path = "needs_password", str(path)
         return [path]
     files = [path]
@@ -430,7 +477,7 @@ async def _open_pdf_import(
 
 async def _create_pdf_import(
     session: AsyncSession, user_id: uuid.UUID, account: Account, filename: str, content: bytes, sha: str,
-    existing: StatementImport | None, lookup,
+    existing: StatementImport | None, lookup, batch_id: uuid.UUID | None,
 ) -> tuple[StatementImport, bool]:
     if not content.startswith(b"%PDF-"):
         raise ValidationError("This file is not a PDF.")
@@ -444,13 +491,14 @@ async def _create_pdf_import(
             imp = StatementImport(
                 user_id=user_id, account_id=account.id, filename=(filename or "statement")[:255], file_type="pdf", file_sha256=sha,
                 status="pending_review", cells=[], mapping=_empty_mapping(), rows=[], row_count=0,
+                batch_id=batch_id,
             )
             session.add(imp)
             await session.flush()
         else:  # a discarded import is read again
             await session.execute(delete(AITask).where(AITask.statement_import_id == imp.id))
             imp.filename = (filename or "statement")[:255]
-            imp.result, imp.applied_at = None, None
+            imp.result, imp.applied_at, imp.batch_id = None, None, batch_id
         files = await _open_pdf_import(session, imp, user, account, path)
         await session.commit()
     except IntegrityError:  # the same file arrived twice at once
@@ -465,10 +513,11 @@ async def _create_pdf_import(
 
 
 async def create_import(
-    session: AsyncSession, user_id: uuid.UUID, account_id: uuid.UUID, filename: str, content: bytes
+    session: AsyncSession, user_id: uuid.UUID, account_id: uuid.UUID, filename: str, content: bytes,
+    batch_id: uuid.UUID | None = None,
 ) -> tuple[StatementImport, bool]:
-    """(import, created). The same file for the same account returns the existing import; a discarded one
-    is read again and reopened."""
+    """(import, created). The same file for the same account returns the existing import (one still waiting joins
+    ``batch_id``); a discarded one is read again and reopened."""
     account = await get_account(session, user_id, account_id)
     if len(content) > parser.MAX_FILE_BYTES:
         raise TooLarge("File is larger than 10 MB")
@@ -482,14 +531,19 @@ async def create_import(
     )
     existing = (await session.execute(_loaded(lookup).with_for_update())).scalar_one_or_none()
     if existing is not None and existing.status != "discarded":
+        if batch_id is not None and existing.status != "applied":
+            existing.batch_id = batch_id
+        await session.commit()  # releases the row lock
         return existing, False
     if is_pdf:
-        imp, created = await _create_pdf_import(session, user_id, account, filename, content, sha, existing, lookup)
+        imp, created = await _create_pdf_import(session, user_id, account, filename, content, sha, existing, lookup, batch_id)
         return imp, created and existing is None
     kind, cells, mapping, rows = _read(filename, content, default_unsigned(account))
+    mapping, rows, signature, source = await _columns_for(session, account, cells, mapping, rows)
     if existing is not None:  # reopen a discarded import
         existing.filename = (filename or "statement")[:255]
         existing.file_type, existing.cells, existing.mapping, existing.rows = kind, cells, mapping, rows
+        existing.layout_signature, existing.mapping_source, existing.batch_id = signature, source, batch_id
         existing.row_count = _usable_count(rows)
         existing.status, existing.result, existing.applied_at = "pending_review", None, None
         await session.commit()
@@ -505,6 +559,9 @@ async def create_import(
         mapping=mapping,
         rows=rows,
         row_count=_usable_count(rows),
+        batch_id=batch_id,
+        layout_signature=signature,
+        mapping_source=source,
     )
     session.add(imp)
     try:
@@ -593,23 +650,25 @@ async def _page_progress(session: AsyncSession, import_id: uuid.UUID) -> dict | 
     return None if not total else {"total": total, "done": counts.get("completed", 0), "failed": counts.get("failed", 0)}
 
 
-async def update_mapping(session: AsyncSession, user_id: uuid.UUID, import_id: uuid.UUID, data: dict) -> StatementImport:
-    imp = await get_import(session, user_id, import_id, lock=True)
+def set_mapping(imp: StatementImport, account: Account, data: dict) -> None:
+    """The user's columns for one pending import: validated, rows read again, the layout signature taken from the
+    new header row. Not committed (the batch path changes many imports in one transaction)."""
     if imp.status != "pending_review":
         raise Conflict(f"Import is already {imp.status}")
-    account = await get_account(session, user_id, imp.account_id)
     try:
-        mapping = parser.validate_mapping(data, parser.table_width(imp.cells), len(imp.cells))
+        mapping = _with_unsigned(imp.cells, parser.validate_mapping(data, parser.table_width(imp.cells), len(imp.cells)), account)
     except parser.StatementError as exc:
         raise ValidationError(str(exc)) from exc
-    if mapping["amount"] is None:
-        mapping["unsigned_as"] = None  # only meaningful for one amount column
-    elif mapping["unsigned_as"] is None:
-        mapping["unsigned_as"] = parser.infer_unsigned(imp.cells, mapping, default_unsigned(account))
     rows = parser.parse_rows(imp.cells, mapping)
     _row_limit_check(rows)
     rows += [r for r in imp.rows if r.get("model") or r.get("fixed")]  # rows the model read, and pages with their own columns, do not come from this mapping
     imp.mapping, imp.rows, imp.row_count = mapping, rows, _usable_count(rows)
+    imp.layout_signature, imp.mapping_source = parser.layout_signature(imp.cells, mapping["header_row"]), "user"
+
+
+async def update_mapping(session: AsyncSession, user_id: uuid.UUID, import_id: uuid.UUID, data: dict) -> StatementImport:
+    imp = await get_import(session, user_id, import_id, lock=True)
+    set_mapping(imp, await get_account(session, user_id, imp.account_id), data)
     await session.commit()
     return imp
 
@@ -664,13 +723,25 @@ def _money(value: str | None) -> Decimal | None:
     return None if value is None else Decimal(value)
 
 
-async def import_view(session: AsyncSession, imp: StatementImport) -> dict:
-    account_name = (await session.execute(select(Account.name).where(Account.id == imp.account_id))).scalar_one_or_none()
+async def existing_duplicates(session: AsyncSession, imp: StatementImport) -> dict[int, uuid.UUID]:
+    """{line: transaction} of the rows the account already has: remembered once applied, checked live before."""
+    if imp.status == "applied" and imp.result is not None:
+        return {int(line): uuid.UUID(tx) for line, tx in imp.result["duplicate_of"].items()}
+    return await find_duplicates(session, imp.user_id, imp.account_id, imp.rows)
+
+
+async def import_view(
+    session: AsyncSession, imp: StatementImport, *, duplicates: dict[int, uuid.UUID] | None = None,
+    internal: dict[int, dict] | None = None, account_name: str | None = None,
+) -> dict:
+    """The preview of one import. A batch passes what it already worked out: ``duplicates`` (rows the account has),
+    ``internal`` ({line: {import_id, line}} rows an earlier file of the batch has) and the account's name."""
+    if account_name is None:
+        account_name = (await session.execute(select(Account.name).where(Account.id == imp.account_id))).scalar_one_or_none()
     applied = imp.status == "applied" and imp.result is not None
-    if applied:
-        duplicates = {int(line): uuid.UUID(tx) for line, tx in imp.result["duplicate_of"].items()}
-    else:
-        duplicates = await find_duplicates(session, imp.user_id, imp.account_id, imp.rows)
+    if duplicates is None:
+        duplicates = await existing_duplicates(session, imp)
+    internal = internal or {}
     usable = [r for r in imp.rows if r["skip"] is None]
     skipped = [r for r in imp.rows if r["skip"] is not None]
     def shown(r: dict) -> dict:
@@ -682,13 +753,15 @@ async def import_view(session: AsyncSession, imp: StatementImport) -> dict:
             "amount": Decimal(r["amount"]),
             "direction": r["direction"],
             "balance": _money(r["balance"]),
-            "state": "duplicate" if r["line"] in duplicates else ("added" if applied else "new"),
+            "state": "duplicate" if r["line"] in duplicates or r["line"] in internal else ("added" if applied else "new"),
             "duplicate_of": duplicates.get(r["line"]),
+            "duplicate_in": internal.get(r["line"]),
             "low_confidence": bool(r.get("model")),
         }
 
-    preview = [shown(r) for r in usable if r["line"] not in duplicates][:PREVIEW_ROWS]
-    duplicate_rows = [shown(r) for r in usable if r["line"] in duplicates][:DUPLICATES_LISTED]
+    repeated = duplicates.keys() | internal.keys()
+    preview = [shown(r) for r in usable if r["line"] not in repeated][:PREVIEW_ROWS]
+    duplicate_rows = [shown(r) for r in usable if r["line"] in repeated][:DUPLICATES_LISTED]
     mapping = imp.mapping
     message = None
     if imp.status == "needs_password":
@@ -706,13 +779,16 @@ async def import_view(session: AsyncSession, imp: StatementImport) -> dict:
         "account_name": account_name,
         "filename": imp.filename,
         "file_type": imp.file_type,
+        "batch_id": imp.batch_id,
+        "mapping_source": imp.mapping_source,
         "status": imp.status,
         "created_at": imp.created_at,
         "applied_at": imp.applied_at,
         "mapping": mapping,
         "columns": parser.column_labels(imp.cells, mapping.get("header_row")) if imp.cells else [],
-        "counts": {"new": len(usable) - len(duplicates), "duplicate": len(duplicates), "skipped": len(skipped)},
-        "model_rows": sum(1 for r in usable if r.get("model") and r["line"] not in duplicates),
+        "counts": {"new": len(usable) - len(repeated), "duplicate": len(duplicates), "skipped": len(skipped)},
+        "repeated": len(internal),
+        "model_rows": sum(1 for r in usable if r.get("model") and r["line"] not in repeated),
         "pages": await _page_progress(session, imp.id),
         "preview": preview,
         "duplicates": duplicate_rows,
@@ -832,23 +908,32 @@ async def _record_row(
         await session.flush()
 
 
-async def apply_import(session: AsyncSession, user: User, import_id: uuid.UUID) -> StatementImport:
-    """Create one pending_review transaction per new row, in one DB transaction. Calling it again returns the
-    applied import unchanged."""
-    await refresh_processing(session, user.id, import_id)  # a last page may have finished since the preview
-    # The user's duplicate lock FIRST, before the import row lock: a data reset takes the same lock and then deletes
-    # this import, so the other order could deadlock. It also serialises with the worker, which books messages too.
-    await dup.lock_user(session, user.id)
-    imp = await get_import(session, user.id, import_id, lock=True)
-    if imp.status == "applied":
-        return imp
+def check_appliable(imp: StatementImport) -> None:
     if imp.status == "processing":
         raise Conflict("Still reading the pages. Try again when it is done.")
     if imp.status == "needs_password":
         raise Conflict("This PDF needs its password first.")
     if imp.status != "pending_review":
         raise Conflict(f"Import is already {imp.status}")
-    account = await get_account(session, user.id, imp.account_id)
+
+
+async def _remember_layout(session: AsyncSession, imp: StatementImport) -> None:
+    """The columns of an import the user added: the next upload with this header starts from them. Positions only."""
+    if imp.layout_signature and parser._usable(imp.mapping):
+        stmt = pg_insert(StatementLayout).values(
+            user_id=imp.user_id, account_id=imp.account_id, signature=imp.layout_signature, mapping=imp.mapping
+        )
+        await session.execute(
+            stmt.on_conflict_do_update(
+                constraint="uq_statement_layouts_account_signature", set_={"mapping": stmt.excluded.mapping, "updated_at": func.now()}
+            )
+        )
+
+
+async def _apply_one(session: AsyncSession, user: User, imp: StatementImport, account: Account) -> Path | None:
+    """Create one pending_review transaction per new row of a pending import. The caller holds the user's duplicate
+    lock and the import's row lock, and commits (or rolls back) afterwards. Returns the stored PDF to remove once
+    the commit has happened."""
     duplicates = await find_duplicates(session, user.id, imp.account_id, imp.rows)
     fresh = [r for r in imp.rows if r["skip"] is None and r["line"] not in duplicates]
     paired = 0
@@ -908,6 +993,7 @@ async def apply_import(session: AsyncSession, user: User, import_id: uuid.UUID) 
     by_line = {r["line"]: r for r in imp.rows}
     for line, tx_id in duplicates.items():  # a row the account already has: its evidence joins that transaction
         await _record_row(session, user.id, account, imp.id, by_line[line], tx_id, "duplicate")
+    await _remember_layout(session, imp)
     imp.status = "applied"
     imp.cells = []
     stored, imp.file_path = imp.file_path, None
@@ -920,6 +1006,21 @@ async def apply_import(session: AsyncSession, user: User, import_id: uuid.UUID) 
         "skipped": sum(1 for r in imp.rows if r["skip"] is not None),
         "duplicate_of": {str(line): str(tx) for line, tx in duplicates.items()},
     }
+    return Path(stored) if stored else None
+
+
+async def apply_import(session: AsyncSession, user: User, import_id: uuid.UUID) -> StatementImport:
+    """Create one pending_review transaction per new row, in one DB transaction. Calling it again returns the
+    applied import unchanged."""
+    await refresh_processing(session, user.id, import_id)  # a last page may have finished since the preview
+    # The user's duplicate lock FIRST, before the import row lock: a data reset takes the same lock and then deletes
+    # this import, so the other order could deadlock. It also serialises with the worker, which books messages too.
+    await dup.lock_user(session, user.id)
+    imp = await get_import(session, user.id, import_id, lock=True)
+    if imp.status == "applied":
+        return imp
+    check_appliable(imp)
+    stored = await _apply_one(session, user, imp, await get_account(session, user.id, imp.account_id))
     await session.commit()
     if stored:
         await inv_service.remove_file(stored)
@@ -932,12 +1033,17 @@ async def apply_import(session: AsyncSession, user: User, import_id: uuid.UUID) 
 async def approve_all(session: AsyncSession, user_id: uuid.UUID, import_id: uuid.UUID) -> int:
     """Confirm every still-pending transaction of this import (and only this import). Returns how many."""
     await get_import(session, user_id, import_id, lock=True, load=False)  # serialises with apply and a second approve-all
+    return await approve_imports(session, user_id, [import_id])
+
+
+async def approve_imports(session: AsyncSession, user_id: uuid.UUID, import_ids: list[uuid.UUID]) -> int:
+    """Confirm the pending transactions of these imports (the caller has locked them). Commits. Returns how many."""
     ids = (
         await session.execute(
             select(Transaction.id)
             .where(
                 Transaction.user_id == user_id,
-                Transaction.statement_import_id == import_id,
+                Transaction.statement_import_id.in_(import_ids),
                 Transaction.status == "pending_review",
             )
             .with_for_update()
