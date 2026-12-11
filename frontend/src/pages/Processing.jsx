@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { getAiStatus, listAiTasks, reprocessAiTask, retryAiTask, sendAiTaskToReview, undoDuplicateTask, undoTransferTask } from '../api/ai.js'
+import { getAiStatus, listAiTasks, notStatementTask, reprocessAiTask, retryAiTask, sendAiTaskToReview, undoDuplicateTask, undoTransferTask } from '../api/ai.js'
 import { restoreReceiptExpense } from '../api/deposits.js'
 import EmptyState from '../components/ui/EmptyState.jsx'
 import Skeleton from '../components/ui/Skeleton.jsx'
@@ -78,6 +78,7 @@ export function describe(task) {
     case 'dismissed':
       return { text: task.reason || 'Dismissed in Review', tone: 'plain' }
     case 'none':
+      if (parsed.not_receipt === 'card_statement') return { text: task.reason || 'A card statement, not a purchase: import it under Statements', tone: 'plain' }
       return { text: task.reason ? `No transaction: ${task.reason}` : 'No transaction found', tone: 'plain' }
     case 'failed':
       return { text: `Failed: ${task.reason || 'Could not read it.'}`, tone: 'error', details: task.error_message }
@@ -87,6 +88,7 @@ export function describe(task) {
 }
 
 function linkFor(task) {
+  if (task.outcome === 'none' && task.parsed_result?.not_receipt === 'card_statement') return '/sync'
   if (task.outcome === 'statement' && task.parsed_result?.import_id) return `/upload/statement/${task.parsed_result.import_id}`
   if (task.outcome === 'review' || task.outcome === 'needs_password') return '/review'
   if (task.outcome === 'deposit' && task.parsed_result?.deposit?.account_id) return `/accounts/${task.parsed_result.deposit.account_id}`
@@ -263,6 +265,14 @@ function Row({ task, onRetry, onAction, busy }) {
               Bring back the expense
             </button>
           )}
+          {actions.includes('not_statement') && (
+            <button type="button" className="btn btn-secondary" disabled={busy}
+              aria-label={`Not a statement: read ${task.summary} as a receipt`}
+              onClick={() => onAction('not_statement', task)}
+            >
+              Not a statement: read it as a receipt
+            </button>
+          )}
           {actions.includes('reprocess') && (
             <button type="button" className="btn btn-secondary" disabled={busy}
               aria-label={`Process ${task.summary} again`}
@@ -361,7 +371,7 @@ export default function Processing() {
   async function handleAction(kind, task) {
     setRetrying(task.id)
     try {
-      const call = { to_review: sendAiTaskToReview, undo_duplicate: undoDuplicateTask, undo_transfer: undoTransferTask, restore_expense: restoreReceiptExpense }[kind] || reprocessAiTask
+      const call = { to_review: sendAiTaskToReview, undo_duplicate: undoDuplicateTask, undo_transfer: undoTransferTask, restore_expense: restoreReceiptExpense, not_statement: notStatementTask }[kind] || reprocessAiTask
       let next = await call(task.id)
       if (kind === 'restore_expense') next = (await listAiTasks({ limit: 100 })).find((t) => t.id === task.id) || task
       setTasks((list) => list.map((t) => (t.id === task.id ? next : t)))
@@ -371,6 +381,7 @@ export default function Processing() {
         undo_duplicate: 'Kept as its own transaction, check it in Review',
         undo_transfer: 'Separated from the transfer, check it in Review',
         restore_expense: 'The expense is back, check it in Review',
+        not_statement: 'Queued again as a receipt',
       }[kind] || 'Queued again')
     } catch (err) {
       toast.fromError(err, 'Could not do that.')

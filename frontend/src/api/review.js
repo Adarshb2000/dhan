@@ -125,8 +125,14 @@ export async function getModelReads({ signal } = {}) {
   return data
 }
 
-export async function approveModelReads(ids) {
-  const { data } = await api.post('/review/model-reads/approve', { ids })
+// Phase 22.7: the same reads grouped by sender. Approving one group sends its key and its ids (409 if they moved).
+export async function getModelReadGroups({ signal } = {}) {
+  const { data } = await api.get('/review/model-reads/groups', { signal })
+  return data
+}
+
+export async function approveModelReads(ids, group = null) {
+  const { data } = await api.post('/review/model-reads/approve', group ? { ids, group } : { ids })
   return data
 }
 

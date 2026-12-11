@@ -39,6 +39,11 @@ async def fund(fd_id: uuid.UUID, data: schemas.FundIn, current_user: User = Depe
     return await _run(service.fund(session, current_user.id, fd_id, data))
 
 
+@router.post("/{fd_id}/find-debit", response_model=schemas.FindDebitOut)
+async def find_debit(fd_id: uuid.UUID, current_user: User = Depends(get_active_user), session: AsyncSession = Depends(get_db)):
+    return await _run(service.find_debit(session, current_user.id, fd_id))
+
+
 @router.post("/{fd_id}/dismiss", status_code=status.HTTP_204_NO_CONTENT)
 async def dismiss(fd_id: uuid.UUID, current_user: User = Depends(get_active_user), session: AsyncSession = Depends(get_db)):
     await _run(service.dismiss(session, current_user.id, fd_id))

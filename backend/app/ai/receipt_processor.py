@@ -25,7 +25,7 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.ai import deposits
+from app.ai import card_statement, deposits
 from app.ai import duplicates as dup
 from app.ai import receipt_evidence
 from app.ai import transaction_matcher as matcher
@@ -543,7 +543,6 @@ async def process_receipt(
             return done("no_text")
         return StageDone("text", {"ocr_text": text})
 
-    # ---- a fixed deposit advice is savings, never a receipt: decided by text rules before the receipt prompt
     flags: dict = {}
     if task.raw_input:  # "Not a fixed deposit" / "Not a renewal" in Review put it back here with that rule off for it
         try:
@@ -551,6 +550,13 @@ async def process_receipt(
             flags = flags if isinstance(flags, dict) else {}
         except ValueError:
             flags = {}
+
+    # ---- a card or bank statement is not a purchase: no transaction, no Review item (Phase 22.7)
+    if not flags.get(card_statement.FLAG) and card_statement.is_card_statement(text):
+        result["not_receipt"] = card_statement.NOT_RECEIPT
+        return done(None)
+
+    # ---- a fixed deposit advice is savings, never a receipt: decided by text rules before the receipt prompt
     booked = None if flags.get("skip_deposit") else await deposits.process_text(
         session, task, text, llm, source_hash=await _file_sha256(receipt), extra={"filename": receipt.original_filename},
         not_renewal=bool(flags.get("not_renewal")),

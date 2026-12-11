@@ -113,6 +113,7 @@ export default function StatementImport() {
           <p className="statement-result__big">{imp.added} added to Review</p>
           <p className="upload-status__detail">
             {imp.filename} · {imp.counts.duplicate} already in paisa · {imp.counts.skipped} skipped
+            {imp.deposits > 0 ? ` · ${imp.deposits} fixed deposit ${imp.deposits === 1 ? 'row' : 'rows'} linked` : ''}
           </p>
           <Link to="/review" className="btn btn-primary">
             Go to Review

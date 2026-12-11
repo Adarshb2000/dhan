@@ -190,6 +190,15 @@ async def enqueue_sms(session: AsyncSession, user_id: uuid.UUID, data: SmsIn) ->
 ENCRYPTED_PREFIX = "enc:v1:"
 
 
+def stored_flags(raw: str | None) -> dict:
+    """The override flags ("skip_deposit", "not_renewal", "skip_card_statement") a receipt task holds in raw_input."""
+    try:
+        found = json.loads(raw) if raw else {}
+    except ValueError:
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
 def load_raw_input(raw: str | None) -> dict:
     """The task's input JSON, transparently decrypting mail-origin tasks."""
     text = raw or "{}"
@@ -885,6 +894,9 @@ async def _process_message(
     sender = trusted.sender_of(task.type, payload) if parsed.source == "llm" else None
     if sender is not None:
         result["sender"] = sender.as_dict()  # keyed hash and label only; learning (Review) reads it back
+    group = trusted.group_sender_of(task.type, payload) if parsed.source == "llm" else None
+    if group is not None:
+        result["sender_group"] = group.as_dict()  # keyed hash and label only; Review groups model reads by it
 
     def unlinked(reason: str) -> tuple[dict, float, None]:
         if model_says_no and reason in ("missing_amount", "no_account_match", "ambiguous_account_match"):

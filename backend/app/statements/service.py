@@ -26,6 +26,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.accounts import numbers
+from app.ai import deposits
 from app.ai import duplicates as dup
 from app.ai import reverse_link
 from app.ai import service as ai_service
@@ -798,6 +799,7 @@ async def import_view(
         "date_to": dates[-1] if dates else None,
         "message": message,
         "added": imp.result["created"] if applied else None,
+        "deposits": imp.result.get("deposits", 0) if applied else 0,
     }
 
 
@@ -938,6 +940,7 @@ async def _apply_one(session: AsyncSession, user: User, imp: StatementImport, ac
     duplicates = await find_duplicates(session, user.id, imp.account_id, imp.rows)
     fresh = [r for r in imp.rows if r["skip"] is None and r["line"] not in duplicates]
     paired = 0
+    funded = 0
     if fresh:
         categories, income_default, _ = await _categories(session, user.id, fresh)
         if income_default is None and any(r["direction"] == "credit" for r in fresh):
@@ -986,11 +989,26 @@ async def _apply_one(session: AsyncSession, user: User, imp: StatementImport, ac
             if settled is not None and settled.record is not None:
                 paired += 1
                 continue  # absorbed into the transaction it was paired with: nothing of its own to link
+            if sa_inspect(tx).expired_attributes:  # an earlier failed lookup rolled its savepoint back
+                await session.refresh(tx)
+            # Not a move between two of the user's accounts: a fixed deposit's funding or payout (Phase 22.7)?
+            link = deposits.link_debit if row["direction"] == "debit" else deposits.link_credit
+            record = await link(session, tx, f"{row['description']} {row['reference'] or ''}")
+            if record is not None and "closure_of" not in record:
+                funded += 1
+                continue  # the same transaction, now a deposit transfer
             if row["direction"] == "debit":
-                if sa_inspect(tx).expired_attributes:  # an earlier failed lookup rolled its savepoint back
+                if sa_inspect(tx).expired_attributes:
                     await session.refresh(tx)
                 # A receipt that was read before this statement links to the row now (same DB transaction).
                 await reverse_link.link_receipts(session, tx)
+    swept = await deposits.sweep_awaiting(session, user.id)  # a deposit booked before this statement finds its debit
+    if swept:  # counted here only when the funding row is one of this import's
+        funded += (
+            await session.execute(
+                select(func.count()).select_from(Transaction).where(Transaction.id.in_(swept), Transaction.statement_import_id == imp.id)
+            )
+        ).scalar_one()
     by_line = {r["line"]: r for r in imp.rows}
     for line, tx_id in duplicates.items():  # a row the account already has: its evidence joins that transaction
         await _record_row(session, user.id, account, imp.id, by_line[line], tx_id, "duplicate")
@@ -1003,6 +1021,7 @@ async def _apply_one(session: AsyncSession, user: User, imp: StatementImport, ac
     imp.result = {
         "created": len(fresh) - paired,
         "paired": paired,
+        "deposits": funded,
         "duplicates": len(duplicates),
         "skipped": sum(1 for r in imp.rows if r["skip"] is not None),
         "duplicate_of": {str(line): str(tx) for line, tx in duplicates.items()},
@@ -1069,5 +1088,15 @@ async def approve_imports(session: AsyncSession, user_id: uuid.UUID, import_ids:
             parsed["merge"] = {**parsed["merge"], "status_after": "confirmed", "previous_status": "confirmed"}
             task.parsed_result = parsed
         await session.execute(update(Transaction).where(Transaction.id.in_(ids)).values(status="confirmed"))
+        # A pairing's own income (a deposit's interest, a card payment's reward) is never left alone in Review.
+        snapshots = (
+            await session.execute(select(Transaction.pair_snapshot).where(Transaction.id.in_(ids), Transaction.pair_snapshot.is_not(None)))
+        ).scalars().all()
+        rewards = [uuid.UUID(s["reward_tx_id"]) for s in snapshots if isinstance(s, dict) and s.get("reward_tx_id")]
+        if rewards:
+            await session.execute(
+                update(Transaction).where(Transaction.id.in_(rewards), Transaction.user_id == user_id, Transaction.status == "pending_review")
+                .values(status="confirmed")
+            )
     await session.commit()
     return len(ids)

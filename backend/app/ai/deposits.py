@@ -69,6 +69,15 @@ class DepositRefused(Exception):
     """The funding or the maturity cannot be made (any more): something changed since it was found."""
 
 
+def auto_ok(tx: Transaction) -> bool:
+    """A transaction a deposit may be linked to without the user: confirmed, or a statement row (the bank's own record,
+    waiting in Review only because it was imported in bulk). A row the model read from a scanned PDF page (it carries a
+    confidence) is never taken on its own."""
+    return tx.status == "confirmed" or (
+        tx.status == "pending_review" and tx.ai_source == "statement" and tx.ai_confidence is None  # not read from a scanned page by the model
+    )
+
+
 def ist_day(value: datetime) -> Date:
     return value.astimezone(IST).date()
 
@@ -226,7 +235,11 @@ async def candidate_debits(
     if fd.principal is None or fd.start_date is None:
         return []
     low, high = day_start(fd.start_date - timedelta(days=FUND_DAYS)), day_start(fd.start_date + timedelta(days=FUND_DAYS + 1))
-    statuses = ("confirmed",) if confirmed_only else ("confirmed", "pending_review")
+    status_ok = (
+        Transaction.status.in_(("confirmed",))
+        | ((Transaction.status == "pending_review") & (Transaction.ai_source == "statement") & Transaction.ai_confidence.is_(None))
+        if confirmed_only else Transaction.status.in_(("confirmed", "pending_review"))
+    )
     rows = (
         await session.execute(
             select(Transaction, Account)
@@ -234,7 +247,7 @@ async def candidate_debits(
             .where(
                 Transaction.user_id == fd.user_id,
                 Transaction.type == "expense",
-                Transaction.status.in_(statuses),
+                status_ok,
                 Transaction.currency == fd.currency,
                 Transaction.total_amount == fd.principal,
                 Transaction.date >= low,
@@ -345,7 +358,7 @@ async def fund_from_debit(
         raise DepositRefused("The amount is not the deposit amount")
     if await transfers._blocked(session, tx.id):
         raise DepositRefused("That transaction is split, matched to a receipt or waiting as a possible duplicate")
-    if auto and tx.status != "confirmed":
+    if auto and not auto_ok(tx):
         raise DepositRefused("That transaction still waits for your review")
     if not auto and tx.status not in ("confirmed", "pending_review"):
         raise DepositRefused("That transaction was discarded")
@@ -674,6 +687,55 @@ async def try_fund_existing_debit(session: AsyncSession, fd: FixedDeposit) -> tu
     return await fund_from_debit(session, fd, tx.id, auto=True, reason=why)
 
 
+async def sweep_awaiting(session: AsyncSession, user_id: uuid.UUID) -> list[uuid.UUID]:
+    """After a statement or a mail import: every deposit still waiting for its debit looks for it again, in its own
+    savepoint (one that cannot be funded changes nothing). Returns the funding transactions' ids. The caller holds the user's lock."""
+    ids = (
+        await session.execute(
+            select(FixedDeposit.id).where(
+                FixedDeposit.user_id == user_id, FixedDeposit.status == "awaiting_source", FixedDeposit.account_id.is_not(None),
+                FixedDeposit.validated_by.is_distinct_from("unsure"),
+            ).order_by(FixedDeposit.created_at, FixedDeposit.id)
+        )
+    ).scalars().all()
+    funded: list[uuid.UUID] = []
+    for fd_id in ids:
+        try:
+            async with session.begin_nested():
+                fd = await _lock_fd(session, user_id, fd_id)
+                if fd is not None and fd.status == "awaiting_source":
+                    found = await try_fund_existing_debit(session, fd)
+                    if found is not None:
+                        funded.append(found[0].id)
+        except DepositRefused:
+            continue
+    return funded
+
+
+async def sweep_if_waiting(session_maker, user_id: uuid.UUID) -> None:
+    """After the worker books a message: only when this user has a deposit waiting for its debit, look again. Own
+    session, never raises (the message is already committed)."""
+    try:
+        async with session_maker() as session:
+            waiting = (
+                await session.execute(  # the sweep's own filters: nothing to do when it would skip them all
+                    select(FixedDeposit.id).where(
+                        FixedDeposit.user_id == user_id, FixedDeposit.status == "awaiting_source",
+                        FixedDeposit.account_id.is_not(None), FixedDeposit.validated_by.is_distinct_from("unsure"),
+                    ).limit(1)
+                )
+            ).first()
+            if waiting is None:
+                return
+            await dup.lock_user(session, user_id, timeout=dup.WORKER_LOCK_TIMEOUT)
+            await sweep_awaiting(session, user_id)
+            await session.commit()
+    except dup.LockBusy:  # a long import holds the lock: it sweeps when it finishes
+        return
+    except Exception as exc:  # noqa: BLE001 - class name only
+        logger.warning("deposit sweep after a message failed: %s", exc.__class__.__name__)
+
+
 async def process_text(
     session: AsyncSession, task: AITask, text: str, llm: LLMProvider | None, *, source_hash: str | None, extra: dict | None = None,
     not_renewal: bool = False,
@@ -706,7 +768,7 @@ async def paying_account(session: AsyncSession, user_id: uuid.UUID, text: str) -
 async def link_debit(session: AsyncSession, tx: Transaction, text: str = "") -> dict | None:
     """A bank debit was just booked: is it the funding of exactly one deposit waiting for a source? Converts it, and
     returns the record for the message's task. The caller holds the user's lock."""
-    if tx.type != "expense" or tx.status != "confirmed" or tx.pair_snapshot is not None or tx.ai_source in ("receipt", "casino"):
+    if tx.type != "expense" or not auto_ok(tx) or tx.pair_snapshot is not None or tx.ai_source in ("receipt", "casino"):
         return None
     low, high = tx.total_amount, tx.total_amount
     fds = (
@@ -782,7 +844,7 @@ async def mature_with_credit(
         raise DepositRefused("That transaction can no longer be a deposit payout")
     if await transfers._blocked(session, tx.id):
         raise DepositRefused("That transaction is split, matched to a receipt or waiting as a possible duplicate")
-    if auto and tx.status != "confirmed":
+    if auto and not auto_ok(tx):
         raise DepositRefused("That transaction still waits for your review")
     credit = Decimal(tx.total_amount)
     if auto and credit != Decimal(fd.maturity_amount):
@@ -813,7 +875,7 @@ async def mature_with_credit(
             user_id=fd.user_id, date=tx.date, description=f"Interest on {deposit.name}"[:500], total_amount=interest,
             currency=tx.currency, exchange_rate=tx.exchange_rate, type="income", destination_account_id=bank.id,
             status=tx.status, ai_source=tx.ai_source, time_precision=tx.time_precision, time_source=tx.time_source,
-            pair_snapshot={"reward_of": str(tx.id)},
+            statement_import_id=tx.statement_import_id, pair_snapshot={"reward_of": str(tx.id)},
         )
         session.add(income)
         await session.flush()
@@ -855,7 +917,7 @@ async def link_credit(session: AsyncSession, tx: Transaction, text: str = "") ->
     day = ist_day(tx.date)
     exact = [fd for fd in fds if Decimal(fd.maturity_amount) == Decimal(tx.total_amount)]
     on_time = [fd for fd in exact if not fd.renew and abs((day - fd.maturity_date).days) <= MATURITY_DAYS]
-    if len(on_time) == 1 and tx.status == "confirmed" and len(exact) == 1:
+    if len(on_time) == 1 and auto_ok(tx) and len(exact) == 1:
         fd = on_time[0]
         deposit = (await session.execute(select(Account.name).where(Account.id == fd.account_id))).scalar_one_or_none()
         why = (

@@ -56,6 +56,12 @@ export async function reprocessAiTask(taskId) {
   return data
 }
 
+// A receipt that was set aside as a card statement: read its text as a receipt after all.
+export async function notStatementTask(taskId) {
+  const { data } = await api.post(`/ai/tasks/${taskId}/not-statement`)
+  return data
+}
+
 // A message recognised as a copy of an existing transaction: bring its own transaction back.
 export async function undoDuplicateTask(taskId) {
   const { data } = await api.post(`/ai/tasks/${taskId}/undo-duplicate`)

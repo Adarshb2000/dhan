@@ -60,3 +60,9 @@ export async function reopenDeposit(id) {
   const { data } = await api.post(`/deposits/${id}/reopen`)
   return data
 }
+
+// Look for the debit that paid for a waiting deposit again: { funded, reason, deposit }.
+export async function findDebit(id) {
+  const { data } = await api.post(`/deposits/${id}/find-debit`)
+  return data
+}

@@ -418,3 +418,101 @@
 .review-source__view {
   align-self: flex-start;
 }
+
+/* Model reads grouped by sender (Phase 22.7). */
+.model-groups {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin-bottom: var(--space-5);
+}
+
+.model-groups__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.model-groups__title {
+  font-size: var(--fs-lg);
+  min-width: 0;
+}
+
+.model-groups__every {
+  align-self: flex-start;
+}
+
+.model-groups__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.model-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  min-width: 0;
+}
+
+.model-group__name {
+  font-weight: var(--fw-bold);
+  color: var(--text-1);
+  overflow-wrap: anywhere;
+}
+
+.model-group__samples {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.model-group__sample {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: var(--space-3);
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+}
+
+.model-group__merchant {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--text-1);
+}
+
+.model-group__amount {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.model-group__meta {
+  grid-column: 1 / -1;
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+  overflow-wrap: anywhere;
+}
+
+.model-group__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+.model-group__actions .btn {
+  flex: 1 1 140px;
+}
+
+.review-mail__inbox {
+  align-self: flex-start;
+  margin-top: var(--space-2);
+}

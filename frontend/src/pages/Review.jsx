@@ -8,7 +8,7 @@ import { listCategories } from '../api/categories.js'
 import { listTags } from '../api/tags.js'
 import AutoAddedCard from '../components/review/AutoAddedCard.jsx'
 import AutoMergedCard from '../components/review/AutoMergedCard.jsx'
-import ModelReadsBar from '../components/review/ModelReadsBar.jsx'
+import ModelReadGroups from '../components/review/ModelReadGroups.jsx'
 import LockedDocuments from '../components/review/LockedDocuments.jsx'
 import ReceiptViewer from '../components/review/ReceiptViewer.jsx'
 import ReviewCard from '../components/review/ReviewCard.jsx'
@@ -53,7 +53,9 @@ export default function Review() {
   const [pending, setPending] = useState(null)
   const [autoMerged, setAutoMerged] = useState(null)
   const [autoAdded, setAutoAdded] = useState(null)
-  const [modelReads, setModelReads] = useState({ count: 0, ids: [] })
+  const [modelReads, setModelReads] = useState({ count: 0, ids: [], groups: [] })
+  const [everyCard, setEveryCard] = useState(false) // list the card of every model read as well, not just the groups
+  const [shownGroup, setShownGroup] = useState(null) // key of the sender group whose cards are the only ones listed
   const [loadError, setLoadError] = useState('')
   const [accounts, setAccounts] = useState([])
   const [categories, setCategories] = useState([])
@@ -73,7 +75,7 @@ export default function Review() {
   }, [])
 
   const loadModelReads = useCallback(() => {
-    reviewApi.getModelReads().then(setModelReads).catch(() => {})
+    reviewApi.getModelReadGroups().then(setModelReads).catch(() => {})
   }, [])
 
   const loadPending = useCallback(async () => {
@@ -162,11 +164,21 @@ export default function Review() {
     [refresh, toast],
   )
 
+  // "Show all" of a group lists only its cards; the rest of the queue comes back with "Show everything".
+  const shownIds = useMemo(() => {
+    const group = modelReads.groups.find((g) => g.key === shownGroup)
+    return group ? new Set(group.ids) : null
+  }, [modelReads, shownGroup])
+  // The reads inside a group have no card of their own until asked for: hundreds of them would bury the rest.
+  const groupedIds = useMemo(() => new Set(modelReads.ids), [modelReads])
+
   // Rows created by a statement import are shown as one group per import; everything else as before.
   const { groups, loose } = useMemo(() => {
     const byImport = new Map()
     const rest = []
     for (const item of pending || []) {
+      if (shownIds && !(item.kind === 'transaction' && shownIds.has(item.id))) continue
+      if (!shownIds && !everyCard && item.kind === 'transaction' && groupedIds.has(item.id)) continue
       if (item.kind === 'transaction' && item.statement_import_id) {
         if (!byImport.has(item.statement_import_id)) {
           byImport.set(item.statement_import_id, {
@@ -181,20 +193,22 @@ export default function Review() {
       }
     }
     return { groups: [...byImport.values()], loose: rest }
-  }, [pending])
+  }, [pending, shownIds, groupedIds, everyCard])
 
-  // Approve every plain pending model read: one request, the server decides which.
-  const approveModelReads = useCallback(async () => {
+  // Approve one sender's plain pending model reads (or all of them): one request, the server decides which.
+  const approveModelReads = useCallback(async (group) => {
     try {
-      const { approved } = await reviewApi.approveModelReads(modelReads.ids)
+      const { approved } = await reviewApi.approveModelReads(group ? group.ids : modelReads.ids, group ? group.key : null)
       haptic()
       toast.success(`${approved} approved`)
     } catch (err) {
       if (err.response?.status === 409) loadPending() // the list moved on: show the new one
       throw err
     }
+    setShownGroup(null)
     await Promise.all([loadPending(), refresh()])
   }, [modelReads, loadPending, refresh, toast])
+
 
   const undoAdded = useCallback(
     async (item) => {
@@ -280,7 +294,14 @@ export default function Review() {
 
       {tab === 'pending' && (
         <>
-          <ModelReadsBar count={modelReads.count} onApprove={approveModelReads} />
+          <ModelReadGroups
+            groups={modelReads.groups}
+            shown={shownGroup}
+            onShow={setShownGroup}
+            onApprove={approveModelReads}
+            everyCard={everyCard}
+            onEveryCard={setEveryCard}
+          />
           {pending === null && !loadError && <Skeleton count={3} height={120} />}
           {pending && pending.length === 0 && (
             <EmptyState title="All caught up" hint="Nothing is waiting for your review." />

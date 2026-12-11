@@ -272,6 +272,7 @@ export default function StatementBatch() {
           <p className="statement-result__big">{totals.added} added to Review</p>
           <p className="upload-status__detail">
             {plural(totals.applied, 'file')} · {totals.duplicate} already in paisa{totals.repeated ? ` · ${totals.repeated} repeated across files` : ''} · {totals.skipped} skipped
+            {totals.deposits > 0 ? ` · ${totals.deposits} fixed deposit ${totals.deposits === 1 ? 'row' : 'rows'} linked` : ''}
           </p>
           {error && (
             <div className="form-error" role="alert">

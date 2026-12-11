@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { useNavigate } from 'react-router-dom'
 import { discardDocument, listLockedDocuments, unlockDocument } from '../../api/documents.js'
 import { useToast } from '../../context/ToastContext.jsx'
 import { formatDate } from '../../utils/format.js'
+import OpenMail from './OpenMail.jsx'
 import '../investments/Portfolio.css'
 
 function errorText(err, fallback) {
@@ -72,13 +73,12 @@ function LockedRow({ item, onDone }) {
       <span className="statement__title">{item.title}</span>
       <span className="statement__meta">{metaLine(item)}</span>
       {item.inbox_message_id ? (
-        <Link
+        <OpenMail
+          messageId={item.inbox_message_id}
+          hint
           className="link-btn statement__mail"
-          to={`/inbox/${item.inbox_message_id}?hint=password`}
-          aria-label={`Open the mail for ${item.title}`}
-        >
-          Open the mail
-        </Link>
+          ariaLabel={`Open the mail for ${item.title}`}
+        />
       ) : (
         item.source === 'mail' && <span className="statement__meta">The mail is no longer in Inbox</span>
       )}

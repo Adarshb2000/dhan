@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.ai import deposits
 from app.ai import duplicates as dup
 from app.ai import queue
 from app.ai.llm import get_llm_provider
@@ -70,7 +71,7 @@ async def run_once(
         task = await queue.claim_next(session, worker_id, state.model, state.since)
         if task is None:
             return False
-        task_id, task_type, task_model = task.id, task.type, task.model
+        task_id, task_type, task_model, task_user = task.id, task.type, task.model, task.user_id
         state.used(task_model)
         mail_origin = is_mail_origin(task)
         # Content stays out of logs and error columns: mail, statement pages, and a receipt in its text stage
@@ -90,6 +91,8 @@ async def run_once(
                 session, task_id, worker_id, parsed_result, confidence, linked_id, task.matched_transaction_id
             )
             logger.info("task %s (%s) completed, linked transaction %s", task_id, task_type, linked_id)
+            if linked_id is not None and task_type in ("sms", "email"):  # a debit may be what a waiting deposit needs
+                await deposits.sweep_if_waiting(session_maker, task_user)
             for stored in getattr(task, "post_commit_delete", []):  # files whose rows are now committed
                 await remove_file(stored)
             if mail_origin:  # the mail's own copy is sealed in the Inbox; the working files are not kept

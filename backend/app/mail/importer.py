@@ -24,6 +24,7 @@ from pathlib import Path
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.ai import deposits
 from app.ai import duplicates as dup
 from app.ai import limits
 from app.ai.service import InvalidAttachment, StorageFull
@@ -537,7 +538,20 @@ async def _flush(session: AsyncSession, import_id: uuid.UUID, c: dict, position:
     return (await session.execute(select(MailImport.status).where(MailImport.id == import_id))).scalar_one_or_none() or "cancelled"
 
 
+async def _sweep_deposits(session_maker: async_sessionmaker[AsyncSession], user_id: uuid.UUID) -> None:
+    """A finished import may have brought the debit of a deposit that was waiting (Phase 22.7). Never fails the job."""
+    try:
+        async with session_maker() as session:
+            await dup.lock_user(session, user_id)
+            await deposits.sweep_awaiting(session, user_id)
+            await session.commit()
+    except Exception as exc:  # noqa: BLE001 — class name only; the content is private
+        logger.warning("deposit sweep after import failed: %s", exc.__class__.__name__)
+
+
 async def _finish(session_maker, imp_id: uuid.UUID, user_id: uuid.UUID, status: str, error: str | None = None) -> None:
+    if status == "done":
+        await _sweep_deposits(session_maker, user_id)
     async with session_maker() as session:
         await session.execute(
             update(MailImport)

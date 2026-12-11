@@ -2,7 +2,11 @@ import { useEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import './Modal.css'
 
-export default function Modal({ title, onClose, children }) {
+const FOCUSABLE =
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+
+// size="large": a wide dialog (full screen on a phone), for content that needs room such as an opened mail.
+export default function Modal({ title, onClose, children, size }) {
   const dialog = useRef(null)
   // Read during the first render: an autoFocus field is focused at commit, before any effect runs, so reading
   // activeElement in an effect would capture the dialog's own field instead of whatever opened it.
@@ -13,17 +17,35 @@ export default function Modal({ title, onClose, children }) {
   // If the opener is gone (a menu item that unmounted), it falls back to <main>.
   useEffect(() => {
     const d = dialog.current
-    if (d && !d.contains(document.activeElement)) d.focus()
+    if (d && !d.contains(document.activeElement)) d.focus({ preventScroll: true })
     const from = opener.current
     return () => {
       const target = from && from.isConnected && from !== document.body ? from : document.getElementById('main')
-      target?.focus()
+      target?.focus({ preventScroll: true })
     }
   }, [])
 
   useEffect(() => {
     function onKeyDown(e) {
       if (e.key === 'Escape') onClose()
+      if (e.key !== 'Tab' || !dialog.current) return
+      // Focus trap: Tab and Shift+Tab cycle inside the dialog.
+      const items = [...dialog.current.querySelectorAll(FOCUSABLE)].filter((el) => el.offsetParent !== null)
+      if (items.length === 0) {
+        e.preventDefault()
+        dialog.current.focus({ preventScroll: true })
+        return
+      }
+      const first = items[0]
+      const last = items[items.length - 1]
+      const active = document.activeElement
+      if (e.shiftKey && (active === first || active === dialog.current || !dialog.current.contains(active))) {
+        e.preventDefault()
+        last.focus()
+      } else if (!e.shiftKey && (active === last || !dialog.current.contains(active))) {
+        e.preventDefault()
+        first.focus()
+      }
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
@@ -34,7 +56,7 @@ export default function Modal({ title, onClose, children }) {
   return createPortal(
     <div className="modal-overlay" onClick={onClose}>
       <div
-        className="modal"
+        className={size === 'large' ? 'modal modal--large' : 'modal'}
         ref={dialog}
         tabIndex={-1}
         role="dialog"

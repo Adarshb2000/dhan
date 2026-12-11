@@ -211,6 +211,7 @@ async def batch_view(session: AsyncSession, user_id: uuid.UUID, batch_id: uuid.U
             "repeated": sum(views[i.id]["repeated"] for i in pending + applied),
             "skipped": sum(c["skipped"] for c in counted),
             "added": sum(views[i.id]["added"] or 0 for i in applied),
+            "deposits": sum(views[i.id]["deposits"] for i in applied),
         },
         "blocked": [
             {"id": i.id, "filename": i.filename, "reason": i.status} for i in imports if i.status in ("processing", "needs_password")

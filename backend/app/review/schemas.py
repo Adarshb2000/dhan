@@ -173,6 +173,25 @@ class ModelReads(BaseModel):
 
 class ApproveModelReads(BaseModel):
     ids: list[uuid.UUID]
+    group: str | None = None  # approve one sender's reads only: the group key from /model-reads/groups
+
+
+class ModelReadGroup(BaseModel):
+    """The pending plain model reads of one sender (Phase 22.7)."""
+
+    key: str  # "sms:<hash>" | "mail:<hash>" | "unknown"
+    kind: Literal["sms", "mail", "unknown"]
+    label: str  # SMS sender ID, mail domain, or "Sender not recorded"
+    count: int
+    ids: list[uuid.UUID]
+    samples: list[TransactionSummary]  # the newest three
+    counts_for_trust: bool = False  # approving it counts one approval for this sender; false for imported mail and fallback groups
+
+
+class ModelReadGroups(BaseModel):
+    count: int
+    ids: list[uuid.UUID]
+    groups: list[ModelReadGroup]
 
 
 class ApproveAllResult(BaseModel):

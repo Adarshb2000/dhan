@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { closeDeposit, renewDeposit, reopenDeposit, undoRenewal } from '../../api/deposits.js'
+import { closeDeposit, findDebit, renewDeposit, reopenDeposit, undoRenewal } from '../../api/deposits.js'
 import { useToast } from '../../context/ToastContext.jsx'
 import { formatDate } from '../../utils/format.js'
 import { formatMoney } from '../../utils/money.js'
@@ -22,6 +22,7 @@ export default function DepositPanel({ account, onChanged }) {
   const [form, setForm] = useState({ maturity_date: '', maturity_amount: '', rate: '' })
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
   if (!deposit) return null
   const currency = account.currency
   const matures = maturesText(deposit)
@@ -36,6 +37,26 @@ export default function DepositPanel({ account, onChanged }) {
       onChanged()
     } catch (err) {
       setError(err.response?.data?.detail || 'Could not do that.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  // The same single-candidate rule as the automatic link: funded, or the reason no debit was taken.
+  async function lookAgain() {
+    setBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      const found = await findDebit(deposit.id)
+      if (found.funded) {
+        toast.success('Found the debit that paid for this deposit')
+        onChanged()
+      } else {
+        setNotice(found.reason || 'No single debit fits yet.')
+      }
+    } catch (err) {
+      setError(err.response?.data?.detail || 'Could not look for the debit.')
     } finally {
       setBusy(false)
     }
@@ -103,12 +124,18 @@ export default function DepositPanel({ account, onChanged }) {
       )}
       {deposit.closure_pending && <div className="review-card__notice">A credit that may be this deposit paying out waits in Review.</div>}
       {error && <div className="form-error" role="alert">{error}</div>}
+      {notice && <div className="review-card__notice" role="status">{notice}</div>}
 
       {(deposit.status === 'open' || deposit.status === 'awaiting_source') && !renewing && (
         <div className="account-actions">
           {deposit.status === 'open' && (
             <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => setRenewing(true)}>
               Renew
+            </button>
+          )}
+          {deposit.status === 'awaiting_source' && (
+            <button type="button" className="btn btn-secondary" disabled={busy} onClick={lookAgain}>
+              Look for the debit again
             </button>
           )}
           <button

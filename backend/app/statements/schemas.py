@@ -100,6 +100,7 @@ class ImportOut(BaseModel):
     date_to: date | None
     message: str | None
     added: int | None  # set once applied
+    deposits: int = 0  # rows that funded or paid out a fixed deposit (Phase 22.7)
 
 
 class ImportSummary(BaseModel):
@@ -169,6 +170,7 @@ class BatchTotals(BaseModel):
     repeated: int
     skipped: int
     added: int
+    deposits: int = 0
 
 
 class BatchOut(BaseModel):

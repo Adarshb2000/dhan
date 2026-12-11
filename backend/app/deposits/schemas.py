@@ -107,6 +107,12 @@ class FundIn(BaseModel):
         return self
 
 
+class FindDebitOut(BaseModel):
+    funded: bool
+    reason: str | None = None  # why no debit was taken, when funded is false
+    deposit: DepositOut
+
+
 class ApplyRenewalIn(BaseModel):
     target_id: uuid.UUID | None = None  # needed only when the advice did not name its deposit
 

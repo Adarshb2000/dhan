@@ -9,11 +9,12 @@ insert path of its own. ``parsed_result`` (JSONB) is only ever mutated by
 reassigning a fresh dict.
 """
 
+import json
 import uuid
 from datetime import date as Date, datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
-from sqlalchemy import DateTime, and_, cast, delete, exists, func, or_, select, update
+from sqlalchemy import DateTime, and_, case, cast, delete, exists, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai import transaction_matcher as matcher
@@ -842,18 +843,111 @@ async def model_read_ids(session: AsyncSession, user_id: uuid.UUID) -> list[uuid
     )
 
 
-async def approve_model_reads(session: AsyncSession, user_id: uuid.UUID, expected: set[uuid.UUID]) -> int:
+UNKNOWN_GROUP = "unknown"
+ACCOUNT_GROUP = "acct:"
+UNKNOWN_LABEL = "Sender not recorded"
+
+
+def _group_of(task_type: str, stored, raw_input: str | None, tx: Transaction) -> tuple[str, str, str]:
+    """(key, kind, label) of the sender group of a pending model read. A read made before senders were recorded has
+    none for mail (its content is sealed); an SMS still holds its text, so its header is read from there. Otherwise it
+    is grouped by the account it was booked to and its kind (``acct:<account id>:<kind>``): a fallback that never
+    counts toward trust. No account at all: "unknown"."""
+    if isinstance(stored, dict) and stored.get("kind") in ("sms", "mail") and stored.get("hash"):
+        return f"{stored['kind']}:{stored['hash']}", stored["kind"], str(stored.get("label") or "")
+    if task_type == "sms" and raw_input:
+        try:
+            payload = json.loads(raw_input)
+        except ValueError:
+            payload = None
+        found = trusted.group_sender_of("sms", payload) if isinstance(payload, dict) else None
+        if found is not None:
+            return f"sms:{found.hash}", "sms", found.label
+    account_id = tx.source_account_id or tx.destination_account_id
+    if account_id is not None and task_type in ("sms", "email"):
+        kind = "sms" if task_type == "sms" else "mail"
+        return f"{ACCOUNT_GROUP}{account_id}:{kind}", kind, ""  # the label needs the account name: filled in by the caller
+    return UNKNOWN_GROUP, "unknown", UNKNOWN_LABEL
+
+
+async def _model_reads_by_group(
+    session: AsyncSession, user_id: uuid.UUID
+) -> tuple[dict[str, tuple[str, str, list[Transaction]]], set[str]]:
+    """({group key: (kind, label, newest-first reads)}, the keys whose approval can count toward trusting a sender)."""
+    rows = (
+        await session.execute(
+            select(
+                Transaction,
+                # scalar subqueries, not a join: the filter below already correlates against ai_tasks
+                select(AITask.type).where(AITask.id == Transaction.ai_task_id).correlate(Transaction).scalar_subquery(),
+                select(AITask.parsed_result["sender_group"]).where(AITask.id == Transaction.ai_task_id).correlate(Transaction).scalar_subquery(),
+                select(case((AITask.type == "sms", AITask.raw_input), else_=None)).where(AITask.id == Transaction.ai_task_id).correlate(Transaction).scalar_subquery(),
+                select(AITask.parsed_result["sender"]).where(AITask.id == Transaction.ai_task_id).correlate(Transaction).scalar_subquery(),
+            )
+            .where(*_plain_model_reads_where(user_id))
+            .order_by(Transaction.created_at.desc(), Transaction.id)
+        )
+    ).all()
+    groups: dict[str, tuple[str, str, list[Transaction]]] = {}
+    counts: set[str] = set()
+    for tx, task_type, stored, raw, trust_sender in rows:
+        key, kind, label = _group_of(task_type, stored, raw, tx)
+        groups.setdefault(key, (kind, label, []))[2].append(tx)
+        if trust_sender and not key.startswith((ACCOUNT_GROUP, UNKNOWN_GROUP)):  # a signed mail or an operator SMS header
+            counts.add(key)
+    fallback = {k: g for k, g in groups.items() if k.startswith(ACCOUNT_GROUP)}
+    if fallback:
+        names = await tx_service.account_names(session, [uuid.UUID(k.split(":")[1]) for k in fallback])
+        for key, (kind, _, txs) in fallback.items():
+            name = names.get(uuid.UUID(key.split(":")[1])) or "an account"
+            groups[key] = (kind, f"{'Mail' if kind == 'mail' else 'SMS'} · {name} (sender not recorded)", txs)
+    return groups, counts
+
+
+async def model_read_groups(session: AsyncSession, user_id: uuid.UUID) -> schemas.ModelReadGroups:
+    """The plain pending model reads grouped by who sent the message, biggest group first. A group lists the ids of
+    all its reads and its three newest as samples. Everything with an open question is already left out."""
+    groups, counts = await _model_reads_by_group(session, user_id)
+    newest = [tx for _, _, txs in groups.values() for tx in txs[:3]]
+    summaries = await _summaries(session, newest)
+    out = [
+        schemas.ModelReadGroup(
+            key=key, kind=kind, label=label, count=len(txs), ids=[t.id for t in reversed(txs)],
+            samples=[summaries[t.id] for t in txs[:3]], counts_for_trust=key in counts,
+        )
+        for key, (kind, label, txs) in groups.items()
+    ]
+    out.sort(key=lambda g: (-g.count, g.label, g.key))
+    seen: dict[str, int] = {}
+    for g in out:  # two groups never show one label
+        seen[g.label] = seen.get(g.label, 0) + 1
+    numbered: dict[str, int] = {}
+    for g in out:
+        if seen[g.label] > 1:
+            numbered[g.label] = numbered.get(g.label, 0) + 1
+            g.label = f"{g.label} ({numbered[g.label]})"
+    ids = [i for g in out for i in g.ids]
+    return schemas.ModelReadGroups(count=len(ids), ids=ids, groups=out)
+
+
+async def approve_model_reads(
+    session: AsyncSession, user_id: uuid.UUID, expected: set[uuid.UUID], group: str | None = None
+) -> int:
     """Approve the plain pending model reads the user was shown. One DB transaction. The set is compared under the
     user's lock: if it is no longer exactly ``expected`` (a message arrived, a card was acted on) nothing is approved
     and the caller gets a 409. Trust: each sender gains at most ONE clean approval from the whole batch, because trust
     should come from items looked at one by one. Returns how many were approved."""
     try:
         await dup.lock_user(session, user_id)
+        where = _plain_model_reads_where(user_id)
+        if group is not None:  # one sender's reads: the group is worked out now, under the lock
+            members, _ = await _model_reads_by_group(session, user_id)
+            where = [*where, Transaction.id.in_([t.id for t in members.get(group, ("", "", []))[2]])]
         txs = list(
             (
                 await session.execute(
                     select(Transaction)
-                    .where(*_plain_model_reads_where(user_id))
+                    .where(*where)
                     .order_by(Transaction.created_at, Transaction.id)
                     .with_for_update()
                     .execution_options(populate_existing=True)
@@ -865,7 +959,8 @@ async def approve_model_reads(session: AsyncSession, user_id: uuid.UUID, expecte
         counted: set = set()
         for tx in txs:
             await _set_status(session, tx, "confirmed")
-            await trusted.record_clean(session, tx, counted)
+            if group is None or not group.startswith(ACCOUNT_GROUP):  # an account group says nothing about a sender
+                await trusted.record_clean(session, tx, counted)
             await ai_transfers.settle(session, tx.id, allow_auto=False)  # a possible transfer only, never automatic
         await session.commit()
     except BaseException:

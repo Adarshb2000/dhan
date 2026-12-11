@@ -239,6 +239,37 @@ async def confirm(session: AsyncSession, user_id: uuid.UUID, fd_id: uuid.UUID, d
     return out
 
 
+async def find_debit(session: AsyncSession, user_id: uuid.UUID, fd_id: uuid.UUID) -> schemas.FindDebitOut:
+    """Look for the funding debit of a waiting deposit again (the same single-candidate rule as the automatic link)."""
+    try:
+        await dup.lock_user(session, user_id)
+        fd = await get(session, user_id, fd_id, lock=True)
+        if fd.status != "awaiting_source":
+            raise DepositConflict("This deposit is not waiting for a source")
+        found = False
+        reason = None
+        if fd.validated_by == "unsure":
+            reason = "Choose the debit yourself: the advice could be a renewal."
+        else:
+            try:
+                async with session.begin_nested():
+                    found = await ai_deposits.try_fund_existing_debit(session, fd) is not None
+            except ai_deposits.DepositRefused as exc:
+                reason = str(exc)
+            if not found and reason is None:
+                several = len(await ai_deposits.candidate_debits(session, fd, confirmed_only=False)) > 1 or await ai_deposits._competing(session, fd)
+                reason = (
+                    "More than one debit or deposit of this amount fits. Choose the debit that paid for this deposit."
+                    if several else "No single debit fits yet: none of this amount near the start date. Import the statement, then look again."
+                )
+        out = await get_out(session, user_id, fd.id)
+        await session.commit()
+    except BaseException:
+        await session.rollback()
+        raise
+    return schemas.FindDebitOut(funded=found, reason=None if found else reason, deposit=out)
+
+
 async def fund(session: AsyncSession, user_id: uuid.UUID, fd_id: uuid.UUID, data: schemas.FundIn) -> schemas.DepositOut:
     """The user says what paid for the deposit: an existing debit (converted into the transfer) or an account (a new transfer)."""
     try:
@@ -319,7 +350,7 @@ async def _put_back(session: AsyncSession, user_id: uuid.UUID, task: AITask, fla
             values["ocr_text"] = receipt.ocr_text
         else:
             values["model"] = "ocr"
-        values["raw_input"] = json.dumps({flag: True})
+        values["raw_input"] = json.dumps({**ai_service.stored_flags(task.raw_input), flag: True})  # keeps the other override
     elif task.type == "email" and task.raw_input and not ai_service.is_mail_origin(task):
         raw = ai_service.load_raw_input(task.raw_input)
         raw[flag] = True

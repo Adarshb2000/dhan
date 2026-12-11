@@ -101,6 +101,27 @@ def sender_of(task_type: str, payload: dict) -> Sender | None:
     return None
 
 
+_BARE_SMS_ID = re.compile(r"^[A-Z][A-Z0-9-]{2,14}$")
+
+
+def group_sender_of(task_type: str, payload: dict) -> Sender | None:
+    """Who a message came from, for grouping Review (Phase 22.7). Unlike ``sender_of`` this needs no signature: it only
+    groups, it never trusts. Imported mail has none. SMS: the operator-prefixed ID, else a bare letters ID
+    (a phone number is never kept). Mail: the lower-cased From address, hashed; the label is its domain."""
+    if task_type == "sms":
+        raw = str(payload.get("sender") or "").strip().upper()
+        sender_id = normalise_sms_id(raw) or (raw if _BARE_SMS_ID.match(raw) else None)
+        return None if sender_id is None else Sender("sms", _hash("sms-group", sender_id), sender_id)
+    if task_type == "email":
+        address = parseaddr(str(payload.get("from") or ""))[1].strip().lower()
+        domain = dkim_check.from_domain(payload.get("from"))
+        if not address or domain is None:
+            return None
+        label = f"{domain} (one sender)" if dkim_check.is_webmail(domain) else domain  # a webmail domain is many people
+        return Sender("mail", _hash("mail-group", address), label[:100])
+    return None
+
+
 def sender_in(parsed_result: dict | None) -> Sender | None:
     ref = (parsed_result or {}).get("sender")
     if not isinstance(ref, dict) or ref.get("kind") not in ("sms", "mail") or not ref.get("hash"):

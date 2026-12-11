@@ -10,7 +10,7 @@ const ALLOWLIST = new Map([
   ['src/components/tags/TagForm.jsx', 'tag colour presets are user data'],
   // The sandboxed iframe that shows an email: a separate document that cannot see the page's CSS variables
   // and must render the mail on white, as its sender intended.
-  ['src/pages/InboxMessage.jsx', 'sandboxed email document'],
+  ['src/components/mail/MailMessageView.jsx', 'sandboxed email document'],
 ])
 
 import { readdirSync, readFileSync } from 'node:fs'

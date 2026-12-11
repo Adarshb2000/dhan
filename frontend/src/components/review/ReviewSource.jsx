@@ -1,8 +1,8 @@
-import { Link } from 'react-router-dom'
 import { formatDate } from '../../utils/format.js'
+import OpenMail from './OpenMail.jsx'
 
 // Where a Review item came from, so it can be checked by hand. A mail is only a link: it stays sealed and opens
-// through the Inbox, which asks for the unlock the user already knows. onViewReceipt (optional) adds a
+// in a dialog over Review, which asks for the unlock the user already knows (once per tab). onViewReceipt (optional) adds a
 // "View receipt" button when the source is, or came with, a receipt.
 export default function ReviewSource({ origin, title, onViewReceipt }) {
   if (!origin || origin.kind === 'manual') return null
@@ -11,13 +11,12 @@ export default function ReviewSource({ origin, title, onViewReceipt }) {
   let body = null
   if (origin.kind === 'mail') {
     body = origin.inbox_message_id ? (
-      <Link
+      <OpenMail
+        messageId={origin.inbox_message_id}
         className="link-btn review-source__link"
-        to={`/inbox/${origin.inbox_message_id}?from=review`}
-        aria-label={`Open the mail${file ? ` (${file})` : ''} for ${name}`}
-      >
-        Open the mail{file ? ` (${file})` : ''}
-      </Link>
+        label={`Open the mail${file ? ` (${file})` : ''}`}
+        ariaLabel={`Open the mail${file ? ` (${file})` : ''} for ${name}`}
+      />
     ) : (
       <span>The mail is no longer in Inbox</span>
     )

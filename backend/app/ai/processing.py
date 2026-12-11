@@ -18,7 +18,7 @@ from sqlalchemy.dialects.postgresql import array, insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.accounts import numbers
-from app.ai import deposit_advice
+from app.ai import card_statement, deposit_advice
 from app.ai import duplicates as dup
 from app.ai import service
 from app.ai.wake_retry import is_local_server
@@ -158,6 +158,8 @@ def outcome_reason(task: AITask, outcome: str | None, accounts: frozenset = froz
         return (
             f"An account ending {parsed['last_four']} was added later. Process again, or create it in Review."
         )
+    if parsed.get("not_receipt") == card_statement.NOT_RECEIPT:
+        return card_statement.TEXT
     if _tx_deleted(task, outcome):
         return "Its transaction was deleted"
     if isinstance(parsed.get("deposit"), dict) and outcome in ("deposit", "review"):
@@ -309,6 +311,19 @@ def can_reprocess_advice(task: AITask, receipt: Receipt | None) -> bool:
     )
 
 
+def can_not_statement(task: AITask, receipt: Receipt | None) -> bool:
+    """A receipt the card statement rule set aside: "Not a statement: read it as a receipt" reads its text again with
+    that rule off for it. Needs the stored text."""
+    parsed = task.parsed_result or {}
+    return (
+        task.type == "receipt"
+        and task.status == "completed"
+        and parsed.get("not_receipt") == card_statement.NOT_RECEIPT
+        and receipt is not None
+        and bool(receipt.ocr_text)
+    )
+
+
 def _actions(task: AITask, outcome: str | None, accounts: frozenset = frozenset(), receipt: Receipt | None = None) -> list[str]:
     actions = []
     deposit = (task.parsed_result or {}).get("deposit")
@@ -316,6 +331,8 @@ def _actions(task: AITask, outcome: str | None, accounts: frozenset = frozenset(
         actions.append("restore_expense")
     if can_reprocess_advice(task, receipt):
         actions.append("reprocess")
+    if can_not_statement(task, receipt):
+        actions.append("not_statement")
     if outcome == "duplicate":
         actions.append("undo_duplicate")
     if (task.parsed_result or {}).get("transfer_pair") and task.linked_transaction_id is not None and not (task.parsed_result or {}).get("transfer_undone"):
@@ -683,6 +700,27 @@ async def reprocess_task(session: AsyncSession, user_id: uuid.UUID, task_id: uui
     task.queued_at = func.now()  # the DB clock, the one claim_next compares against
     await session.commit()
     await session.refresh(task, ["queued_at"])  # set by the DB; load it before anyone reads it
+    return (await decorate(session, user_id, [task]))[0]
+
+
+async def not_a_statement(session: AsyncSession, user_id: uuid.UUID, task_id: uuid.UUID) -> dict:
+    """"Not a statement: read it as a receipt": the stored text goes through the receipt reader again with the card
+    statement rule switched off for this one task."""
+    task = await _lock_overridable(session, user_id, task_id)
+    receipt = (await session.execute(select(Receipt).where(Receipt.ai_task_id == task.id))).scalar_one_or_none()
+    if not can_not_statement(task, receipt):
+        await session.rollback()
+        raise NotOverridable("This item is not a card statement set aside")
+    if not await _claim_retry_slot(session, user_id, datetime.now(timezone.utc)):
+        await session.rollback()
+        raise RetryLimited("Too many retries. Try again later.")
+    values = dict(_REQUEUE)
+    values.update(ocr_text=receipt.ocr_text, matched_transaction_id=None, raw_input=json.dumps({**service.stored_flags(task.raw_input), card_statement.FLAG: True}))
+    for key, value in values.items():
+        setattr(task, key, value)
+    task.queued_at = func.now()
+    await session.commit()
+    await session.refresh(task, ["queued_at"])
     return (await decorate(session, user_id, [task]))[0]
 
 

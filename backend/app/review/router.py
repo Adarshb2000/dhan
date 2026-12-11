@@ -11,7 +11,7 @@ from app.models import User
 from app.review import duplicates as duplicates_service
 from app.review import service
 from app.review import transfers as transfers_service
-from app.review.schemas import ActionResult, ApproveAllResult, ApproveModelReads, AutoAddedItem, AutoMergedItem, ModelReads, EvidenceOut, CreateFromTask, PairInfo, PickCard, ReviewCount, ReviewItem
+from app.review.schemas import ActionResult, ApproveAllResult, ApproveModelReads, AutoAddedItem, AutoMergedItem, ModelReadGroups, ModelReads, EvidenceOut, CreateFromTask, PairInfo, PickCard, ReviewCount, ReviewItem
 from app.transactions.schemas import TransactionUpdate
 
 router = APIRouter()
@@ -44,11 +44,16 @@ async def model_reads(current_user: User = Depends(get_active_user), session: As
     return ModelReads(count=len(ids), ids=ids)
 
 
+@router.get("/model-reads/groups", response_model=ModelReadGroups)
+async def model_read_groups(current_user: User = Depends(get_active_user), session: AsyncSession = Depends(get_db)):
+    return await service.model_read_groups(session, current_user.id)
+
+
 @router.post("/model-reads/approve", response_model=ApproveAllResult)
 async def approve_model_reads(
     data: ApproveModelReads, current_user: User = Depends(get_active_user), session: AsyncSession = Depends(get_db)
 ):
-    return ApproveAllResult(approved=await _run(service.approve_model_reads(session, current_user.id, set(data.ids))))
+    return ApproveAllResult(approved=await _run(service.approve_model_reads(session, current_user.id, set(data.ids), data.group)))
 
 
 @router.get("/auto-added", response_model=list[AutoAddedItem])
