@@ -285,3 +285,71 @@ Link each locked document from mail to its mail, so the expected password can be
 - Frontend: build, check:tokens, check:contrast; the hint extraction is a pure function in its own module, checked
   by a Playwright run (bundled Chromium) of the inbox page with a mocked message that has a password sentence and
   one without; screenshots at 360px and 1280px of the locked card and the hint box.
+
+---
+
+# Phase 22.5: trusted senders, and two layout fixes
+
+## Why
+
+- Review holds many transactions at 95%. Those are model reads: a model read is capped at 0.95
+  (`parsing.LLM_MAX_CONFIDENCE`, `receipt_processor.LLM_CONFIDENCE_CAP`) and only 0.97 and up is confirmed without
+  Review (`ai/service.CONFIRM_THRESHOLD`). The owner approves the same senders' reads over and over.
+- The tag picker in the transaction form lists every tag as a 44px-tall row: eleven tags fill a phone screen.
+- The Transactions filter panel opens in the narrow column beside search: date inputs are cut ("11/:"), Reset and
+  Apply spill out of the panel, and a large empty area opens on the left.
+
+## Owner decisions (2026-12-11)
+
+- Learn per sender: after the user approves N model reads from one sender with no edits, later model reads from
+  that sender are added without Review. Plus an "Approve all model reads" action in Review for the backlog.
+- Ship with the Review crash hotfix (002e685) and 22.4, not before.
+
+## Design
+
+### Trusted senders
+
+- Sender key: SMS → the sender ID as received (e.g. `VM-HDFCBK`, normalised: upper case, the 2-letter operator
+  prefix and dash removed → `HDFCBK`); mail → keyed HMAC (same key family as `message_id_hash`) of the lower-cased
+  From address, with the display label = the address's domain. Receipts uploaded by hand have no sender and never
+  learn. Never store a mail address in plain text.
+- New table `trusted_senders` (migration `0019_*`, down_revision '0018' — 22.4 may add 0018; if 22.4 adds no
+  migration, use 0018 with down_revision '0017' and the architect renumbers at merge): `id`, `user_id` (FK cascade),
+  `kind` (`sms|mail`), `sender_hash` (64), `label` (≤100, SMS ID or mail domain), `clean_approvals` int,
+  `trusted` bool, `trusted_at`, `updated_at`; unique (user_id, kind, sender_hash).
+- Counting (in the review service, where a pending transaction is approved): only a transaction whose source task
+  was a model read (`ai_confidence` equal to the cap, or a flag the parser sets: prefer an explicit
+  `parsed_result["read_by"] = "model"` marker set where the cap is applied) counts. Approved with no field changed
+  → `clean_approvals += 1`; reaching `TRUST_AFTER = 5` sets `trusted`. Approved after an edit, rejected or deleted
+  → `clean_approvals = 0` and `trusted = false`. A later edit or delete of an auto-added transaction from a trusted
+  sender also revokes trust (counts reset).
+- Booking: when a model read's sender is trusted, its status is `confirmed` instead of `pending_review`, the
+  transaction is marked (`parsed_result["trusted_sender"] = true`, and a visible reason "Added: trusted sender
+  <label>") and it appears in the existing "added automatically" list (`/review/auto-merged` or the equivalent) so it
+  can be checked and undone. Every rule that already sends an item to Review (duplicates, transfers, FD, ambiguous
+  account, amount problems, model_says_no) still wins: trust only replaces the confidence gate.
+- Settings → "Trusted senders": list label, approvals, trusted since; "Stop trusting" resets. Shows the rule text.
+- Review: "Approve all model reads (N)" with a confirm sheet stating the count; it approves only pending model
+  reads with no other open question; each counts as a clean approval.
+
+### Tag picker
+
+- Tags render as wrapping toggle chips (button `aria-pressed`, dot + name), 44px hit height kept by padding, in the
+  transaction form, the review edit form and the filters. One shared component.
+
+### Filters
+
+- The filter panel opens full width below the search row (not in the side column), its fields in a responsive
+  grid; date inputs at least 150px; Reset/Apply inside the panel, right-aligned, wrapping on phones. Nothing
+  overflows from 320px up. Token-only CSS.
+
+## Tests
+
+- Sender key normalisation (SMS prefixes; mail HMAC, no plain address stored).
+- 5 clean approvals trust a sender; the 6th model read is confirmed and listed as added automatically; an edit
+  before 5 resets; editing or deleting an auto-added one revokes; a hand-uploaded receipt never counts; a
+  rule-based read (0.99) does not count; another user's trust never applies.
+- Trust never bypasses: a duplicate, a transfer pair, an FD advice, an ambiguous account still go to Review.
+- Approve-all: approves only plain model reads, counts them.
+- Frontend: build, check:tokens, check:contrast; Playwright (bundled Chromium) screenshots at 360px and 1280px of
+  the form with 11 tags, the filter panel open, Settings trusted senders, Review approve-all sheet.
