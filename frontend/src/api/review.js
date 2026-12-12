@@ -151,3 +151,15 @@ export async function undoAutoAdded(txId) {
   const { data } = await api.post(`/review/auto-added/${txId}/undo`)
   return data
 }
+
+// Phase 22.10: dismiss or discard many cards at once (at most 500). Each takes the path its own button takes;
+// refused ones come back in `skipped` with a reason. Undo restores only what the server said could be.
+export async function dismissMany(items) {
+  const { data } = await api.post('/review/dismiss-many', { items })
+  return data
+}
+
+export async function undismissMany(items) {
+  const { data } = await api.post('/review/undismiss-many', { items })
+  return data
+}

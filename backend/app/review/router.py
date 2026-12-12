@@ -11,7 +11,7 @@ from app.models import User
 from app.review import duplicates as duplicates_service
 from app.review import service
 from app.review import transfers as transfers_service
-from app.review.schemas import ActionResult, ApproveAllResult, ApproveModelReads, AutoAddedItem, AutoMergedItem, ModelReadGroups, ModelReads, EvidenceOut, CreateFromTask, PairInfo, PickCard, RecheckResult, ReviewCount, ReviewItem
+from app.review.schemas import ActionResult, BulkItems, DismissManyResult, UndismissManyResult, ApproveAllResult, ApproveModelReads, AutoAddedItem, AutoMergedItem, ModelReadGroups, ModelReads, EvidenceOut, CreateFromTask, PairInfo, PickCard, RecheckResult, ReviewCount, ReviewItem
 from app.transactions.schemas import TransactionUpdate
 
 router = APIRouter()
@@ -120,6 +120,16 @@ async def unmerge(task_id: uuid.UUID, current_user: User = Depends(get_active_us
 @router.post("/tasks/{task_id}/dismiss", response_model=ActionResult)
 async def dismiss(task_id: uuid.UUID, current_user: User = Depends(get_active_user), session: AsyncSession = Depends(get_db)):
     return await _run(service.dismiss_task(session, current_user.id, task_id))
+
+
+@router.post("/dismiss-many", response_model=DismissManyResult)
+async def dismiss_many(data: BulkItems, current_user: User = Depends(get_active_user), session: AsyncSession = Depends(get_db)):
+    return await _run(service.dismiss_many(session, current_user.id, data.items))
+
+
+@router.post("/undismiss-many", response_model=UndismissManyResult)
+async def undismiss_many(data: BulkItems, current_user: User = Depends(get_active_user), session: AsyncSession = Depends(get_db)):
+    return await _run(service.undismiss_many(session, current_user.id, data.items))
 
 
 @router.post("/tasks/{task_id}/create", response_model=ActionResult, status_code=status.HTTP_201_CREATED)

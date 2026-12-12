@@ -715,7 +715,10 @@ async def _summary_of(session: AsyncSession, tx: Transaction) -> schemas.Transac
 # ------------------------------------------------------------------ transaction actions
 
 
-async def _change_status(session: AsyncSession, user_id: uuid.UUID, tx_id: uuid.UUID, new_status: str) -> schemas.ActionResult:
+async def _change_status(
+    session: AsyncSession, user_id: uuid.UUID, tx_id: uuid.UUID, new_status: str, *, commit: bool = True
+) -> schemas.ActionResult:
+    """``commit=False`` is for a caller that holds its own savepoint (the bulk dismiss): it commits or rolls back."""
     try:
         await dup.lock_user(session, user_id)  # first, before any row lock: an approval may suggest a transfer
         tx = await _lock_tx(session, user_id, tx_id)
@@ -740,9 +743,11 @@ async def _change_status(session: AsyncSession, user_id: uuid.UUID, tx_id: uuid.
             )
         if new_status == "confirmed":
             await ai_transfers.settle(session, tx.id, allow_auto=False)  # a possible transfer only, never automatic
-        await session.commit()
+        if commit:
+            await session.commit()
     except BaseException:
-        await session.rollback()
+        if commit:
+            await session.rollback()
         raise
     return schemas.ActionResult(task_id=tx.ai_task_id, transaction=await _summary_of(session, tx))
 
@@ -751,8 +756,10 @@ async def approve_transaction(session: AsyncSession, user_id: uuid.UUID, tx_id: 
     return await _change_status(session, user_id, tx_id, "confirmed")
 
 
-async def discard_transaction(session: AsyncSession, user_id: uuid.UUID, tx_id: uuid.UUID) -> schemas.ActionResult:
-    return await _change_status(session, user_id, tx_id, "discarded")
+async def discard_transaction(
+    session: AsyncSession, user_id: uuid.UUID, tx_id: uuid.UUID, *, commit: bool = True
+) -> schemas.ActionResult:
+    return await _change_status(session, user_id, tx_id, "discarded", commit=commit)
 
 
 async def _without_unchanged_components(
@@ -1159,7 +1166,10 @@ async def unmerge_task(session: AsyncSession, user_id: uuid.UUID, task_id: uuid.
     return schemas.ActionResult(task_id=task_id, transaction=await _summary_of(session, target))
 
 
-async def dismiss_task(session: AsyncSession, user_id: uuid.UUID, task_id: uuid.UUID) -> schemas.ActionResult:
+async def dismiss_task(
+    session: AsyncSession, user_id: uuid.UUID, task_id: uuid.UUID, *, commit: bool = True
+) -> schemas.ActionResult:
+    """``commit=False`` is for a caller that holds its own savepoint (the bulk dismiss): it commits or rolls back."""
     try:
         task, _ = await _lock_task(session, user_id, task_id)
         await _refuse_locked(session, task)
@@ -1171,18 +1181,118 @@ async def dismiss_task(session: AsyncSession, user_id: uuid.UUID, task_id: uuid.
             parsed.pop("merge", None)
             task.parsed_result = parsed
             task.matched_transaction_id = None
-            await session.commit()
+            if commit:
+                await session.commit()
             return schemas.ActionResult(task_id=task_id, transaction=None)
         parsed["dismissed"] = True
         parsed["dismissed_at"] = _iso_now()
         parsed["dismissed_by"] = "user"
         parsed["dismiss_reason"] = "user"
         task.parsed_result = parsed
+        if commit:
+            await session.commit()
+    except BaseException:
+        if commit:
+            await session.rollback()
+        raise
+    return schemas.ActionResult(task_id=task_id, transaction=None)
+
+
+# ------------------------------------------------------------------ bulk dismiss (Phase 22.10)
+
+BULK_MAX = 500
+_BULK_KINDS = ("transaction", "potential_match", "unlinked")  # the kinds whose single card has a Dismiss / Discard
+
+
+async def dismiss_many(
+    session: AsyncSession, user_id: uuid.UUID, items: list[schemas.BulkItem]
+) -> schemas.DismissManyResult:
+    """Dismiss many cards with the very code their own button runs (``dismiss_task`` / ``discard_transaction``).
+    Each item has its own savepoint, so a refused or failing one is reported and never stops the rest."""
+    from app.ai import processing  # noqa: PLC0415 - processing imports this module
+
+    if len(items) > BULK_MAX:
+        raise ReviewInvalid(f"At most {BULK_MAX} items at a time")
+    dismissed: list[schemas.BulkDone] = []
+    skipped: list[schemas.BulkSkipped] = []
+    seen: set[tuple[str, uuid.UUID]] = set()
+    try:
+        if any(item.kind == "transaction" for item in items):
+            # A discard takes the user's duplicate lock before its row locks. Take it once, before the first row
+            # lock of the batch, so a task row locked earlier in the batch never waits on it (lock order).
+            await dup.lock_user(session, user_id)
+        for item in items:
+            key = (item.kind, item.id)
+            if key in seen:
+                continue
+            seen.add(key)
+            if item.kind not in _BULK_KINDS:
+                skipped.append(schemas.BulkSkipped(kind=item.kind, id=item.id, reason="This card has its own buttons"))
+                continue
+            try:
+                async with session.begin_nested():
+                    if item.kind == "transaction":
+                        await discard_transaction(session, user_id, item.id, commit=False)
+                        undoable = False  # a discarded transaction has no way back today
+                    else:
+                        await dismiss_task(session, user_id, item.id, commit=False)
+                        task = await session.get(AITask, item.id)
+                        undoable = task is not None and processing.can_to_review(task, task_outcome(task))
+            except ReviewError as exc:
+                skipped.append(schemas.BulkSkipped(kind=item.kind, id=item.id, reason=str(exc)))
+            except Exception:  # noqa: BLE001 - one item failing must not stop the others
+                skipped.append(schemas.BulkSkipped(kind=item.kind, id=item.id, reason="Could not be dismissed"))
+            else:
+                dismissed.append(schemas.BulkDone(kind=item.kind, id=item.id, undoable=undoable))
         await session.commit()
     except BaseException:
         await session.rollback()
         raise
-    return schemas.ActionResult(task_id=task_id, transaction=None)
+    return schemas.DismissManyResult(dismissed=dismissed, skipped=skipped)
+
+
+async def undismiss_many(
+    session: AsyncSession, user_id: uuid.UUID, items: list[schemas.BulkItem]
+) -> schemas.UndismissManyResult:
+    """Bring back what a bulk dismiss set aside, by the path the Processing page's "Send to Review" takes.
+    Only a task the user dismissed is touched; anything else in the list is reported and left alone."""
+    from app.ai import processing  # noqa: PLC0415
+
+    if len(items) > BULK_MAX:
+        raise ReviewInvalid(f"At most {BULK_MAX} items at a time")
+    restored: list[schemas.BulkDone] = []
+    skipped: list[schemas.BulkSkipped] = []
+    seen: set[uuid.UUID] = set()
+    try:
+        for item in items:
+            if item.id in seen:
+                continue
+            seen.add(item.id)
+            try:
+                async with session.begin_nested():
+                    task = (
+                        await session.execute(
+                            select(AITask)
+                            .where(AITask.id == item.id, AITask.user_id == user_id)
+                            .with_for_update()
+                            .execution_options(populate_existing=True)
+                        )
+                    ).scalar_one_or_none()
+                    parsed = (task.parsed_result or {}) if task is not None else {}
+                    if item.kind == "transaction" or task is None or parsed.get("dismissed") is not True or parsed.get("dismissed_by") != "user":
+                        raise ReviewConflict("This cannot be undone")
+                    await processing.send_to_review(session, user_id, item.id, commit=False)
+            except (ReviewError, processing.NotOverridable) as exc:
+                skipped.append(schemas.BulkSkipped(kind=item.kind, id=item.id, reason=str(exc)))
+            except Exception:  # noqa: BLE001
+                skipped.append(schemas.BulkSkipped(kind=item.kind, id=item.id, reason="Could not be restored"))
+            else:
+                restored.append(schemas.BulkDone(kind=item.kind, id=item.id, undoable=False))
+        await session.commit()
+    except BaseException:
+        await session.rollback()
+        raise
+    return schemas.UndismissManyResult(restored=restored, skipped=skipped)
 
 
 def _to_amount(value) -> Decimal | None:

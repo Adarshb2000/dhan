@@ -611,12 +611,13 @@ async def _outcome_of(session: AsyncSession, user_id: uuid.UUID, task: AITask) -
 _DISMISS_KEYS = ("dismissed", "dismissed_at", "dismissed_by", "dismiss_reason")
 
 
-async def send_to_review(session: AsyncSession, user_id: uuid.UUID, task_id: uuid.UUID) -> dict:
+async def send_to_review(session: AsyncSession, user_id: uuid.UUID, task_id: uuid.UUID, *, commit: bool = True) -> dict:
     """Undo a dismissal (or surface a 'no transaction found' message): it appears in Review as unlinked, where
-    the user picks the account. Only the task row changes."""
+    the user picks the account. Only the task row changes. ``commit=False`` is for a caller holding its own savepoint."""
     task = await _lock_overridable(session, user_id, task_id)
     if not can_to_review(task, await _outcome_of(session, user_id, task)):
-        await session.rollback()
+        if commit:
+            await session.rollback()
         raise NotOverridable("This item cannot be sent to Review")
     parsed = {k: v for k, v in (task.parsed_result or {}).items() if k not in _DISMISS_KEYS}
     parsed.setdefault("unlinked_reason", "not_transaction")
@@ -625,7 +626,10 @@ async def send_to_review(session: AsyncSession, user_id: uuid.UUID, task_id: uui
         if why is not None:
             parsed["unlinked_reason"] = why
     task.parsed_result = parsed
-    await session.commit()
+    if commit:
+        await session.commit()
+    else:
+        await session.flush()
     return (await decorate(session, user_id, [task]))[0]
 
 

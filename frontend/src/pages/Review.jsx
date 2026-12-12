@@ -12,6 +12,7 @@ import ModelReadGroups from '../components/review/ModelReadGroups.jsx'
 import LockedDocuments from '../components/review/LockedDocuments.jsx'
 import ReceiptViewer from '../components/review/ReceiptViewer.jsx'
 import ReviewCard from '../components/review/ReviewCard.jsx'
+import ReviewRow, { SelectBox, isBulkItem } from '../components/review/ReviewRow.jsx'
 import StatementGroup from '../components/review/StatementGroup.jsx'
 import EmptyState from '../components/ui/EmptyState.jsx'
 import SegmentedControl from '../components/ui/SegmentedControl.jsx'
@@ -19,6 +20,7 @@ import Skeleton from '../components/ui/Skeleton.jsx'
 import PullToRefresh from '../components/ui/PullToRefresh.jsx'
 import SwipeActions from '../components/ui/SwipeActions.jsx'
 import { useToast } from '../context/ToastContext.jsx'
+import { useAuth } from '../context/AuthContext.jsx'
 import { useReviewCount } from '../context/ReviewCountContext.jsx'
 import { haptic } from '../utils/haptics.js'
 import '../components/review/Review.css'
@@ -42,6 +44,22 @@ const ACTIONS = {
   depositApplyRenewal: depositsApi.applyRenewal,
 }
 
+const VIEW_KEY = 'paisa.review.view'
+
+function storedView() {
+  try {
+    return localStorage.getItem(VIEW_KEY) === 'list' ? 'list' : 'grid'
+  } catch {
+    return 'grid'
+  }
+}
+
+// A single Dismiss can be taken back only for a text or mail message that found no account (Send to Review);
+// a discarded transaction and a receipt have no way back. The server decides for real; this is the warning.
+function undoableKind(item) {
+  return item.kind === 'unlinked' && (item.source === 'sms' || item.source === 'email')
+}
+
 function keyOf(item) {
   return `${item.kind}:${item.id}`
 }
@@ -49,6 +67,11 @@ function keyOf(item) {
 export default function Review() {
   const { count, refresh } = useReviewCount()
   const toast = useToast()
+  const { user } = useAuth()
+  const [view, setViewState] = useState(storedView) // 'grid' | 'list', remembered on this device
+  const [selected, setSelected] = useState(() => new Set()) // keys of ticked cards
+  const [confirmBulk, setConfirmBulk] = useState(false)
+  const [bulkBusy, setBulkBusy] = useState(false)
   const [tab, setTab] = useState('pending')
   const [pending, setPending] = useState(null)
   const [autoMerged, setAutoMerged] = useState(null)
@@ -252,7 +275,99 @@ export default function Review() {
 
   const openViewer = useCallback((taskId, transaction) => setViewer({ taskId, transaction }), [])
 
-  // One review card; a transaction card can be swiped (right approves, left discards).
+  const setView = useCallback((next) => {
+    setViewState(next)
+    try {
+      localStorage.setItem(VIEW_KEY, next)
+    } catch {
+      // storage blocked: the choice lasts for this visit only
+    }
+  }, [])
+
+  const toggleSelected = useCallback((item) => {
+    setSelected((prev) => {
+      const next = new Set(prev)
+      const key = keyOf(item)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+  }, [])
+
+  // What a bulk dismiss may act on: ticked cards that are still in the list on screen (never a hidden one).
+  const shownItems = useMemo(() => [...groups.flatMap((g) => g.items), ...loose], [groups, loose])
+  const selectedItems = useMemo(() => shownItems.filter((i) => isBulkItem(i) && selected.has(keyOf(i))), [shownItems, selected])
+  // "Select all shown": the plain cards in the list. The rows inside a statement group stay behind its own header.
+  const selectable = useMemo(() => loose.filter(isBulkItem), [loose])
+  const allShownSelected = selectable.length > 0 && selectable.every((i) => selected.has(keyOf(i)))
+
+  function selectAllShown() {
+    setSelected((prev) => {
+      const next = new Set(prev)
+      for (const i of selectable) {
+        if (allShownSelected) next.delete(keyOf(i))
+        else next.add(keyOf(i))
+      }
+      return next
+    })
+  }
+
+  const cannotUndo = useMemo(() => {
+    const discards = selectedItems.filter((i) => i.kind === 'transaction').length
+    const receipts = selectedItems.filter((i) => i.kind !== 'transaction' && !undoableKind(i)).length
+    return { discards, receipts }
+  }, [selectedItems])
+
+  const undoBatch = useCallback(
+    async (items) => {
+      try {
+        const { restored, skipped } = await reviewApi.undismissMany(items.map(({ kind, id }) => ({ kind, id })))
+        toast.success(
+          skipped.length
+            ? `${restored.length} restored, ${skipped.length} could not be`
+            : `${restored.length} ${restored.length === 1 ? 'item' : 'items'} restored`,
+        )
+      } catch (err) {
+        toast.fromError(err, 'Could not undo.')
+      }
+      await Promise.all([loadPending(), refresh()])
+    },
+    [toast, loadPending, refresh],
+  )
+
+  async function dismissSelected() {
+    const batch = selectedItems
+    setBulkBusy(true)
+    try {
+      const { dismissed, skipped } = await reviewApi.dismissMany(batch.map(({ kind, id }) => ({ kind, id })))
+      const gone = new Set(dismissed.map((d) => `${d.kind}:${d.id}`))
+      setPending((list) => (list || []).filter((i) => !gone.has(keyOf(i))))
+      setSelected((prev) => new Set([...prev].filter((k) => !gone.has(k))))
+      setConfirmBulk(false)
+      haptic()
+      const undoable = dismissed.filter((d) => d.undoable)
+      const note = skipped.length ? ` ${skipped.length} skipped: ${[...new Set(skipped.map((x) => x.reason))].join('; ')}.` : ''
+      const message = `${dismissed.length} dismissed.${note}`
+      if (undoable.length) {
+        toast.withAction(message, { label: 'Undo', onClick: () => undoBatch(undoable) })
+      } else if (skipped.length) {
+        toast.error(message)
+      } else {
+        toast.success(message)
+      }
+      loadModelReads()
+      refresh()
+    } catch (err) {
+      setConfirmBulk(false)
+      toast.fromError(err, 'Could not dismiss these.')
+      loadPending()
+    } finally {
+      setBulkBusy(false)
+    }
+  }
+
+  // One review card; a transaction card can be swiped (right approves, left discards). In the list view the card
+  // opens inside its row; either way the card and its actions are the same component.
   function renderItem(item) {
     const card = (
       <ReviewCard
@@ -269,19 +384,40 @@ export default function Review() {
     )
     // Swipe right approves, left discards (AI transactions only;
     // the card's own buttons stay as the non-gesture path).
-    if (item.kind !== 'transaction') return <div key={keyOf(item)}>{card}</div>
+    const body =
+      item.kind !== 'transaction' ? (
+        card
+      ) : (
+        <SwipeActions
+          fallback={false}
+          disabled={Boolean(formOpen[keyOf(item)])}
+          editLabel="Approve"
+          deleteLabel="Discard"
+          onEdit={() => act(item, (api) => api.approve(item.id), { optimistic: true, haptic: true }).catch(() => {})}
+          onDelete={() => setConfirmDiscard(item)}
+        >
+          {card}
+        </SwipeActions>
+      )
+    const isSelected = selected.has(keyOf(item))
+    if (view === 'list') {
+      return (
+        <ReviewRow
+          key={keyOf(item)}
+          item={item}
+          currency={item.currency || user?.default_currency || 'INR'}
+          selected={isSelected}
+          onToggle={toggleSelected}
+        >
+          {body}
+        </ReviewRow>
+      )
+    }
     return (
-      <SwipeActions
-        key={keyOf(item)}
-        fallback={false}
-        disabled={Boolean(formOpen[keyOf(item)])}
-        editLabel="Approve"
-        deleteLabel="Discard"
-        onEdit={() => act(item, (api) => api.approve(item.id), { optimistic: true, haptic: true }).catch(() => {})}
-        onDelete={() => setConfirmDiscard(item)}
-      >
-        {card}
-      </SwipeActions>
+      <div key={keyOf(item)} className={`review-cell${isSelected ? ' review-cell--selected' : ''}`}>
+        <SelectBox item={item} selected={isSelected} onToggle={toggleSelected} />
+        {body}
+      </div>
     )
   }
 
@@ -329,7 +465,39 @@ export default function Review() {
             <EmptyState title="All caught up" hint="Nothing is waiting for your review." />
           )}
           {pending && pending.length > 0 && (
-            <div className="review-list">
+            <div className="review-toolbar">
+              <SegmentedControl
+                kind="radio"
+                label="Review layout"
+                className="review-toolbar__view"
+                options={[
+                  { value: 'grid', label: 'Grid' },
+                  { value: 'list', label: 'List' },
+                ]}
+                value={view}
+                onChange={setView}
+              />
+              {selectable.length > 0 && (
+                <label className="review-toolbar__all">
+                  <input type="checkbox" checked={allShownSelected} onChange={selectAllShown} />
+                  <span>Select all shown ({selectable.length})</span>
+                </label>
+              )}
+            </div>
+          )}
+          {selectedItems.length > 0 && (
+            <div className="review-bulkbar glass" role="region" aria-label="Selected items">
+              <span className="review-bulkbar__count">{selectedItems.length} selected</span>
+              <button type="button" className="btn btn-danger" disabled={bulkBusy} onClick={() => setConfirmBulk(true)}>
+                Dismiss
+              </button>
+              <button type="button" className="btn btn-secondary" disabled={bulkBusy} onClick={() => setSelected(new Set())}>
+                Clear
+              </button>
+            </div>
+          )}
+          {pending && pending.length > 0 && (
+            <div className={`review-list review-list--${view}`}>
               {groups.map((group) => (
                 <StatementGroup
                   key={group.id}
@@ -402,6 +570,36 @@ export default function Review() {
               }}
             >
               Discard
+            </button>
+          </div>
+        </Modal>
+      )}
+
+      {confirmBulk && (
+        <Modal title={`Dismiss ${selectedItems.length} ${selectedItems.length === 1 ? 'item' : 'items'}?`} onClose={() => (bulkBusy ? null : setConfirmBulk(false))}>
+          {cannotUndo.discards + cannotUndo.receipts === 0 ? (
+            <p>You can undo right after.</p>
+          ) : (
+            <>
+              <p>
+                You can undo right after, except for{' '}
+                {[
+                  cannotUndo.discards > 0 && `${cannotUndo.discards} discarded ${cannotUndo.discards === 1 ? 'transaction' : 'transactions'}`,
+                  cannotUndo.receipts > 0 && `${cannotUndo.receipts} ${cannotUndo.receipts === 1 ? 'receipt or document' : 'receipts or documents'}`,
+                ]
+                  .filter(Boolean)
+                  .join(' and ')}
+                . Those cannot be brought back.
+              </p>
+              {cannotUndo.discards > 0 && <p>A discarded transaction no longer counts towards your spending.</p>}
+            </>
+          )}
+          <div style={{ display: 'flex', gap: 'var(--space-3)', marginTop: 'var(--space-4)' }}>
+            <button type="button" className="btn btn-secondary btn-block" disabled={bulkBusy} onClick={() => setConfirmBulk(false)}>
+              Cancel
+            </button>
+            <button type="button" className="btn btn-danger btn-block" disabled={bulkBusy} onClick={dismissSelected}>
+              {bulkBusy ? 'Dismissing…' : 'Dismiss'}
             </button>
           </div>
         </Modal>

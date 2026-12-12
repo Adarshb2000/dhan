@@ -210,7 +210,7 @@ export default function ReviewCard({ item, accounts, categories, tags, error: se
       </div>
 
       <div className="review-card__main">
-        <span className="review-card__title">{item.description || 'No description'}</span>
+        <span className="review-card__title" title={item.description || undefined}>{item.description || 'No description'}</span>
         <span className="amount review-card__amount">{item.amount != null ? formatMoney(item.amount, currency) : '—'}</span>
       </div>
       <div className="review-card__meta">

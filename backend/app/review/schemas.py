@@ -234,3 +234,35 @@ class ActionResult(BaseModel):
     task_id: uuid.UUID | None
     transaction: TransactionSummary | None
     evidence_id: uuid.UUID | None = None  # a Same answer: the copy's evidence, so it can be undone
+
+
+class BulkItem(BaseModel):
+    kind: str
+    id: uuid.UUID
+
+
+class BulkItems(BaseModel):
+    # At most 500, checked in the service for a plain 422 message; the bound here only stops a huge body early.
+    items: list[BulkItem] = Field(max_length=5000)
+
+
+class BulkDone(BaseModel):
+    kind: str
+    id: uuid.UUID
+    undoable: bool  # False for a discarded transaction and for a receipt: neither has a way back today
+
+
+class BulkSkipped(BaseModel):
+    kind: str
+    id: uuid.UUID
+    reason: str
+
+
+class DismissManyResult(BaseModel):
+    dismissed: list[BulkDone]
+    skipped: list[BulkSkipped]
+
+
+class UndismissManyResult(BaseModel):
+    restored: list[BulkDone]
+    skipped: list[BulkSkipped]

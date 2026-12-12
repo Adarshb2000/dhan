@@ -61,3 +61,16 @@
   background: var(--surface-2);
   color: var(--text-1);
 }
+
+.toast__action {
+  flex: none;
+  min-height: 44px;
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-md);
+  color: var(--accent);
+  font-weight: var(--fw-bold);
+}
+
+.toast__action:hover {
+  background: var(--surface-2);
+}
