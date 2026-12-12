@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.accounts import numbers
@@ -224,6 +224,7 @@ async def build_email_task(
     sent_at: datetime | None = None,
     priority: int = 0,
     dkim_domain: str | None = None,
+    mail_import_id: uuid.UUID | None = None,
 ) -> AITask:
     """Write the decoded attachments to disk and return a queued email AITask (not yet added to a session).
 
@@ -254,7 +255,8 @@ async def build_email_task(
         raw = json.dumps(payload)
         if encrypt:
             raw = ENCRYPTED_PREFIX + secrets_crypto.encrypt(raw).decode("ascii")
-        return AITask(id=task_id, user_id=user_id, type="email", status="queued", model="text", raw_input=raw, priority=priority)
+        return AITask(id=task_id, user_id=user_id, type="email", status="queued", model="text", raw_input=raw, priority=priority,
+                      mail_import_id=mail_import_id)
     except Exception as exc:
         await discard_email_files(task_id)
         _raise_storage_error(exc)
@@ -445,6 +447,7 @@ async def _chain_receipts(session: AsyncSession, task: AITask, attachments: list
         receipt_task, receipt = new_receipt_rows(
             task.user_id, path, file_type, att.get("filename") or src.name, priority=task.priority
         )
+        receipt_task.mail_import_id = task.mail_import_id  # the receipts of an imported mail stay in its batch
         # The only stage that adds rows without the user's lock: take it (and re-check the task row, which a reset of
         # the user's data may have removed) before the first row is added. Re-entrant after the duplicate check.
         await dup.lock_task(session, task)
@@ -463,12 +466,20 @@ async def list_tasks(
     task_type: str | None,
     limit: int,
     offset: int,
+    conditions: tuple = (),
+    cursor: tuple[datetime, uuid.UUID] | None = None,
 ) -> list[AITask]:
+    """Newest first. ``conditions`` are extra WHERE clauses (stage, batch); ``cursor`` is the (created_at, id) of
+    the last item of the previous page."""
     stmt = select(AITask).where(AITask.user_id == user_id)
     if status:
         stmt = stmt.where(AITask.status == status)
     if task_type:
         stmt = stmt.where(AITask.type == task_type)
+    for condition in conditions:
+        stmt = stmt.where(condition)
+    if cursor is not None:
+        stmt = stmt.where(tuple_(AITask.created_at, AITask.id) < tuple_(cursor[0], cursor[1]))
     stmt = stmt.order_by(AITask.created_at.desc(), AITask.id.desc()).limit(limit).offset(offset)
     return list((await session.execute(stmt)).scalars().all())
 

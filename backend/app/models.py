@@ -381,6 +381,7 @@ class AITask(Base):
         Index("ix_ai_tasks_model_waiting", "model", "queued_at", postgresql_where=text("status = 'queued'")),
         CheckConstraint("model IN ('text', 'ocr')", name="ck_ai_tasks_model"),
         Index("ix_ai_tasks_statement_import_id", "statement_import_id"),
+        Index("ix_ai_tasks_mail_import_id", "mail_import_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=_uuid)
@@ -417,6 +418,10 @@ class AITask(Base):
     # A statement_page task belongs to the bank statement import whose page it reads.
     statement_import_id: Mapped[uuid.UUID | None] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("statement_imports.id", ondelete="CASCADE"), nullable=True
+    )
+    # The mail import that stored the message this task reads (and the receipts chained from it): the Processing batch.
+    mail_import_id: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("mail_imports.id", ondelete="SET NULL"), nullable=True
     )
 
     user: Mapped[User] = relationship(back_populates="ai_tasks")

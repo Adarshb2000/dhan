@@ -1,15 +1,16 @@
 """AI ingestion endpoints. Thin layer — logic lives in service.py."""
 
 import uuid
+from datetime import datetime
 from typing import Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from fastapi.responses import FileResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.ai import processing, service
+from app.ai import pipeline, processing, service
 from app.config import settings
-from app.ai.schemas import AIStatusOut, AITaskItem, AITaskOut, EmailIn, SmsIn
+from app.ai.schemas import AIStatusOut, AITaskItem, AITaskOut, EmailIn, PipelineSummary, SmsIn
 from app.database import get_db
 from app.dependencies import get_active_user
 from app.models import User
@@ -82,10 +83,35 @@ async def list_tasks(
     type: Literal["sms", "email", "receipt", "statement_page"] | None = None,
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
+    stage: Literal["waiting", "reading", "booked", "review", "aside", "failed"] | None = None,
+    batch: str | None = Query(default=None, max_length=80),
+    cursor: str | None = Query(default=None, max_length=80, description="created_at,id of the last item of the previous page"),
     current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ) -> list[dict]:
-    return await processing.list_items(session, current_user.id, task_status, type, limit, offset)
+    after = None
+    if cursor:
+        try:
+            when, ident = cursor.rsplit(",", 1)
+            after = (datetime.fromisoformat(when), uuid.UUID(ident))
+            if after[0].tzinfo is None:
+                raise ValueError
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Bad cursor") from exc
+    try:
+        return await processing.list_items(session, current_user.id, task_status, type, limit, offset, stage, batch, after)
+    except pipeline.BadBatch as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Bad batch") from exc
+
+
+@router.get("/tasks/summary", response_model=PipelineSummary)
+async def tasks_summary(
+    batches: int = Query(default=pipeline.BATCH_LIMIT, ge=1, le=500, description="how many batches to list, running first"),
+    current_user: User = Depends(get_active_user),
+    session: AsyncSession = Depends(get_db),
+) -> dict:
+    """Counts per pipeline stage, overall and per batch (one grouped query)."""
+    return await pipeline.summary(session, current_user.id, batches)
 
 
 @router.get("/tasks/{task_id}", response_model=AITaskItem)

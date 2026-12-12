@@ -60,6 +60,40 @@ class AITaskItem(AITaskOut):
     details: dict | None = None  # parsed fields only; never a body, sealed mail content or OCR text
     actions: list[Literal["to_review", "reprocess", "add_account", "undo_duplicate", "undo_transfer", "restore_expense", "not_statement"]] = Field(default_factory=list)
     add_account_last_four: str | None = None
+    batch: str | None = None  # the Processing batch it belongs to ('mail_import:<id>', 'statement:<id>', 'day:<kind>:<date>')
+    panel: dict | None = None  # one item only (GET /ai/tasks/{id}): mail link, account, category and where it came from
+
+
+class PipelineStages(BaseModel):
+    waiting: int
+    reading: int
+    booked: int
+    review: int
+    aside: int
+    failed: int
+
+
+class PipelineBatch(BaseModel):
+    id: str
+    kind: Literal["mail_import", "statement", "mail", "sms", "upload"]
+    day: str | None = None
+    label: str | None = None  # a statement batch: the file name
+    started_at: datetime
+    first_done_at: datetime | None = None
+    last_done_at: datetime | None = None
+    total: int
+    counts: PipelineStages
+    running: bool
+    import_status: str | None = None  # a mail import: uploading, queued, running, done, failed, cancelled
+    import_total: int | None = None
+
+
+class PipelineSummary(BaseModel):
+    stages: PipelineStages
+    total: int
+    batches: list[PipelineBatch]
+    more_batches: int
+    now: datetime
 
 
 class AIStatusOut(BaseModel):

@@ -1,113 +1,102 @@
-.processing-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  margin-bottom: var(--space-5);
-}
+/* Processing as a pipeline (Phase 22.12). Every colour is a theme token, so the five themes in light and dark all
+   restyle it: stage colours reuse the semantic tokens (info, positive, warning, negative, chart-other), counts and
+   the percent are set in the display face, radii follow the theme (Swiss stays square, Soft stays round). */
 
-
-.processing-row__body {
-  flex: 1;
+.processing {
   min-width: 0;
 }
 
-.processing-row__state {
-  font-size: var(--fs-sm);
-  color: var(--text-2);
-  overflow-wrap: anywhere;
+/* One stage = one colour. --st is the colour, --st-soft its quiet fill. */
+.st--waiting {
+  --st: var(--text-3);
+  --st-soft: var(--surface-2);
 }
 
-.processing-row__state--ok {
-  color: var(--positive);
+.st--reading {
+  --st: var(--info);
+  --st-soft: var(--info-soft);
 }
 
-.processing-row__state--error {
-  color: var(--negative);
+.st--booked {
+  --st: var(--positive);
+  --st-soft: var(--positive-soft);
 }
 
-.processing-row .btn {
-  flex: 0 0 auto;
+.st--review {
+  --st: var(--warning);
+  --st-soft: var(--warning-soft);
 }
 
-.processing-row__details p {
-  overflow-wrap: anywhere;
+.st--aside {
+  --st: var(--chart-other);
+  --st-soft: var(--surface-2);
 }
 
-/* Expandable "what was read" view; stacks under the row header so it fits 390 px. */
-.processing-row--stack {
-  flex-direction: column;
-  align-items: stretch;
+.st--failed {
+  --st: var(--negative);
+  --st-soft: var(--negative-soft);
 }
 
-.processing-row__top {
+/* ---------- header ---------- */
+
+.processing__head {
   display: flex;
   align-items: center;
-  gap: var(--space-3);
-  min-width: 0;
-}
-
-.processing-row__toggle {
-  min-height: 44px;
-}
-
-.processing-row__read {
-  padding-top: var(--space-2);
-  border-top: 1px solid var(--border-1);
-  font-size: var(--fs-sm);
-  color: var(--text-2);
-}
-
-.processing-row__why {
-  margin-bottom: var(--space-2);
-  overflow-wrap: anywhere;
-}
-
-.processing-row__fields {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
-  gap: var(--space-2);
-  margin: 0;
-}
-
-.processing-row__fields dt {
-  font-size: var(--fs-xs);
-  color: var(--text-3);
-}
-
-.processing-row__fields dd {
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-
-.processing-row__actions {
-  display: flex;
+  justify-content: space-between;
   flex-wrap: wrap;
-  gap: var(--space-2);
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
 }
 
-.processing-row__actions .btn,
-.processing-row__open {
-  min-height: 44px;
+.processing__head .page-title {
+  margin: 0;
+}
+
+.processing__live {
   display: inline-flex;
   align-items: center;
+  gap: var(--space-2);
+  min-height: 32px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--border-1);
+  border-radius: var(--radius-pill);
+  background: var(--surface-1);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
 }
 
-.processing-row__open {
-  color: var(--accent);
+.processing__pulse {
+  position: relative;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  background: var(--positive);
 }
 
-.processing-row__link {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  flex: 1;
-  min-width: 0;
-  color: inherit;
-  text-decoration: none;
+.processing__live--on .processing__pulse {
+  background: var(--info);
 }
 
-.processing-row__toggle {
-  align-self: flex-start;
+.processing__live--on .processing__pulse::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border: 2px solid var(--info);
+  border-radius: var(--radius-pill);
+  animation: processing-ping 1.6s var(--ease) infinite;
+}
+
+@keyframes processing-ping {
+  from {
+    transform: scale(0.5);
+    opacity: 0.9;
+  }
+
+  to {
+    transform: scale(1.4);
+    opacity: 0;
+  }
 }
 
 .processing-banner {
@@ -120,44 +109,693 @@
   font-size: var(--fs-sm);
 }
 
-.processing-list {
+.processing__filter {
   display: flex;
-  flex-direction: column;
+  align-items: center;
+  flex-wrap: wrap;
   gap: var(--space-3);
-  list-style: none;
+  margin: var(--space-4) 0 0;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
 }
 
-@media (min-width: 1024px) {
-  .processing-list {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    align-items: start;
+.processing__filter .link-btn {
+  min-height: 44px;
+}
+
+.processing__older .btn {
+  min-height: 44px;
+  margin-top: var(--space-2);
+}
+
+.processing__older {
+  margin-top: var(--space-4);
+  color: var(--text-3);
+  font-size: var(--fs-sm);
+  text-align: center;
+}
+
+/* ---------- the stage strip ---------- */
+
+.pipeline {
+  padding: var(--space-2) var(--space-3);
+  margin-bottom: var(--space-5);
+  overflow: hidden;
+}
+
+.pipeline__track {
+  display: flex;
+  align-items: flex-start;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  /* a phone scrolls the strip sideways instead of squeezing six counts into 360px */
+  overflow-x: auto;
+  scroll-snap-type: x proximity;
+  scrollbar-width: none;
+  /* a soft fade on the right edge says there is more to scroll to */
+  mask-image: linear-gradient(90deg, black calc(100% - 28px), transparent);
+}
+
+.pipeline__track::-webkit-scrollbar {
+  display: none;
+}
+
+.pipeline__cell {
+  position: relative;
+  z-index: 1;
+  flex: 0 0 96px;
+  min-width: 0;
+  scroll-snap-align: start;
+}
+
+/* A link reaches under the stages on both sides (a stage is drawn over it), so the rail runs from node to node
+   instead of floating between two cells. */
+.pipeline__link {
+  position: relative;
+  /* 24px of its own between two stages, plus the 2 x 32px it reaches under them */
+  flex: 0 0 88px;
+  height: 0;
+  /* the rail meets the middle of the node above each count */
+  margin: calc(var(--space-3) + 7px) -32px 0;
+  pointer-events: none;
+}
+
+.pipeline__rail {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -1px;
+  height: 2px;
+  background: var(--border-2);
+}
+
+.pipeline__dot {
+  display: none;
+  position: absolute;
+  top: -3px;
+  left: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  box-shadow: var(--shadow-accent);
+  opacity: 0;
+}
+
+.pipeline--running .pipeline__dot {
+  display: block;
+  animation: pipeline-flow 2.1s linear infinite;
+}
+
+.pipeline--running .pipeline__dot--b {
+  animation-delay: 0.7s;
+}
+
+.pipeline--running .pipeline__dot--c {
+  animation-delay: 1.4s;
+}
+
+@keyframes pipeline-flow {
+  0% {
+    left: 0;
+    opacity: 0;
+  }
+
+  15% {
+    opacity: 1;
+  }
+
+  85% {
+    opacity: 1;
+  }
+
+  100% {
+    left: calc(100% - 6px);
+    opacity: 0;
   }
 }
 
-.processing-row {
+.pipeline__stage {
   display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-1);
+  width: 100%;
+  min-height: 44px;
+  padding: var(--space-3) var(--space-2) var(--space-2);
+  border-radius: var(--radius-md);
+  color: var(--text-1);
+  transition: background var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
+}
+
+.pipeline__stage:hover {
+  background: var(--surface-2);
+}
+
+.pipeline__stage[aria-pressed='true'] {
+  background: var(--accent-soft);
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+.pipeline__node {
+  flex: none;
+  box-sizing: border-box;
+  width: 14px;
+  height: 14px;
+  border-radius: var(--radius-pill);
+  background: var(--st);
+  box-shadow: 0 0 0 4px var(--st-soft);
+}
+
+.pipeline--running .pipeline__stage.st--reading .pipeline__node {
+  animation: pipeline-glow 1.6s var(--ease) infinite;
+}
+
+@keyframes pipeline-glow {
+  50% {
+    box-shadow: 0 0 0 7px var(--st-soft);
+  }
+}
+
+/* Waiting is hollow: not started, as the hatched part of a bar is. */
+.st--waiting .pipeline__node,
+.st--waiting .legend__dot,
+.batch-item__mark.st--waiting,
+.st--waiting .panel__badge-dot {
+  background: var(--surface-1);
+  border: 2px solid var(--st);
+}
+
+.pipeline__count {
+  margin-top: var(--space-1);
+  font-family: var(--font-display);
+  font-size: var(--fs-xl);
+  font-weight: var(--fw-bold);
+  letter-spacing: var(--tracking-display);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+}
+
+.pipeline__label {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (min-width: 768px) {
+  .pipeline {
+    padding: var(--space-3) var(--space-5);
+  }
+
+  .pipeline__track {
+    overflow: visible;
+    mask-image: none;
+  }
+
+  /* the stages give up width before anything is cut off (a 1024px screen with the sidebar has about 670px) */
+  .pipeline__cell {
+    flex: 0 1 104px;
+    min-width: 80px;
+  }
+
+  /* the rails take the space between the stages: the dots have a real distance to travel */
+  .pipeline__link {
+    flex: 1 1 0;
+    min-width: 96px;
+    margin-inline: -36px;
+  }
+
+  .pipeline__count {
+    font-size: var(--fs-2xl);
+  }
+}
+
+/* ---------- batches ---------- */
+
+.batches {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  margin: var(--space-5) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.batch {
+  min-width: 0;
+}
+
+.batch__head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
   align-items: center;
   gap: var(--space-3);
-  color: inherit;
+  width: 100%;
+  min-height: 72px;
+  padding: var(--space-4);
+  text-align: left;
+  color: var(--text-1);
+  transition: background var(--dur-fast) var(--ease);
 }
 
-.processing-row__state--attention {
-  color: var(--warning);
+.batch__head:hover {
+  background: var(--surface-2);
 }
 
-.processing-row__summary {
+.batch__icon {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: var(--radius-md);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.batch__title {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.batch__kicker {
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-medium);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.batch__name {
+  font-family: var(--font-display);
+  font-size: var(--fs-lg);
+  font-weight: var(--fw-bold);
+  letter-spacing: var(--tracking-display);
+  overflow-wrap: anywhere;
+}
+
+.batch__when {
+  display: flex;
+  flex-wrap: wrap;
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+}
+
+/* "Started …" and the item count each stay whole; a narrow screen wraps at the separator. */
+.batch__when > span {
+  white-space: nowrap;
+}
+
+.stage-list {
+  margin-top: var(--space-4);
+}
+
+.batch__percent {
+  display: flex;
+  align-items: baseline;
+  gap: 2px;
+  font-family: var(--font-display);
+  font-variant-numeric: tabular-nums;
+}
+
+.batch__percent-num {
+  font-size: var(--fs-xl);
+  font-weight: var(--fw-bold);
+  letter-spacing: var(--tracking-display);
+  line-height: 1;
+}
+
+.batch__percent-unit {
+  color: var(--text-3);
+  font-size: var(--fs-sm);
+}
+
+.batch__chev,
+.batch-item__chev {
+  flex: none;
+  color: var(--text-3);
+  transition: transform var(--dur-base) var(--ease);
+}
+
+.batch__chev--open {
+  transform: rotate(90deg);
+}
+
+.batch__progress {
+  padding: 0 var(--space-4) var(--space-2);
+}
+
+/* The segmented bar: finished work from the left, what is still to do on the right. Widths animate as counts change. */
+.bar {
+  position: relative;
+  display: flex;
+  height: 10px;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  background: var(--surface-2);
+}
+
+.bar__seg {
+  flex: none;
+  height: 100%;
+  background: var(--st);
+  transition: width 700ms var(--ease);
+}
+
+/* Waiting is hatched: not done yet, nothing colourful about it. */
+.bar__seg.st--waiting {
+  background: repeating-linear-gradient(135deg, var(--border-2) 0 4px, transparent 4px 8px);
+}
+
+.batch--running .bar__seg.st--reading {
+  animation: bar-breathe 1.4s var(--ease) infinite alternate;
+}
+
+@keyframes bar-breathe {
+  from {
+    opacity: 0.55;
+  }
+}
+
+/* A light sweep along a running bar. */
+.batch--running .bar::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 40%;
+  background: linear-gradient(90deg, transparent, var(--surface-1), transparent);
+  opacity: 0.5;
+  animation: bar-sweep 2.4s var(--ease) infinite;
+}
+
+@keyframes bar-sweep {
+  from {
+    transform: translateX(-100%);
+  }
+
+  to {
+    transform: translateX(250%);
+  }
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--space-3);
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.legend__item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 44px;
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-sm);
   color: var(--text-1);
 }
 
-.processing-row__meta {
-  color: var(--text-2);
+.legend__item:hover .legend__label {
+  color: var(--text-1);
+  text-decoration: underline;
 }
 
-.processing-row__details {
-  color: var(--text-2);
+.legend__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  background: var(--st);
 }
 
-.processing-row__icon {
+.legend__count {
+  font-family: var(--font-display);
+  font-size: var(--fs-base);
+  font-weight: var(--fw-bold);
+  font-variant-numeric: tabular-nums;
+}
+
+.legend__label {
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
+
+.legend__eta {
+  margin-left: auto;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  font-style: italic;
+}
+
+/* ---------- the items of a batch ---------- */
+
+.batch__items {
+  border-top: 1px solid var(--border-1);
+}
+
+.batch__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.batch__list > li + li {
+  border-top: 1px solid var(--border-1);
+}
+
+.batch-item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  min-height: 60px;
+  padding: var(--space-3) var(--space-4);
+  text-align: left;
+  color: var(--text-1);
+  transition: background var(--dur-fast) var(--ease);
+}
+
+.batch-item:hover {
   background: var(--surface-2);
+}
+
+.batch-item__mark {
+  width: 10px;
+  height: 10px;
+  border-radius: var(--radius-pill);
+  background: var(--st);
+  box-shadow: 0 0 0 3px var(--st-soft);
+}
+
+.batch-item__body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.batch-item__summary {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  color: var(--text-1);
+}
+
+.batch-item__state {
+  overflow-wrap: anywhere;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
+
+.batch-item__state--ok {
+  color: var(--positive);
+}
+
+.batch-item__state--attention {
+  color: var(--warning);
+}
+
+.batch-item__state--error {
+  color: var(--negative);
+}
+
+.batch-item__meta {
+  display: none;
+  flex-direction: column;
+  align-items: flex-end;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+
+.batch-item__chev {
+  display: none;
+}
+
+@media (min-width: 640px) {
+  .batch-item {
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+  }
+
+  .batch-item__meta,
+  .batch-item__chev {
+    display: flex;
+  }
+}
+
+.batch__loading,
+.batch__empty {
+  padding: var(--space-5) var(--space-4);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
+
+.batch__more {
+  display: flex;
+  min-height: 44px;
+  margin: var(--space-3) auto var(--space-4);
+}
+
+/* ---------- the item panel ---------- */
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  min-width: 0;
+}
+
+.panel__state {
+  padding: var(--space-4);
+  border: 1px solid var(--border-1);
+  border-left: 3px solid var(--st);
+  border-radius: var(--radius-md);
+  background: var(--st-soft);
+}
+
+.panel__badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text-1);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-bold);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.panel__badge-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  background: var(--st);
+}
+
+.panel__text {
+  margin: var(--space-2) 0 0;
+  overflow-wrap: anywhere;
+  color: var(--text-1);
+  font-family: var(--font-display);
+  font-size: var(--fs-lg);
+  letter-spacing: var(--tracking-display);
+}
+
+.panel__text--error {
+  color: var(--negative);
+}
+
+.panel__when {
+  margin: var(--space-2) 0 0;
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+}
+
+.panel__error {
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
+
+.panel__error p {
+  overflow-wrap: anywhere;
+}
+
+.panel__heading {
+  margin: 0 0 var(--space-3);
+  color: var(--text-3);
+  font-family: var(--font-body);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-medium);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.panel__fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: var(--space-3) var(--space-4);
+  margin: 0;
+}
+
+.panel__fields dt {
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+}
+
+.panel__fields dd {
+  margin: 2px 0 0;
+  overflow-wrap: anywhere;
+  color: var(--text-1);
+}
+
+.panel__none {
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
+
+.panel__links,
+.panel__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.panel__links .btn,
+.panel__actions .btn {
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+
+/* No travelling dots, pulses or sweeps under reduced motion: the strip keeps its rail and the bar its fill. */
+@media (prefers-reduced-motion: reduce) {
+  .pipeline--running .pipeline__dot,
+  .pipeline--running .pipeline__stage.st--reading .pipeline__node,
+  .processing__live--on .processing__pulse::after,
+  .batch--running .bar::after,
+  .batch--running .bar__seg.st--reading {
+    animation: none;
+  }
+
+  .pipeline--running .pipeline__dot,
+  .batch--running .bar::after {
+    display: none;
+  }
+
+  .bar__seg {
+    transition: none;
+  }
 }

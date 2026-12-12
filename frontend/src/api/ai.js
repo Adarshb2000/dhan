@@ -30,8 +30,20 @@ export async function enqueueSms({ sender, body }) {
   return data
 }
 
-export async function listAiTasks({ limit = 100, signal } = {}) {
-  const { data } = await api.get('/ai/tasks', { params: { limit }, signal })
+// One page of tasks, newest first. stage and batch filter on the server; cursor is "created_at,id" of the last item
+// of the page before.
+export async function listAiTasks({ limit = 100, stage, batch, cursor, signal } = {}) {
+  const params = { limit }
+  if (stage) params.stage = stage
+  if (batch) params.batch = batch
+  if (cursor) params.cursor = cursor
+  const { data } = await api.get('/ai/tasks', { params, signal })
+  return data
+}
+
+// Counts per pipeline stage, overall and per batch (a mail import, a statement import, or a day of live mail).
+export async function getAiSummary({ batches, signal } = {}) {
+  const { data } = await api.get('/ai/tasks/summary', { params: batches ? { batches } : {}, signal })
   return data
 }
 

@@ -21,11 +21,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.accounts import numbers
 from app.ai import card_statement, deposit_advice
 from app.ai import duplicates as dup
-from app.ai import service
+from app.ai import pipeline, service
 from app.ai.wake_retry import is_local_server
 from app.config import settings
 from app.mail import service as mail_service
-from app.models import Account, AITask, InboxMessage, JobRun, Receipt, StatementImport, Transaction
+from app.mail.links import inbox_links
+from app.models import Account, AITask, Category, InboxMessage, JobRun, Receipt, StatementImport, Transaction, TransactionComponent
 from app.review import service as review_service
 from app.review.service import REASON_TEXT, task_outcome
 
@@ -532,14 +533,83 @@ async def decorate(session: AsyncSession, user_id: uuid.UUID, tasks: list[AITask
     return out
 
 
-async def list_items(session, user_id, status, task_type, limit, offset) -> list[dict]:
-    tasks = await service.list_tasks(session, user_id, status, task_type, limit, offset)
-    return await decorate(session, user_id, tasks)
+async def list_items(
+    session, user_id, status, task_type, limit, offset, stage=None, batch=None, cursor=None
+) -> list[dict]:
+    """One page. ``stage`` and ``batch`` filter in SQL (see ai.pipeline); ``batch`` raises pipeline.BadBatch."""
+    conditions = []
+    if stage:
+        conditions.append(pipeline.stage_expr() == stage)
+    if batch:
+        conditions.append(pipeline.batch_condition(batch))
+    tasks = await service.list_tasks(session, user_id, status, task_type, limit, offset, tuple(conditions), cursor)
+    items = await decorate(session, user_id, tasks)
+    for item, task in zip(items, tasks):
+        item["batch"] = _batch_id(task)
+    return items
+
+
+def _batch_id(task: AITask) -> str:
+    if task.mail_import_id is not None:
+        return f"mail_import:{task.mail_import_id}"
+    if task.statement_import_id is not None:
+        return f"statement:{task.statement_import_id}"
+    kind = "mail" if task.type == "email" else "sms" if task.type == "sms" else "upload"
+    day = task.created_at.astimezone(timezone(timedelta(hours=5, minutes=30))).date()
+    return f"day:{kind}:{day.isoformat()}"
+
+
+async def _panel(session: AsyncSession, user_id: uuid.UUID, task: AITask, item: dict) -> dict:
+    """What the item panel shows beyond the list row: the mail it came from, the account and category it was booked
+    to, and where the category came from. Names and ids only, never message text."""
+    parsed = task.parsed_result or {}
+    panel: dict = {"inbox_message_id": None, "mail_gone": False, "account": None, "category": None, "category_source": None}
+    if task.type in ("email", "receipt"):
+        links = await inbox_links(
+            session,
+            user_id,
+            mail_task_ids=[task.id] if task.type == "email" and service.is_mail_origin(task) else [],
+            receipt_task_ids=[task.id] if task.type == "receipt" else [],
+        )
+        if str(task.id) in links:
+            panel["inbox_message_id"] = links[str(task.id)]
+            panel["mail_gone"] = links[str(task.id)] is None
+    account_id = parsed.get("account_id")
+    try:
+        account_uuid = uuid.UUID(str(account_id)) if account_id else None
+    except ValueError:
+        account_uuid = None
+    if account_uuid is not None:
+        panel["account"] = (
+            await session.execute(select(Account.name).where(Account.id == account_uuid, Account.user_id == user_id))
+        ).scalar_one_or_none()
+    tx_id = task.linked_transaction_id
+    if tx_id is not None:
+        panel["category"] = (
+            await session.execute(
+                select(Category.name)
+                .join(TransactionComponent, TransactionComponent.category_id == Category.id)
+                .join(Transaction, Transaction.id == TransactionComponent.transaction_id)
+                .where(Transaction.id == tx_id, Transaction.user_id == user_id)
+                .order_by(TransactionComponent.amount.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        # What the linked transaction says (22.13); the task's own note only when there is no transaction.
+        panel["category_source"] = (
+            await session.execute(select(Transaction.category_source).where(Transaction.id == tx_id, Transaction.user_id == user_id))
+        ).scalar_one_or_none()
+    if panel["category_source"] is None and tx_id is None:
+        panel["category_source"] = parsed.get("category_source")
+    return panel
 
 
 async def get_item(session, user_id, task_id) -> dict:
     task = await service.get_task(session, user_id, task_id)
-    return (await decorate(session, user_id, [task]))[0]
+    item = (await decorate(session, user_id, [task]))[0]
+    item["batch"] = _batch_id(task)
+    item["panel"] = await _panel(session, user_id, task, item)
+    return item
 
 
 # ------------------------------------------------------------------ retry

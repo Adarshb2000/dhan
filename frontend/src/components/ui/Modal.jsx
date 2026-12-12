@@ -6,6 +6,7 @@ const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
 
 // size="large": a wide dialog (full screen on a phone), for content that needs room such as an opened mail.
+// size="side": a panel that slides in from the right on wide screens (a bottom sheet on a phone).
 export default function Modal({ title, onClose, children, size }) {
   const dialog = useRef(null)
   // Read during the first render: an autoFocus field is focused at commit, before any effect runs, so reading
@@ -27,6 +28,9 @@ export default function Modal({ title, onClose, children, size }) {
 
   useEffect(() => {
     function onKeyDown(e) {
+      // Only the dialog on top reacts: one opened over this one (a mail, a receipt) has its own Escape and Tab.
+      const open = document.querySelectorAll('[role="dialog"][aria-modal="true"]')
+      if (open.length && open[open.length - 1] !== dialog.current) return
       if (e.key === 'Escape') onClose()
       if (e.key !== 'Tab' || !dialog.current) return
       // Focus trap: Tab and Shift+Tab cycle inside the dialog.
@@ -54,9 +58,9 @@ export default function Modal({ title, onClose, children, size }) {
   // Portal to <body>: a modal opened inside an animated/glass card would otherwise be
   // trapped in that card's stacking context and painted under later siblings.
   return createPortal(
-    <div className="modal-overlay" onClick={onClose}>
+    <div className={size === 'side' ? 'modal-overlay modal-overlay--side' : 'modal-overlay'} onClick={onClose}>
       <div
-        className={size === 'large' ? 'modal modal--large' : 'modal'}
+        className={size ? `modal modal--${size}` : 'modal'}
         ref={dialog}
         tabIndex={-1}
         role="dialog"

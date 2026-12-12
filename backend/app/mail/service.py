@@ -191,6 +191,7 @@ async def store_raw(
     source: Literal["smtp", "cloudflare", "import"],
     transport_tls: str | None = None,
     use_message_date: bool = False,
+    mail_import_id: uuid.UUID | None = None,
 ) -> IngestResult:
     """Seal and store one raw message for a resolved recipient (user, alias and mail key). Commits.
 
@@ -248,6 +249,7 @@ async def store_raw(
             sent_at=sent_from_date(parsed.date),
             priority=1 if use_message_date else 0,  # imported mail waits behind live work
             dkim_domain=dkim_d,
+            mail_import_id=mail_import_id,
         )
     inbox = InboxMessage(
         id=message_id,

@@ -679,7 +679,7 @@ async def process_import(session_maker: async_sessionmaker[AsyncSession], imp_id
                             break
                         try:
                             result = await service.store_raw(
-                                session, recipient, raw, source="import", use_message_date=True
+                                session, recipient, raw, source="import", use_message_date=True, mail_import_id=imp_id
                             )
                         except service.TooLarge:
                             skip(REASON_TOO_LARGE)
