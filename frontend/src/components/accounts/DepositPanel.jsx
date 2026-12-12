@@ -122,6 +122,9 @@ export default function DepositPanel({ account, onChanged }) {
           <span>{deposit.maturity_instruction}</span>
         </div>
       )}
+      {deposit.funding_pending && (
+        <div className="review-card__notice">The bank debit that paid for this deposit waits for approval in Review. The balance counts it once approved.</div>
+      )}
       {deposit.closure_pending && <div className="review-card__notice">A credit that may be this deposit paying out waits in Review.</div>}
       {error && <div className="form-error" role="alert">{error}</div>}
       {notice && <div className="review-card__notice" role="status">{notice}</div>}

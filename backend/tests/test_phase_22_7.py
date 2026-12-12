@@ -60,6 +60,19 @@ async def test_a_statement_row_funds_the_waiting_deposit(client, maker, user_aut
     assert [t.type for t in by.values() if t.id != fd.funding_tx_id] == ["expense"]
 
 
+async def test_the_accounts_list_says_the_funding_debit_still_waits(client, maker, user_auth, bank, data_dir):
+    await advice(maker, user_auth, data_dir, REAL_OCR)
+    await statement(client, user_auth, bank, [FD_ROW])
+    (fd,) = await fds(maker)
+    shown = next(a for a in (await client.get("/accounts", headers=H(user_auth))).json() if a["id"] == str(fd.account_id))
+    assert shown["deposit"]["funding_pending"] is True and D(shown["balance"]) == 0
+    async with maker() as s:
+        await s.execute(update(Transaction).where(Transaction.id == fd.funding_tx_id).values(status="confirmed"))
+        await s.commit()
+    shown = next(a for a in (await client.get("/accounts", headers=H(user_auth))).json() if a["id"] == str(fd.account_id))
+    assert shown["deposit"]["funding_pending"] is False and D(shown["balance"]) == fd.principal
+
+
 async def test_a_statement_credit_pays_the_deposit_out(client, maker, user_auth, bank, data_dir):
     await advice(maker, user_auth, data_dir, NO_WORDS)
     await statement(client, user_auth, bank, [FD_ROW])

@@ -54,7 +54,7 @@ async def get(session: AsyncSession, user_id: uuid.UUID, fd_id: uuid.UUID, *, lo
     return fd
 
 
-def _out(fd: FixedDeposit, source_name: str | None) -> schemas.DepositOut:
+def _out(fd: FixedDeposit, source_name: str | None, funding_pending: bool = False) -> schemas.DepositOut:
     days = (fd.maturity_date - today_ist()).days if fd.status == "open" and fd.maturity_date is not None else None
     return schemas.DepositOut(
         id=fd.id, account_id=fd.account_id, status=fd.status, bank_name=fd.bank_name, number_last4=fd.number_last4,
@@ -64,6 +64,17 @@ def _out(fd: FixedDeposit, source_name: str | None) -> schemas.DepositOut:
         funding_tx_id=fd.funding_tx_id, closure_pending=fd.closure_tx_id is not None, interest_payout=fd.interest_payout,
         can_undo_renew=fd.status == "open" and bool((fd.undo_state or {}).get("renews")),
         can_reopen=fd.status == "closed" and fd.maturity_tx_id is None and bool((fd.undo_state or {}).get("closed")),
+        funding_pending=funding_pending,
+    )
+
+
+async def _pending_funding(session: AsyncSession, fds) -> set[uuid.UUID]:
+    """The funding debits, among these deposits', that are not confirmed yet."""
+    ids = [f.funding_tx_id for f in fds if f.status == "open" and f.funding_tx_id is not None]
+    if not ids:
+        return set()
+    return set(
+        (await session.execute(select(Transaction.id).where(Transaction.id.in_(ids), Transaction.status != "confirmed"))).scalars()
     )
 
 
@@ -74,13 +85,14 @@ async def deposits_by_account(session: AsyncSession, user_id: uuid.UUID, account
         await session.execute(select(FixedDeposit).where(FixedDeposit.user_id == user_id, FixedDeposit.account_id.in_(account_ids)))
     ).scalars().all()
     names = await tx_service.account_names(session, [f.source_account_id for f in fds if f.source_account_id])
-    return {f.account_id: _out(f, names.get(f.source_account_id)) for f in fds}
+    pending = await _pending_funding(session, fds)
+    return {f.account_id: _out(f, names.get(f.source_account_id), f.funding_tx_id in pending) for f in fds}
 
 
 async def get_out(session: AsyncSession, user_id: uuid.UUID, fd_id: uuid.UUID) -> schemas.DepositOut:
     fd = await get(session, user_id, fd_id)
     names = await tx_service.account_names(session, [fd.source_account_id] if fd.source_account_id else [])
-    return _out(fd, names.get(fd.source_account_id))
+    return _out(fd, names.get(fd.source_account_id), bool(await _pending_funding(session, [fd])))
 
 
 def _positive(value: Decimal | None) -> Decimal | None:

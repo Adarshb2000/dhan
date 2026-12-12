@@ -32,6 +32,7 @@ class DepositOut(BaseModel):
     interest_payout: bool = False
     can_undo_renew: bool = False
     can_reopen: bool = False  # closed by hand and not paid out: it can be opened again
+    funding_pending: bool = False  # linked to its bank debit, which still waits for approval (the balance is 0 until then)
 
 
 class DepositFields(BaseModel):
