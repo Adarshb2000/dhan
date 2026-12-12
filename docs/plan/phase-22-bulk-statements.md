@@ -558,3 +558,43 @@ more than 500 refused, one failing item does not stop the rest, undo restores ex
 Frontend: build, check:tokens/contrast/hints; Playwright (bundled Chromium only, mocked API) at 360 and 1280: grid
 buttons aligned in a row of unequal cards, list view toggle remembered, expand, select all shown, count bar,
 confirm, undo toast, no horizontal overflow.
+
+---
+
+# Phase 22.11: a card statement mail is not a purchase
+
+## Why (owner)
+
+An "Amazon Pay ICICI Bank Credit Card Statement for the period October 13, 2026 to November 12, 2026" mail was read
+from its body as a ₹22,985.29 expense on the card and waits in Review (EMAIL, 95%). The bill payment itself was
+correctly paired as a transfer to the card, so this pending item looks like a leftover half of that transfer. It is
+not: it is the statement notice, and booking it would count the month's spend twice. 22.7's card/bank statement rule
+(`ai/card_statement.is_card_statement`) runs only on receipt attachments (`receipt_processor`), never on a mail or
+SMS body.
+
+## Design
+
+1. **Mail and SMS bodies.** Before a mail (subject plus body) or SMS read is booked, run the statement rule on its
+   text. Add one more card-notice branch for bodies only: card wording, AND a statement period or date (`_STATEMENT`),
+   AND "total amount due" or "minimum amount due". A plain spend alert ("spent Rs X on your credit card") never has
+   a statement period, so it is not caught. When it matches, no transaction is made. The task keeps its parsed
+   fields with `unlinked_reason = "card_statement_notice"`, an information-only reason: it is added to
+   `review.service.INFO_ONLY_REASONS`, so it stays out of Review and shows on Processing as "A card statement
+   notice, not a purchase. Import the statement under Statements." The 22.7 override ("Not a statement: read it as
+   a receipt" / `not-statement`) also works here and books it through the normal path.
+2. **Items already waiting.** A one-time, idempotent sweep (in the existing daily or startup job pattern, bounded,
+   owner by owner) finds Review transactions that are `pending_review`, came from email or SMS (`ai_source`), and
+   whose stored description and merchant match the card rule on the stored fields (card wording plus "statement
+   for the period" or "statement date/period"). Each one is discarded the way the single Discard button does it,
+   and its task is marked `card_statement_notice`. Confirmed or approved transactions are never touched. Message
+   text is not needed (mail text is erased); nothing new is stored or logged.
+3. Spend alerts, payment confirmations ("payment of Rs X received towards your card") and the transfer pairing are
+   unchanged.
+
+## Tests
+
+ICICI/HDFC/SBI-style statement notice mail bodies (subject "Credit Card Statement for the period ...", total and
+minimum amount due) are set aside with the info-only reason and are not in /review/pending; a spend alert and a
+payment-received mail on the same card still book; the override books it; the sweep discards a waiting notice
+transaction, is idempotent, leaves an approved one and another user's alone; a statement PDF attachment keeps its
+22.7 behaviour.
