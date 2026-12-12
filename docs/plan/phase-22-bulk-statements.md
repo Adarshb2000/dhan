@@ -518,3 +518,43 @@ ATM SMS/statement row → transfer to Cash (one cash account / none → created 
 conversion idempotent; the monthly line (amount, recompute on later entry, removed at 0, kept-on-hand setting,
 never negative, not duplicated, not editable); re-check: mail task without raw_input matches after a number is added,
 ambiguous stays, approved untouched, another user's untouched, button endpoint count; budgets/report include the line.
+
+---
+
+# Phase 22.10: Review list view, bulk dismiss, steady card actions
+
+## Why (owner)
+
+- In the Review grid, cards in one row have different heights, so the action buttons (Create, Dismiss, View
+  receipt) sit at different heights card to card and "jump around" while the owner works down the page.
+- After a mail import there are hundreds of items. The owner wants a compact list view with a per-row expand, and to
+  select many items at once and dismiss them together.
+
+## Design
+
+1. **Steady actions in the grid.** Cards in a row stretch to the row height, and the action row is pinned to the
+   card's bottom (`margin-top: auto` in a column flex card), so buttons line up across a row. Long merchant names
+   are clamped to two lines with the full name in `title` and in the expanded/detail view. Tokens only.
+2. **List view.** A Grid/List toggle on Review, remembered per device (localStorage). A list row shows: checkbox,
+   kind badge, confidence, merchant (one line, ellipsis), date, account or "No account", amount, and an expand
+   button (`aria-expanded`). Expanding shows the full existing card body and its actions in place (reuse the card
+   component; no second copy of the action logic). Works at 360px (row wraps to two lines; amount stays visible);
+   44px targets. Group-by-sender cards (22.7) keep working in both views.
+3. **Select and dismiss many.** Checkboxes in both views; "Select all shown" (only the items currently loaded and
+   visible after filters, never hidden ones) and a count bar: "N selected · Dismiss · Clear". Dismiss asks once
+   ("Dismiss N items? You can undo right after.") and calls one endpoint:
+   `POST /review/dismiss-many` with `{items: [{kind, id}]}` (max 500), owner-scoped. Each item takes exactly the path
+   its single Dismiss/Discard button takes today (same locks, same refusals). Each item runs in its own savepoint;
+   items that are refused or already handled are reported, not fatal. The result is `{dismissed: [...],
+   skipped: [{id, reason}]}`. An "Undo" toast restores exactly that batch (`POST /review/undismiss-many`) when the
+   single-item action is reversible today. If the single action for some kind cannot be undone, the confirmation
+   says so and that kind is listed by count.
+4. Nothing else changes: no automatic dismissal, no change to which items reach Review.
+
+## Tests
+
+Bulk dismiss: mixed kinds, another user's id refused, an already-dismissed or locked item skipped with a reason,
+more than 500 refused, one failing item does not stop the rest, undo restores exactly the batch and nothing else.
+Frontend: build, check:tokens/contrast/hints; Playwright (bundled Chromium only, mocked API) at 360 and 1280: grid
+buttons aligned in a row of unequal cards, list view toggle remembered, expand, select all shown, count bar,
+confirm, undo toast, no horizontal overflow.
