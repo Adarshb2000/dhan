@@ -1,7 +1,7 @@
 from typing import List
 
 from pydantic import Field
-from pydantic_settings import BaseSettings
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
@@ -103,10 +103,10 @@ class Settings(BaseSettings):
     def investment_sender_domains(self) -> List[str]:
         return [d.strip().lower().lstrip(".") for d in self.investment_sender_domains_raw.split(",") if d.strip()]
 
-    class Config:
-        env_file = ".env"
-        env_file_encoding = "utf-8"
-        case_sensitive = False
+    # protected_namespaces: "model_path" is a setting, not a pydantic model_ attribute (silences a startup warning).
+    model_config = SettingsConfigDict(
+        env_file=".env", env_file_encoding="utf-8", case_sensitive=False, protected_namespaces=("settings_",)
+    )
 
 
 settings = Settings()
