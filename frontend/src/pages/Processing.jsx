@@ -77,6 +77,8 @@ export function describe(task) {
       return { text: 'Attachments sent as receipts', tone: 'plain' }
     case 'dismissed':
       return { text: task.reason || 'Dismissed in Review', tone: 'plain' }
+    case 'info':
+      return { text: task.reason || 'Nothing to decide here', tone: 'plain' }
     case 'none':
       if (parsed.not_receipt === 'card_statement') return { text: task.reason || 'A card statement, not a purchase: import it under Statements', tone: 'plain' }
       return { text: task.reason ? `No transaction: ${task.reason}` : 'No transaction found', tone: 'plain' }
@@ -88,6 +90,11 @@ export function describe(task) {
 }
 
 function linkFor(task) {
+  if (task.outcome === 'info') {
+    if (task.parsed_result?.unlinked_reason === 'card_statement_notice') return '/sync'
+    if (task.parsed_result?.unlinked_reason === 'holdings_statement') return '/portfolio'
+    return null
+  }
   if (task.outcome === 'none' && task.parsed_result?.not_receipt === 'card_statement') return '/sync'
   if (task.outcome === 'statement' && task.parsed_result?.import_id) return `/upload/statement/${task.parsed_result.import_id}`
   if (task.outcome === 'review' || task.outcome === 'needs_password') return '/review'
@@ -267,10 +274,10 @@ function Row({ task, onRetry, onAction, busy }) {
           )}
           {actions.includes('not_statement') && (
             <button type="button" className="btn btn-secondary" disabled={busy}
-              aria-label={`Not a statement: read ${task.summary} as a receipt`}
+              aria-label={task.type === 'receipt' ? `Not a statement: read ${task.summary} as a receipt` : `Not a statement: book ${task.summary}`}
               onClick={() => onAction('not_statement', task)}
             >
-              Not a statement: read it as a receipt
+              {task.type === 'receipt' ? 'Not a statement: read it as a receipt' : 'Not a statement: book it'}
             </button>
           )}
           {actions.includes('reprocess') && (
@@ -381,7 +388,7 @@ export default function Processing() {
         undo_duplicate: 'Kept as its own transaction, check it in Review',
         undo_transfer: 'Separated from the transfer, check it in Review',
         restore_expense: 'The expense is back, check it in Review',
-        not_statement: 'Queued again as a receipt',
+        not_statement: task.type === 'receipt' ? 'Queued again as a receipt' : next.outcome === 'review' ? 'Sent to Review' : 'Booked',
       }[kind] || 'Queued again')
     } catch (err) {
       toast.fromError(err, 'Could not do that.')

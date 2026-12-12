@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.accounts import cash_job
+from app.ai import card_notice_job
 from app.ai import deposits
 from app.ai import duplicates as dup
 from app.ai import queue
@@ -185,6 +186,15 @@ async def main() -> None:
         cash_task = asyncio.create_task(cash_job.run_if_due_bounded(async_session_maker))
 
     start_cash_job()
+    notice_task: asyncio.Task | None = None  # card statement notices waiting in Review: once per IST day
+
+    def start_notice_job() -> None:
+        nonlocal notice_task
+        if notice_task is not None and not notice_task.done():
+            return
+        notice_task = asyncio.create_task(card_notice_job.run_if_due_bounded(async_session_maker))
+
+    start_notice_job()
 
     # Mail imports run here, in the background, next to the AI queue: this process shares the data volume
     # with the backend (the uploaded files), already owns background jobs, and a backend restart never
@@ -211,6 +221,7 @@ async def main() -> None:
             last_price_check = loop_time()
             start_price_job(startup=False)
             start_cash_job()
+            start_notice_job()
         if loop_time() - last_import_check >= 10.0:
             last_import_check = loop_time()
             if not settings.ai_worker_single_instance:  # another worker may have died mid-import

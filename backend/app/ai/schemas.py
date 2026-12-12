@@ -53,7 +53,7 @@ class AITaskItem(AITaskOut):
     """AITaskOut plus what the Processing page shows."""
 
     summary: str
-    outcome: Literal["transaction", "duplicate", "review", "merged", "receipts", "needs_password", "dismissed", "failed", "statement", "deposit", "none"] | None
+    outcome: Literal["transaction", "duplicate", "review", "merged", "receipts", "needs_password", "dismissed", "failed", "statement", "deposit", "info", "none"] | None
     transaction_id: uuid.UUID | None
     stage: Literal["ocr", "text"] | None = None  # a queued receipt: waiting to be read / read, waiting for the text model
     reason: str | None = None  # plain-words cause of a failure or of where a finished message ended up

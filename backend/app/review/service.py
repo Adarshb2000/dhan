@@ -56,7 +56,7 @@ REASON_TEXT = {
 }
 TARGET_DELETED = "target_deleted"
 # Reasons that need no decision in Review: the item is only information.
-INFO_ONLY_REASONS = ("investment_document", "holdings_statement")
+INFO_ONLY_REASONS = ("investment_document", "holdings_statement", "card_statement_notice")
 
 
 class ReviewError(Exception):
@@ -128,7 +128,7 @@ def _classify(task: AITask) -> str | None:
 
 def task_outcome(task: AITask, *, needs_password: bool = False, tx_confirmed: bool = True) -> str | None:
     """What became of a task, for the Processing page. None while it is still queued or running.
-    One of: transaction, duplicate, review, merged, receipts, needs_password, dismissed, failed, none. Built on _classify,
+    One of: transaction, duplicate, review, merged, receipts, needs_password, dismissed, info, failed, none. Built on _classify,
     so Review and Processing never disagree."""
     if task.status == "failed":
         return "failed"
@@ -140,6 +140,8 @@ def task_outcome(task: AITask, *, needs_password: bool = False, tx_confirmed: bo
         return "needs_password"
     if (task.parsed_result or {}).get("dismissed") is True:
         return "dismissed"
+    if (task.parsed_result or {}).get("unlinked_reason") in INFO_ONLY_REASONS:
+        return "info"  # nothing to decide: Processing shows it as information, Review never lists it
     deposit = (task.parsed_result or {}).get("deposit")
     if isinstance(deposit, dict):  # a fixed deposit advice (Phase 19.2): never an expense, never a receipt
         return "review" if deposit.get("state") in ("review", "awaiting_source") else "deposit"

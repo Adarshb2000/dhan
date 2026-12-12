@@ -165,6 +165,10 @@ def outcome_reason(task: AITask, outcome: str | None, accounts: frozenset = froz
         )
     if parsed.get("not_receipt") == card_statement.NOT_RECEIPT:
         return card_statement.TEXT
+    if parsed.get("unlinked_reason") == card_statement.NOTICE:
+        if task.linked_transaction_id is not None:  # swept: its Review transaction was discarded
+            return f"{card_statement.NOTICE_TEXT} {card_statement.SWEPT_TEXT}"
+        return card_statement.NOTICE_TEXT
     if _tx_deleted(task, outcome):
         return "Its transaction was deleted"
     if isinstance(parsed.get("deposit"), dict) and outcome in ("deposit", "review"):
@@ -189,7 +193,7 @@ def outcome_reason(task: AITask, outcome: str | None, accounts: frozenset = froz
     reason = parsed.get("unlinked_reason")
     if outcome == "review" and reason == "possible_duplicate":
         return f"Possibly the same receipt as one already added. {parsed.get('possible_duplicate_reason') or ''}".strip()
-    if outcome == "review" and reason:
+    if outcome in ("review", "info") and reason:
         if reason == "no_account_match":
             text = f"No account ends in {last_four}" if last_four else "No account number was found in the message"
         elif reason == "ambiguous_account_match":
@@ -329,6 +333,18 @@ def can_not_statement(task: AITask, receipt: Receipt | None) -> bool:
     )
 
 
+def can_not_notice(task: AITask) -> bool:
+    """A mail or SMS the notice rule set aside (Phase 22.11). Its stored fields are enough: no text is needed."""
+    parsed = task.parsed_result or {}
+    return (
+        task.type in ("sms", "email")
+        and task.status == "completed"
+        and parsed.get("unlinked_reason") == card_statement.NOTICE
+        and task.linked_transaction_id is None
+        and parsed.get("dismissed") is not True
+    )
+
+
 def _actions(task: AITask, outcome: str | None, accounts: frozenset = frozenset(), receipt: Receipt | None = None) -> list[str]:
     actions = []
     deposit = (task.parsed_result or {}).get("deposit")
@@ -336,7 +352,7 @@ def _actions(task: AITask, outcome: str | None, accounts: frozenset = frozenset(
         actions.append("restore_expense")
     if can_reprocess_advice(task, receipt):
         actions.append("reprocess")
-    if can_not_statement(task, receipt):
+    if can_not_statement(task, receipt) or can_not_notice(task):
         actions.append("not_statement")
     if outcome == "duplicate":
         actions.append("undo_duplicate")
@@ -715,7 +731,10 @@ async def reprocess_task(session: AsyncSession, user_id: uuid.UUID, task_id: uui
 async def not_a_statement(session: AsyncSession, user_id: uuid.UUID, task_id: uuid.UUID) -> dict:
     """"Not a statement: read it as a receipt": the stored text goes through the receipt reader again with the card
     statement rule switched off for this one task."""
+    await dup.lock_user(session, user_id)  # first, before any row lock: a mail or SMS read is booked below
     task = await _lock_overridable(session, user_id, task_id)
+    if task.type in ("sms", "email"):
+        return await _not_a_notice(session, user_id, task)
     receipt = (await session.execute(select(Receipt).where(Receipt.ai_task_id == task.id))).scalar_one_or_none()
     if not can_not_statement(task, receipt):
         await session.rollback()
@@ -730,6 +749,31 @@ async def not_a_statement(session: AsyncSession, user_id: uuid.UUID, task_id: uu
     task.queued_at = func.now()
     await session.commit()
     await session.refresh(task, ["queued_at"])
+    return (await decorate(session, user_id, [task]))[0]
+
+
+async def _not_a_notice(session: AsyncSession, user_id: uuid.UUID, task: AITask) -> dict:
+    """A mail or SMS set aside as a card statement notice is read as a purchase after all: booked from its stored
+    fields as a Review re-check books them (no message text, no model). Where it cannot be booked it goes to Review
+    with the reason."""
+    if not can_not_notice(task):
+        await session.rollback()
+        raise NotOverridable("This item is not a card statement notice")
+    try:
+        async with session.begin_nested():
+            # The owner's choice sticks: the daily notice sweep never discards what this task books (Phase 22.11).
+            task.parsed_result = {**(task.parsed_result or {}), card_statement.FLAG: True}
+            outcome = await service.rematch_task(session, task)
+            parsed = dict(task.parsed_result or {})
+            if isinstance(outcome, tuple):
+                task.parsed_result, task.linked_transaction_id = outcome
+            else:
+                parsed["unlinked_reason"] = outcome or "not_transaction"
+                task.parsed_result = parsed
+        await session.commit()
+    except BaseException:
+        await session.rollback()
+        raise
     return (await decorate(session, user_id, [task]))[0]
 
 

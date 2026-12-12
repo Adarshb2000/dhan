@@ -34,7 +34,7 @@ from app.ai.email_parser import is_receipt_attachment, parse_email, strip_html
 from app.ai.merchant_rules import CLEARING, account_matches_broker, broker_for_message
 from app.ai.llm.base import LLMProvider
 from app.ai.ocr.base import OCRProvider
-from app.ai import deposit_advice
+from app.ai import card_statement, deposit_advice
 from app.ai import deposits
 from app.ai import duplicates as dup
 from app.ai import reverse_link
@@ -959,6 +959,13 @@ async def _book_read(
             result["model_said_not_transaction"] = True
         result["unlinked_reason"] = reason
         return result, confidence, None
+
+    if not rematch:
+        # A card statement notice is not a purchase (Phase 22.11): the same text rule a statement PDF meets, on the body.
+        text = strip_html(raw_description) if task.type == "email" else raw_description
+        if parsed.type != "credit" and card_statement.is_card_notice(text):  # a notice is never a credit
+            result["unlinked_reason"] = card_statement.NOTICE
+            return result, confidence, None
 
     amount = parsed.amount.quantize(TWO_DP, ROUND_HALF_UP) if parsed.amount is not None else None
     if amount is None or amount <= 0:
