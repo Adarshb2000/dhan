@@ -1362,6 +1362,20 @@ async def _task_components(
     return [ComponentCreate(category_id=c, amount=a, description=d[:255] if d else None) for c, a, d in built]
 
 
+_CATEGORY_SOURCES = frozenset({"history", "rule", "llm", "llm_abstain", "fallback"})
+
+
+def _category_source_of(task: AITask, receipt: bool, *, supplied: bool) -> str | None:
+    """Who chose the categories of a transaction booked from a task: the user (components sent), the receipt's own
+    items, or what the categorizer recorded for the read."""
+    if supplied:
+        return "manual"
+    if receipt:
+        return "receipt"
+    source = (task.parsed_result or {}).get("category_source")
+    return source if source in _CATEGORY_SOURCES else None
+
+
 async def create_from_task(
     session: AsyncSession, user: User, task_id: uuid.UUID, data: schemas.CreateFromTask
 ) -> schemas.ActionResult:
@@ -1425,6 +1439,7 @@ async def create_from_task(
             ai_source=task.type,
             ai_confidence=task.confidence,
             ai_task_id=task.id,
+            category_source=_category_source_of(task, receipt, supplied=o.get("components") is not None),
             commit=False,
         )
         task.linked_transaction_id = tx.id

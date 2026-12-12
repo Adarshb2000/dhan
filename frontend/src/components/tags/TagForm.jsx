@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import Modal from '../ui/Modal.jsx'
+import EmojiPicker from '../ui/EmojiPicker.jsx'
 
 const PRESET_COLORS = ['#4ECDC4', '#45B7D1', '#F7DC6F', '#E74C3C', '#9B59B6', '#2ECC71', '#E67E22', '#A78BFA', '#22D3EE', '#F5F5FA']
 
@@ -7,6 +8,7 @@ export default function TagForm({ tag, onClose, onSaved }) {
   const isEdit = Boolean(tag)
   const [name, setName] = useState(tag?.name || '')
   const [color, setColor] = useState(tag?.color || PRESET_COLORS[0])
+  const [icon, setIcon] = useState(tag?.icon || '')
   const [error, setError] = useState('')
   const [submitting, setSubmitting] = useState(false)
 
@@ -17,7 +19,7 @@ export default function TagForm({ tag, onClose, onSaved }) {
     setError('')
     setSubmitting(true)
     try {
-      await onSaved({ name: name.trim(), color })
+      await onSaved({ name: name.trim(), color, icon: icon || null })
     } catch (err) {
       setError(err.response?.data?.detail || 'Could not save tag.')
       setSubmitting(false)
@@ -36,6 +38,11 @@ export default function TagForm({ tag, onClose, onSaved }) {
             placeholder="gym"
             autoFocus
           />
+        </div>
+
+        <div className="form-field">
+          <label htmlFor="tag-icon">Icon</label>
+          <EmojiPicker id="tag-icon" label="Tag icon" value={icon} onChange={setIcon} />
         </div>
 
         <div className="form-field">

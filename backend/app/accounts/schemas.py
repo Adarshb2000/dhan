@@ -11,6 +11,7 @@ from decimal import Decimal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.deposits.schemas import DepositOut
+from app.icons import Icon
 
 # Types a user may create. "splits" is system-only (created by the
 # registration seeder) and rejected at the schema boundary (422).
@@ -58,7 +59,7 @@ class AccountCreate(BaseModel):
     bank_name: str | None = Field(default=None, max_length=100)
     opening_balance: Decimal = Field(default=Decimal("0.00"))
     cash_kept: Decimal = Field(default=Decimal("0.00"), ge=0, max_digits=15, decimal_places=2)
-    icon: str | None = Field(default=None, max_length=50)
+    icon: Icon = None  # one emoji, or empty
 
     _type_not_system = field_validator("type")(_reject_system_type)
     _others_ok = field_validator("other_last_fours")(_check_other_last_fours)
@@ -75,7 +76,7 @@ class AccountUpdate(BaseModel):
     bank_name: str | None = Field(default=None, max_length=100)
     opening_balance: Decimal | None = None
     cash_kept: Decimal | None = Field(default=None, ge=0, max_digits=15, decimal_places=2)
-    icon: str | None = Field(default=None, max_length=50)
+    icon: Icon = None  # one emoji, or empty
 
     _type_not_system = field_validator("type")(_reject_system_type)
     _others_ok = field_validator("other_last_fours")(_check_other_last_fours)

@@ -831,8 +831,9 @@ def merchant_of(description: str) -> str:
 
 async def _categories(
     session: AsyncSession, user_id: uuid.UUID, rows: list[dict]
-) -> tuple[dict[int, uuid.UUID], uuid.UUID | None, uuid.UUID]:
-    """(category per line, income fallback, expense fallback). Rules and the user's history only, no model."""
+) -> tuple[dict[int, uuid.UUID], uuid.UUID | None, uuid.UUID, dict[int, str]]:
+    """(category per line, income fallback, expense fallback, source per line). Rules and the user's history only,
+    no model. A source is history | rule | fallback."""
     all_leaves = await load_leaf_paths(session, user_id)
     try:
         expense_default = await _default_category_id(session, user_id, "expense")
@@ -840,17 +841,20 @@ async def _categories(
         raise ValidationError("The Miscellaneous / Other category is missing. Restore it under Categories first.") from exc
     income_default = await _default_category_id(session, user_id, "income")
     chosen: dict[int, uuid.UUID] = {}
+    sources: dict[int, str] = {}
     history_budget = HISTORY_LOOKUPS
-    by_merchant: dict[str, uuid.UUID | None] = {}
+    by_merchant: dict[str, tuple[uuid.UUID | None, str]] = {}
     for row in rows:
         description = row["description"]
         if row["direction"] == "credit":
             path = income_rule_category(all_leaves, description)
             chosen[row["line"]] = all_leaves.get(path, income_default) if path else income_default
+            sources[row["line"]] = "rule" if path and path in all_leaves else "fallback"
             continue
         merchant = merchant_of(description)
         if non_spend_reason(merchant, description):
             chosen[row["line"]] = expense_default
+            sources[row["line"]] = "rule"
             continue
         key = merchant.lower()
         if key not in by_merchant:
@@ -860,9 +864,11 @@ async def _categories(
             else:
                 path = rule_category(all_leaves, merchant, description)
                 known = (path, "rule") if path else None
-            by_merchant[key] = all_leaves.get(known[0]) if known else None
-        chosen[row["line"]] = by_merchant[key] or expense_default
-    return chosen, income_default, expense_default
+            by_merchant[key] = (all_leaves.get(known[0]), known[1]) if known and known[0] in all_leaves else (None, "fallback")
+        found, how = by_merchant[key]
+        chosen[row["line"]] = found or expense_default
+        sources[row["line"]] = how if found else "fallback"
+    return chosen, income_default, expense_default, sources
 
 
 def _notes(row: dict) -> str | None:
@@ -943,7 +949,7 @@ async def _apply_one(session: AsyncSession, user: User, imp: StatementImport, ac
     paired = 0
     funded = 0
     if fresh:
-        categories, income_default, _ = await _categories(session, user.id, fresh)
+        categories, income_default, _, category_sources = await _categories(session, user.id, fresh)
         if income_default is None and any(r["direction"] == "credit" for r in fresh):
             raise ValidationError("This statement has credits but you have no income category. Add one under Income first.")
         try:
@@ -974,6 +980,7 @@ async def _apply_one(session: AsyncSession, user: User, imp: StatementImport, ac
                     ai_source="statement",
                     statement_import_id=imp.id,
                     ai_confidence=model_pages.LOW_TRANSACTION_CONFIDENCE if row.get("model") else None,
+                    category_source=category_sources[row["line"]],
                     notes=_notes(row),
                 )
             )

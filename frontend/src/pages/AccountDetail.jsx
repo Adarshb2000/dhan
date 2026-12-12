@@ -9,6 +9,7 @@ import DepositPanel from '../components/accounts/DepositPanel.jsx'
 import { accountTypeMeta } from '../components/accounts/accountTypes.js'
 import { formatDate } from '../utils/format.js'
 import { formatDefaultEquivalent, formatMoney } from '../utils/money.js'
+import { shownIcon } from '../components/ui/emojiData.js'
 import '../components/accounts/Accounts.css'
 
 export default function AccountDetail() {
@@ -73,7 +74,7 @@ export default function AccountDetail() {
       <div className={`account-hero glass account-hero--${account.type}`}>
         <div className="account-hero__top">
           <div className="account-hero__icon" aria-hidden="true">
-            {meta.glyph}
+            {shownIcon(account.icon) || meta.glyph}
           </div>
           <div className="amount account-hero__balance">
             {formatMoney(account.balance, account.currency)}

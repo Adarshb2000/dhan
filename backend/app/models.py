@@ -166,6 +166,7 @@ class Category(Base):
     )
     is_leaf: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     is_default: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    icon: Mapped[str | None] = mapped_column(String(16), nullable=True)  # one emoji
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
     user: Mapped[User] = relationship(back_populates="categories")
@@ -185,6 +186,10 @@ class Transaction(Base):
         Index("ix_transactions_ai_task_id", "ai_task_id"),
         Index("ix_transactions_statement_import_id", "statement_import_id"),
         CheckConstraint("time_precision IN ('second', 'minute', 'day')", name="ck_transactions_time_precision"),
+        CheckConstraint(
+            "category_source IN ('history', 'rule', 'llm', 'llm_abstain', 'fallback', 'manual', 'receipt')",
+            name="ck_transactions_category_source",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=_uuid)
@@ -224,6 +229,9 @@ class Transaction(Base):
     # came from (sms_body, sms_received, mail_body, mail_date, mail_received, receipt_print, statement, manual); NULL = unknown.
     time_precision: Mapped[str] = mapped_column(String(6), nullable=False, default="day", server_default=text("'day'"))
     time_source: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # Who chose the categories (Phase 22.13): history | rule | llm | llm_abstain | fallback | receipt | manual (the user
+    # edited them); NULL = not recorded (older rows, transfers, rows restored from a snapshot).
+    category_source: Mapped[str | None] = mapped_column(String(12), nullable=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Phase 19.1: set on a transfer made by pairing two legs (or one leg and a card), holding what undo needs; set on a
     # reward income made by a card payment ({"reward_of": id}); {"declined": true} once the user refused a pairing.
@@ -275,6 +283,7 @@ class Tag(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     name: Mapped[str] = mapped_column(String(50), nullable=False)
     color: Mapped[str] = mapped_column(String(7), nullable=False, default="#FF6B6B")
+    icon: Mapped[str | None] = mapped_column(String(16), nullable=True)  # one emoji
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
     user: Mapped[User] = relationship(back_populates="tags")

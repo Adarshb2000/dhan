@@ -26,7 +26,7 @@ ACCOUNT_PAYLOAD = {
     "last_four_digits": "1234",
     "bank_name": "HDFC",
     "opening_balance": "10000.00",
-    "icon": "bank",
+    "icon": "🏦",
 }
 
 

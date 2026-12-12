@@ -367,6 +367,7 @@ async def merge_receipt_into(
         for c in old
     ]
     previous_status = target.status
+    previous_category_source = target.category_source
     await session.execute(delete(TransactionComponent).where(TransactionComponent.transaction_id == target.id))
     added = []
     for category_id, amount, description in new_components:
@@ -375,6 +376,7 @@ async def merge_receipt_into(
         )
         session.add(row)
         added.append(row)
+    target.category_source = "receipt"  # the receipt's own items now decide the categories
     if auto:
         target.status = "confirmed"
     await session.flush()
@@ -385,6 +387,7 @@ async def merge_receipt_into(
         "merged_at": _iso_now(),
         "previous_components": previous,
         "previous_status": previous_status,
+        "previous_category_source": previous_category_source,
         "status_after": target.status,
         "added_component_ids": [str(r.id) for r in added],
     }
@@ -425,6 +428,7 @@ async def snapshot_transaction(session: AsyncSession, tx: Transaction) -> dict:
         "ai_confidence": None if tx.ai_confidence is None else str(tx.ai_confidence),
         "time_precision": tx.time_precision,
         "time_source": tx.time_source,
+        "category_source": tx.category_source,
     }
 
 
@@ -470,6 +474,7 @@ async def _restore_own_transaction(session: AsyncSession, task: AITask, snap: di
         notes=snap.get("notes"),
         status=snap["status"],
         ai_source="receipt",
+        category_source=snap.get("category_source") or "receipt",  # a snapshot from before 22.13 has none
         ai_confidence=None if snap.get("ai_confidence") is None else Decimal(snap["ai_confidence"]),
         ai_task_id=task.id,
         time_precision=snap.get("time_precision") or "day",  # a snapshot from before 18.2 has none: a bare date
@@ -551,6 +556,7 @@ async def unmerge_receipt(session: AsyncSession, task: AITask) -> Transaction:
             )
         )
     target.status = record["previous_status"]
+    target.category_source = record.get("previous_category_source")
     restored = None
     if record.get("reverse") and record.get("own_snapshot"):
         restored = await _restore_own_transaction(session, task, record["own_snapshot"])

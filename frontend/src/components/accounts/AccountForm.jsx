@@ -3,6 +3,8 @@ import Modal from '../ui/Modal.jsx'
 import { createAccount, updateAccount } from '../../api/accounts.js'
 import { ACCOUNT_TYPES } from './accountTypes.js'
 import CurrencyPicker from '../ui/CurrencyPicker.jsx'
+import EmojiPicker from '../ui/EmojiPicker.jsx'
+import { shownIcon } from '../ui/emojiData.js'
 
 const EMPTY_FORM = {
   name: '',
@@ -37,7 +39,7 @@ export default function AccountForm({ account, initialLastFour = '', onClose, on
       bank_name: account.bank_name || '',
       opening_balance: account.opening_balance ?? '0.00',
       cash_kept: account.cash_kept ?? '0.00',
-      icon: account.icon || '',
+      icon: shownIcon(account.icon) || '',
     })
   }, [account])
 
@@ -105,7 +107,7 @@ export default function AccountForm({ account, initialLastFour = '', onClose, on
         bank_name: form.bank_name.trim() || null,
         opening_balance: form.opening_balance || '0.00',
         ...(form.type === 'cash' ? { cash_kept: form.cash_kept || '0.00' } : {}),
-        icon: form.icon.trim() || null,
+        icon: form.icon || null,
       }
       if (isEdit) {
         await updateAccount(account.id, payload)
@@ -279,13 +281,7 @@ export default function AccountForm({ account, initialLastFour = '', onClose, on
         )}
 
         <label htmlFor="account-icon">Icon</label>
-        <input
-          id="account-icon"
-          value={form.icon}
-          onChange={(e) => set('icon', e.target.value)}
-          maxLength={50}
-          placeholder="Optional icon label"
-        />
+        <EmojiPicker id="account-icon" label="Account icon" value={form.icon} onChange={(v) => set('icon', v)} />
 
         <div className="modal__actions">
           <button type="button" className="btn btn-secondary" onClick={onClose}>

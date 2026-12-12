@@ -67,6 +67,7 @@ class ComponentOut(BaseModel):
     description: str | None
     category_name: str | None
     category_path: str | None
+    category_icon: str | None = None
 
 
 class TransactionOut(BaseModel):
@@ -83,10 +84,12 @@ class TransactionOut(BaseModel):
     destination_account_id: uuid.UUID | None
     notes: str | None
     category_name: str | None
+    category_icon: str | None = None
     source_account_name: str | None
     destination_account_name: str | None
     time_precision: str = "day"  # 'second' | 'minute' | 'day': how exact the time in ``date`` is
     time_source: str | None = None
+    category_source: str | None = None  # who chose the categories: history | rule | llm | llm_abstain | fallback | receipt | manual
     system_note: str | None = None  # set on a line paisa keeps up to date itself (Cash spent, not itemised)
 
 
@@ -112,6 +115,7 @@ def tx_out(
     category_name: str | None,
     source_account_name: str | None,
     destination_account_name: str | None,
+    category_icon: str | None = None,
 ) -> TransactionOut:
     """Assemble the flat list-view of a transaction.
 
@@ -135,9 +139,11 @@ def tx_out(
         destination_account_id=tx.destination_account_id,
         notes=tx.notes,
         category_name=category_name,
+        category_icon=category_icon,
         source_account_name=source_account_name,
         destination_account_name=destination_account_name,
         time_precision=tx.time_precision,
         time_source=tx.time_source,
+        category_source=tx.category_source,
         system_note=cash.SYSTEM_NOTE if cash.is_rollup(tx) else None,
     )

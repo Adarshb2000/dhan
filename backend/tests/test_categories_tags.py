@@ -29,6 +29,7 @@ async def test_get_categories_returns_flat_tree_ordered_by_path(client, user_aut
             "level",
             "sort_order",
             "is_leaf",
+            "icon",
         }
 
     assert any(c["is_leaf"] for c in cats)
@@ -55,7 +56,7 @@ async def test_get_tags_returns_seeded_tags(client, user_auth):
         "online", "cash", "trip", "subscription", "weekend",
     }
     for tag in tags:
-        assert set(tag.keys()) == {"id", "name", "color"}
+        assert set(tag.keys()) == {"id", "name", "color", "icon"}
         assert tag["color"].startswith("#")
 
 

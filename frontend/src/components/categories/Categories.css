@@ -7,6 +7,12 @@
   margin-bottom: var(--space-4);
 }
 
+.cat-range-note {
+  margin-bottom: var(--space-3);
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+}
+
 .cat-error {
   margin-bottom: var(--space-4);
 }
@@ -31,7 +37,7 @@
   border-radius: var(--radius-sm);
   cursor: grab;
   user-select: none;
-  min-height: 40px;
+  min-height: 44px;
 }
 
 .category-node__row:hover {
@@ -47,11 +53,38 @@
   box-shadow: inset 0 0 0 2px var(--accent);
 }
 
+/* A 44px target with a chevron that reads as one: it turns down when the row is open. A leaf keeps the space. */
 .category-node__caret {
-  width: 20px;
+  width: 44px;
+  height: 44px;
   flex-shrink: 0;
-  color: var(--text-3);
-  font-size: var(--fs-xs);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-2);
+  /* The 44px target overlaps the row's padding and the name, so the chevron costs no more room than before. */
+  margin: 0 -10px;
+}
+
+.category-node__chevron {
+  width: 10px;
+  height: 10px;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform var(--dur-fast) var(--ease);
+}
+
+.category-node__caret[aria-expanded='true'] .category-node__chevron {
+  transform: rotate(45deg);
+}
+
+.category-node__caret--leaf {
+  pointer-events: none;
+}
+
+.category-node__row--expandable {
+  cursor: pointer;
 }
 
 .category-node__name {

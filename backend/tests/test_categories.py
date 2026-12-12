@@ -94,7 +94,7 @@ async def test_flat_list_shape_is_unchanged(client, user_auth):
     cats = await get_categories(client, user_auth["headers"])
     assert cats, "seeded tree must exist"
     for cat in cats:
-        assert set(cat) == {"id", "name", "parent_id", "path", "level", "sort_order", "is_leaf"}
+        assert set(cat) == {"id", "name", "parent_id", "path", "level", "sort_order", "is_leaf", "icon"}
     assert all(cat["level"] == 0 for cat in cats if cat["path"] == "expenses")
     assert cat_by_path(cats, "expenses/food-and-dining/dining-out") is not None
 

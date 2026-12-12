@@ -18,6 +18,7 @@ from app.ai import duplicates as dup
 from app.ai import receipt_evidence
 from app.ai import transaction_matcher as matcher
 from app.ai.categorizer import DEFAULT_CATEGORY_PATH
+from app.review import sources
 from app.categories.kinds import category_kind
 from app.models import (
     Account,
@@ -141,14 +142,30 @@ async def list_evidence(session: AsyncSession, user_id: uuid.UUID, tx_id: uuid.U
             .order_by(TransactionEvidence.link.desc(), TransactionEvidence.occurred_at, TransactionEvidence.id)
         )
     ).scalars().all()
-    return [
-        schemas.EvidenceOut(
-            id=e.id, kind=e.kind, link=e.link, occurred_at=e.occurred_at, time_precision=e.time_precision,
-            time_source=e.time_source, reference=dup._masked(e.rrn) if e.rrn else None,
-            reason=(e.merge or {}).get("reason"), undoable=e.link == "duplicate" and bool((e.merge or {}).get("snapshot")),
+    tx = (await session.execute(select(Transaction).where(Transaction.id == tx_id, Transaction.user_id == user_id))).scalar_one_or_none()
+    origins = await sources.resolve(
+        session,
+        user_id,
+        [
+            sources.Ref(key=e.id, task_id=e.task_id, import_id=e.statement_import_id, tx=tx if e.kind == "statement_row" else None)
+            for e in rows
+        ],
+    )
+    kinds = {"sms": "sms", "email": "mail", "receipt": "receipt", "statement_row": "statement"}
+    out = []
+    for e in rows:
+        origin = origins[e.id]
+        if origin.kind == "manual":  # its task or import was deleted: say so instead of showing nothing
+            origin = schemas.ReviewSource(kind=kinds.get(e.kind, "manual"), gone=True)
+        out.append(
+            schemas.EvidenceOut(
+                id=e.id, kind=e.kind, link=e.link, occurred_at=e.occurred_at, time_precision=e.time_precision,
+                time_source=e.time_source, reference=dup._masked(e.rrn) if e.rrn else None,
+                reason=(e.merge or {}).get("reason"), undoable=e.link == "duplicate" and bool((e.merge or {}).get("snapshot")),
+                origin=origin,
+            )
         )
-        for e in rows
-    ]
+    return out
 
 
 # ------------------------------------------------------------------ locking

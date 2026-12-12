@@ -51,6 +51,7 @@ export default function TransactionList({ transactions, defaultCurrency, onEdit,
                   <div className="transaction-row__desc">{tx.description}</div>
                   <div className="transaction-row__meta">
                     {tx.category_name && <span className="chip" title={tx.category_name}>
+                        {tx.category_icon && <span className="icon-emoji" aria-hidden="true">{tx.category_icon}</span>}
                         {tx.category_name}
                       </span>}
                     <span className="transaction-row__account">{tx.source_account_name || tx.destination_account_name}</span>

@@ -639,3 +639,47 @@
   flex: 1 1 0;
   min-width: 0;
 }
+
+/* ---------- Sources that open (Phase 22.13) ---------- */
+
+.source-open {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.source-open__btn {
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+}
+
+.source-open__gone {
+  font-size: var(--fs-xs);
+}
+
+.source-open__quote {
+  flex-basis: 100%;
+  margin: 0;
+  padding: var(--space-3);
+  border-left: 3px solid var(--border-2);
+  background: var(--surface-2);
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-sm);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.source-open__meta {
+  display: block;
+  margin-top: var(--space-1);
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+}
+
+.category-why {
+  margin: var(--space-2) var(--space-1) 0;
+  font-size: var(--fs-sm);
+}

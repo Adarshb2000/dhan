@@ -271,6 +271,7 @@ async def create_transaction(
     ai_task_id: uuid.UUID | None = None,
     time_precision: str = "day",
     time_source: str | None = None,
+    category_source: str | None = None,
     commit: bool = True,
 ) -> Transaction:
     """Create a transaction + its components + tag links in one DB transaction.
@@ -318,6 +319,7 @@ async def create_transaction(
         ai_task_id=ai_task_id,
         time_precision=time_precision,
         time_source=time_source or ("manual" if ai_source == "manual" else None),
+        category_source=category_source or ("manual" if ai_source == "manual" and data.components else None),
     )
     session.add(tx)
     await session.flush()  # get tx.id for the children
@@ -529,7 +531,12 @@ async def update_transaction(
     tx.updated_at = func.now()  # components / tags live in other tables: bump explicitly so "edited" is detectable
 
     if components_supplied:
-        for row in await _components_for(session, tx.id):
+        old_rows = await _components_for(session, tx.id)
+        if effective_type == "transfer":
+            tx.category_source = None  # a transfer has no category
+        elif sorted(str(r.category_id) for r in old_rows) != sorted(str(c.category_id) for c in new_components):
+            tx.category_source = "manual"  # the user chose these categories (a new amount alone keeps who chose them)
+        for row in old_rows:
             await session.delete(row)
         for component in new_components:
             session.add(
@@ -653,10 +660,10 @@ async def list_transactions(
     return list(result.scalars().all()), total
 
 
-async def primary_category_names(
+async def primary_categories(
     session: AsyncSession, tx_ids: list[uuid.UUID]
-) -> dict[uuid.UUID, str]:
-    """The primary (largest) component's category name per transaction — the
+) -> dict[uuid.UUID, tuple[str, str | None]]:
+    """The primary (largest) component's (category name, icon) per transaction — the
     flat category_name shown on list rows. DISTINCT ON avoids an extra query
     per transaction."""
     if not tx_ids:
@@ -664,14 +671,20 @@ async def primary_category_names(
     component = aliased(TransactionComponent)
     category = aliased(Category)
     stmt = (
-        select(component.transaction_id, category.name)
+        select(component.transaction_id, category.name, category.icon)
         .join(category, category.id == component.category_id)
         .where(component.transaction_id.in_(tx_ids))
         .distinct(component.transaction_id)
         .order_by(component.transaction_id, component.amount.desc())
     )
     result = await session.execute(stmt)
-    return {tx_id: name for tx_id, name in result}
+    return {tx_id: (name, icon) for tx_id, name, icon in result}
+
+
+async def primary_category_names(
+    session: AsyncSession, tx_ids: list[uuid.UUID]
+) -> dict[uuid.UUID, str]:
+    return {tx_id: name for tx_id, (name, _) in (await primary_categories(session, tx_ids)).items()}
 
 
 async def account_names(
@@ -690,15 +703,15 @@ async def components_with_categories(session: AsyncSession, tx_id: uuid.UUID) ->
     component = aliased(TransactionComponent)
     category = aliased(Category)
     stmt = (
-        select(component, category.name, category.path)
+        select(component, category.name, category.path, category.icon)
         .outerjoin(category, category.id == component.category_id)
         .where(component.transaction_id == tx_id)
         .order_by(component.amount.desc(), component.id)
     )
     result = await session.execute(stmt)
     return [
-        {"component": comp, "category_name": name, "category_path": path}
-        for comp, name, path in result
+        {"component": comp, "category_name": name, "category_path": path, "category_icon": icon}
+        for comp, name, path, icon in result
     ]
 
 

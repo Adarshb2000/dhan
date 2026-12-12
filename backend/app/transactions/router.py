@@ -42,6 +42,7 @@ def _component_out(entry: dict) -> ComponentOut:
         description=entry["component"].description,
         category_name=entry["category_name"],
         category_path=entry["category_path"],
+        category_icon=entry["category_icon"],
     )
 
 
@@ -71,6 +72,7 @@ async def _detail_out(session: AsyncSession, tx) -> TransactionDetailOut:
     base = tx_out(
         tx,
         category_name=components[0]["category_name"] if components else None,
+        category_icon=components[0]["category_icon"] if components else None,
         source_account_name=source_name,
         destination_account_name=destination_name,
     )
@@ -166,7 +168,7 @@ async def list_transactions(
     )
     items, total = await service.list_transactions(session, current_user.id, filters)
 
-    primary_names = await service.primary_category_names(session, [tx.id for tx in items])
+    primary = await service.primary_categories(session, [tx.id for tx in items])
     leg_ids = [
         aid
         for tx in items
@@ -177,7 +179,8 @@ async def list_transactions(
     out_items = [
         tx_out(
             tx,
-            category_name=primary_names.get(tx.id),
+            category_name=primary[tx.id][0] if tx.id in primary else None,
+            category_icon=primary[tx.id][1] if tx.id in primary else None,
             source_account_name=names.get(tx.source_account_id),
             destination_account_name=names.get(tx.destination_account_id),
         )

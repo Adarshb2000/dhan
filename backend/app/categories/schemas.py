@@ -10,6 +10,8 @@ from decimal import Decimal
 
 from pydantic import BaseModel, ConfigDict
 
+from app.icons import Icon
+
 
 class CategoryOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -21,6 +23,7 @@ class CategoryOut(BaseModel):
     level: int
     sort_order: int
     is_leaf: bool
+    icon: str | None = None
 
 
 class CategoryNodeOut(BaseModel):
@@ -38,6 +41,7 @@ class CategoryNodeOut(BaseModel):
     spending_limit_period: str | None
     is_leaf: bool
     is_default: bool
+    icon: str | None = None
     children: list["CategoryNodeOut"] = []
 
 
@@ -62,6 +66,7 @@ class CategoryCreate(BaseModel):
     spending_limit: Decimal | None = None
     spending_limit_period: str | None = None
     sort_order: int | None = None
+    icon: Icon = None
 
 
 class CategoryUpdate(BaseModel):
@@ -69,6 +74,7 @@ class CategoryUpdate(BaseModel):
     spending_limit: Decimal | None = None
     spending_limit_period: str | None = None
     sort_order: int | None = None
+    icon: Icon = None
 
 
 class CategoryMove(BaseModel):

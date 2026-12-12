@@ -1039,7 +1039,7 @@ async def test_history_prefers_user_booked_rows(client, maker, session, user_aut
     manual = await make_confirmed(client, h, acct, "expenses/food-and-dining/dining-out", "Zorbaz")
     ai = await make_confirmed(client, h, acct, "expenses/essentials/groceries", "Zorbaz")
     async with maker() as s:  # the AI-booked one is newer
-        await s.execute(text("UPDATE transactions SET ai_source='sms', date=date + interval '5 days' WHERE id=:i"), {"i": ai})
+        await s.execute(text("UPDATE transactions SET ai_source='sms', category_source='llm', date=date + interval '5 days' WHERE id=:i"), {"i": ai})
         await s.commit()
     leaves = await leaves_of(session, user_auth)
     assert await history_category(session, uid(user_auth), "Zorbaz", leaves) == "expenses/food-and-dining/dining-out"

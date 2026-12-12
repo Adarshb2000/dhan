@@ -50,7 +50,7 @@ async def _owned_tag(
 async def create_tag(
     session: AsyncSession, user_id: uuid.UUID, data: TagCreate
 ) -> Tag:
-    tag = Tag(user_id=user_id, name=data.name, color=data.color)
+    tag = Tag(user_id=user_id, name=data.name, color=data.color, icon=data.icon)
     session.add(tag)
     try:
         await session.commit()

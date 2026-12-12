@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import Modal from '../ui/Modal.jsx'
+import EmojiPicker from '../ui/EmojiPicker.jsx'
 import { listCategories } from '../../api/categories.js'
 
 const LIMIT_PERIODS = [
@@ -21,6 +22,7 @@ export default function CategoryForm({ category, presetParentId, onClose, onSave
     category?.spending_limit != null ? String(category.spending_limit) : ''
   )
   const [period, setPeriod] = useState(category?.spending_limit_period || '')
+  const [icon, setIcon] = useState(category?.icon || '')
   const [error, setError] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [categories, setCategories] = useState([])
@@ -55,12 +57,14 @@ export default function CategoryForm({ category, presetParentId, onClose, onSave
       if (isEdit) {
         await onSaved({
           name: name.trim(),
+          icon: icon || null,
           spending_limit: hasLimit ? limit : null,
           spending_limit_period: hasLimit ? period : null,
         })
       } else {
         await onSaved({
           name: name.trim(),
+          icon: icon || null,
           parent_id: parentId || null,
           spending_limit: hasLimit ? limit : null,
           spending_limit_period: hasLimit ? period : null,
@@ -84,6 +88,11 @@ export default function CategoryForm({ category, presetParentId, onClose, onSave
             placeholder="Groceries"
             autoFocus
           />
+        </div>
+
+        <div className="form-field">
+          <label htmlFor="cat-icon">Icon</label>
+          <EmojiPicker id="cat-icon" label="Category icon" value={icon} onChange={setIcon} />
         </div>
 
         {!isEdit && (

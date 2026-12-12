@@ -2,6 +2,7 @@ import { Link } from 'react-router-dom'
 import { accountTypeMeta, maturesText } from './accountTypes.js'
 import { formatDate } from '../../utils/format.js'
 import { formatDefaultEquivalent, formatMoney } from '../../utils/money.js'
+import { shownIcon } from '../ui/emojiData.js'
 
 export default function AccountCard({ account, defaultCurrency }) {
   const meta = accountTypeMeta(account.type)
@@ -12,7 +13,7 @@ export default function AccountCard({ account, defaultCurrency }) {
   return (
     <Link to={`/accounts/${account.id}`} className={`account-card glass account-card--${account.type}`}>
       <div className="account-card__icon" aria-hidden="true">
-        {meta.glyph}
+        {shownIcon(account.icon) || meta.glyph}
       </div>
       <div className="account-card__info">
         <div className="account-card__name" title={account.name}>{account.name}</div>

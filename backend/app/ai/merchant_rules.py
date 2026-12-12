@@ -51,7 +51,7 @@ _RULE_GROUPS: tuple[tuple[tuple[str, ...], str], ...] = (
     (("starbucks", "third wave", "blue tokai", "chaayos", "ccd", "cafe coffee day"), "expenses/food-and-dining/cafes-and-coffee"),
     (("hp petrol", "hpcl", "hindustan petroleum", "indian oil", "iocl", "bharat petroleum", "bpcl", "shell"), "expenses/essentials/fuel"),
     (("fastag",), "expenses/travel/parking-and-tolls"),
-    (("netflix", "spotify", "hotstar", "prime video", "amazon prime", "youtube premium", "apple com bill"),
+    (("netflix", "spotify", "hotstar", "prime video", "amazon prime", "youtube premium", "apple com bill", "youtube", "google play"),
      "expenses/lifestyle/subscriptions"),
     (("jio mart",), "expenses/essentials/groceries"),  # two tokens beat "jio"
     (("jio bp",), "expenses/essentials/fuel"),  # "JIO-BP" is a fuel pump brand; normalised, the hyphen is a space
@@ -219,15 +219,16 @@ async def history_category(
     session: AsyncSession, user_id: uuid.UUID, merchant: str | None, leaf_paths: dict[str, uuid.UUID]
 ) -> str | None:
     """Category of the user's most recent CONFIRMED expense with the same merchant key:
-    its largest component. Rows the user booked by hand (ai_source 'manual') rank before
-    AI-booked ones; a row whose winning category is the fallback (or no longer a leaf) is
-    skipped and the scan continues. Two queries regardless of history size."""
+    its largest component. Rows the user booked by hand (ai_source 'manual') or whose categories
+    the user chose (category_source 'manual', Phase 22.13) rank before the rest; a row whose
+    winning category is the fallback (or no longer a leaf) is skipped and the scan continues.
+    Two queries regardless of history size."""
     key = normalise_merchant(merchant)
     if not key:
         return None
     rows = (
         await session.execute(
-            select(Transaction.id, Transaction.description, Transaction.ai_source)
+            select(Transaction.id, Transaction.description, Transaction.ai_source, Transaction.category_source)
             .where(
                 Transaction.user_id == user_id,
                 Transaction.status == "confirmed",
@@ -237,10 +238,14 @@ async def history_category(
             .limit(HISTORY_LIMIT)
         )
     ).all()
-    matches = [(i, source) for i, description, source in rows if normalise_merchant(description) == key]
+    matches = [
+        (i, source == "manual" or chosen == "manual")
+        for i, description, source, chosen in rows
+        if normalise_merchant(description) == key
+    ]
     if not matches:
         return None
-    ranked = [i for i, source in matches if source == "manual"] + [i for i, source in matches if source != "manual"]
+    ranked = [i for i, by_user in matches if by_user] + [i for i, by_user in matches if not by_user]
     components = (
         await session.execute(
             select(TransactionComponent.transaction_id, TransactionComponent.category_id)

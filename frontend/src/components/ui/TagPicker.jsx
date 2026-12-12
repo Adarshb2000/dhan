@@ -13,7 +13,10 @@ export default function TagPicker({ tags, selected, onToggle, label = 'Tags' }) 
           onClick={() => onToggle(tag.id)}
         >
           <span className="tag-chip__dot" style={{ backgroundColor: tag.color }} aria-hidden="true" />
-          <span className="tag-chip__name">{tag.name}</span>
+          <span className="tag-chip__name">
+            {tag.icon && <span className="icon-emoji" aria-hidden="true">{tag.icon}</span>}
+            {tag.name}
+          </span>
         </button>
       ))}
     </div>

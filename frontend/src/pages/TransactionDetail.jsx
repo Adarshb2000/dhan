@@ -8,11 +8,34 @@ import { listCategories } from '../api/categories.js'
 import { listTags } from '../api/tags.js'
 import TransactionForm from '../components/transactions/TransactionForm.jsx'
 import SplitEditor from '../components/splits/SplitEditor.jsx'
+import SourceOpen from '../components/transactions/SourceOpen.jsx'
 import Skeleton from '../components/ui/Skeleton.jsx'
 import { useAuth } from '../context/AuthContext.jsx'
 import { formatDate, formatTime } from '../utils/format.js'
 import { formatDefaultEquivalent, formatMoney } from '../utils/money.js'
 import '../components/transactions/Transactions.css'
+
+// One line under Components: who chose the category (Phase 22.13). Nothing when it was not recorded.
+function categoryWhy(tx) {
+  switch (tx.category_source) {
+    case 'history':
+      return `Category picked from your earlier "${tx.description}" entry.`
+    case 'rule':
+      return 'Category picked by a built-in rule.'
+    case 'llm':
+      return 'Category picked by the model.'
+    case 'llm_abstain':
+      return 'The model was not sure, so this went to Miscellaneous / Other.'
+    case 'fallback':
+      return 'No rule or earlier entry fit, so this went to Miscellaneous / Other.'
+    case 'receipt':
+      return "Categories picked from the receipt's items."
+    case 'manual':
+      return 'Category set by you.'
+    default:
+      return null
+  }
+}
 
 export default function TransactionDetail() {
   const { id } = useParams()
@@ -155,7 +178,10 @@ export default function TransactionDetail() {
             {tx.components.map((component) => (
               <div key={component.id} className="component-row">
                 <div className="component-row__body">
-                  <div className="component-row__name">{component.category_name || 'Uncategorised'}</div>
+                  <div className="component-row__name">
+                    {component.category_icon && <span className="icon-emoji" aria-hidden="true">{component.category_icon}</span>}
+                    {component.category_name || 'Uncategorised'}
+                  </div>
                   <div className="component-row__path">{component.category_path || ''}</div>
                 </div>
                 <div className="amount component-row__amount">
@@ -167,6 +193,7 @@ export default function TransactionDetail() {
               </div>
             ))}
           </div>
+          {categoryWhy(tx) && <p className="muted category-why">{categoryWhy(tx)}</p>}
         </>
       )}
 
@@ -212,7 +239,7 @@ export default function TransactionDetail() {
               </div>
             )}
             {sources.map((source) => (
-              <div key={source.id} className="component-row">
+              <div key={source.id} className="component-row" style={{ flexWrap: 'wrap' }}>
                 <div className="component-row__body">
                   <div className="component-row__name">
                     {{ sms: 'SMS', email: 'Email', statement_row: 'Statement row', receipt: 'Receipt' }[source.kind] || source.kind}
@@ -229,6 +256,7 @@ export default function TransactionDetail() {
                       {source.reason}
                     </div>
                   )}
+                  <SourceOpen origin={source.origin} transaction={tx} />
                 </div>
                 {source.undoable && (
                   <button type="button" className="btn btn-secondary" onClick={() => handleUndo(source.id)}>
@@ -250,6 +278,7 @@ export default function TransactionDetail() {
             {tx.tags.map((tag) => (
               <span key={tag.id} className="tag-option" style={{ padding: 'var(--space-2) var(--space-4)' }}>
                 <span className="tag-option__dot" style={{ backgroundColor: tag.color }} />
+                {tag.icon && <span className="icon-emoji" aria-hidden="true">{tag.icon}</span>}
                 {tag.name}
               </span>
             ))}

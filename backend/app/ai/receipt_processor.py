@@ -733,6 +733,7 @@ async def process_receipt(
         ai_task_id=task.id,
         time_precision=precision,
         time_source=time_source,
+        category_source="receipt",
         commit=False,
     )
     tx_id = tx.id

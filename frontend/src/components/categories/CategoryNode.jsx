@@ -68,7 +68,8 @@ export default function CategoryNode({
   return (
     <li className="category-node">
       <div
-        className={`category-node__row${rowDragging ? ' category-node__row--dragging' : ''}${
+        onClick={node.is_leaf ? undefined : () => onToggle(node.id)}
+        className={`category-node__row${node.is_leaf ? '' : ' category-node__row--expandable'}${rowDragging ? ' category-node__row--dragging' : ''}${
           rowDropTarget ? ' category-node__row--drop-target' : ''
         }`}
         style={{ paddingLeft: `calc(var(--space-2) + ${depth * 18}px)` }}
@@ -79,30 +80,41 @@ export default function CategoryNode({
         onDragLeave={onNodeDragLeave}
         onDrop={(e) => canDropHere && onNodeDrop(e, node)}
       >
-        <button
-          type="button"
-          className="category-node__caret"
-          onClick={() => onToggle(node.id)}
-          aria-label={open ? 'Collapse' : 'Expand'}
-        >
-          {node.is_leaf ? '·' : open ? '▾' : '▸'}
-        </button>
+        {node.is_leaf ? (
+          <span className="category-node__caret category-node__caret--leaf" aria-hidden="true" />
+        ) : (
+          <button
+            type="button"
+            className="category-node__caret"
+            onClick={(e) => {
+              e.stopPropagation()
+              onToggle(node.id)
+            }}
+            aria-expanded={open}
+            aria-label={`${open ? 'Collapse' : 'Expand'} ${node.name}`}
+          >
+            <span className="category-node__chevron" aria-hidden="true" />
+          </button>
+        )}
 
-        <span className="category-node__name">{node.name}</span>
+        <span className="category-node__name">
+          {node.icon && <span className="icon-emoji" aria-hidden="true">{node.icon}</span>}
+          {node.name}
+        </span>
 
         <SpendText node={node} />
 
         <div className="category-node__actions">
           {!isRoot && (
-            <button type="button" className="category-node__action" onClick={() => onAddChild(node)} aria-label={`Add child under ${node.name}`}>
+            <button type="button" className="category-node__action" onClick={(e) => { e.stopPropagation(); onAddChild(node) }} aria-label={`Add child under ${node.name}`}>
               +
             </button>
           )}
-          <button type="button" className="category-node__action" onClick={() => onEdit(node)} aria-label={`Edit ${node.name}`}>
+          <button type="button" className="category-node__action" onClick={(e) => { e.stopPropagation(); onEdit(node) }} aria-label={`Edit ${node.name}`}>
             ✎
           </button>
           {!isRoot && (
-            <button type="button" className="category-node__action category-node__action--negative" onClick={() => onDelete(node)} aria-label={`Delete ${node.name}`}>
+            <button type="button" className="category-node__action category-node__action--negative" onClick={(e) => { e.stopPropagation(); onDelete(node) }} aria-label={`Delete ${node.name}`}>
               ×
             </button>
           )}

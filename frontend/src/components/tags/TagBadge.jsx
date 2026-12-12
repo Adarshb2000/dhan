@@ -29,6 +29,7 @@ export default function TagBadge({ tag, onEdit, onDelete, onConfirmDelete, confi
         title="View transactions with this tag"
       >
         <span className="tag-badge__dot" style={{ backgroundColor: tag.color }} />
+        {tag.icon && <span className="icon-emoji" aria-hidden="true">{tag.icon}</span>}
         {tag.name}
       </button>
       <div className="tag-badge__actions">

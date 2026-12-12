@@ -22,6 +22,16 @@ function daysAgoIso(days) {
   return `${d.getFullYear()}-${month}-${day}`
 }
 
+// "Last 30 days" while the range is the page's default, else the dates: the totals count confirmed (approved)
+// expenses inside it, and say so.
+function rangeLabel(from, to) {
+  if (from === daysAgoIso(30) && to === todayIso()) return 'Last 30 days'
+  if (from && to) return `${from} to ${to}`
+  if (from) return `Since ${from}`
+  if (to) return `Up to ${to}`
+  return 'All time'
+}
+
 export default function Categories() {
   const toast = useToast()
   const [from, setFrom] = useState(() => daysAgoIso(30))
@@ -92,6 +102,10 @@ export default function Categories() {
           </button>
         </div>
       </div>
+
+      <p className="cat-range-note" data-testid="cat-range-note">
+        {rangeLabel(from, to)} · approved spends only
+      </p>
 
       <div className="cat-date-range">
         <div className="form-field">

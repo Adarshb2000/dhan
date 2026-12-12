@@ -1090,6 +1090,7 @@ async def _book_read(
         ai_task_id=task.id,
         time_precision=moment[1],
         time_source=moment[2],
+        category_source=result["category_source"],
         commit=False,
     )
     result["account_id"] = str(account.id)

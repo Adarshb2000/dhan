@@ -55,7 +55,7 @@ async def test_create_rename_recolor_and_delete_tag(client, user_auth):
     tag = resp.json()
     assert tag["name"] == "groceries"
     assert tag["color"] == "#1ABC9C"
-    assert set(tag.keys()) == {"id", "name", "color"}
+    assert set(tag.keys()) == {"id", "name", "color", "icon"}
 
     resp = await client.put(
         f"/tags/{tag['id']}", json={"name": "weekly-shop", "color": "#2ECC71"}, headers=user_auth["headers"]

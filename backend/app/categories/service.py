@@ -210,6 +210,7 @@ async def create_category(
         spending_limit_period=data.spending_limit_period,
         is_leaf=True,
         is_default=False,
+        icon=data.icon,
     )
     if parent is not None:
         parent.is_leaf = False
@@ -252,6 +253,9 @@ async def update_category(
     elif "spending_limit_period" in updates:
         _validate_limit(category.spending_limit, updates["spending_limit_period"])
         category.spending_limit_period = updates["spending_limit_period"]
+
+    if "icon" in updates:
+        category.icon = updates["icon"]
 
     if "sort_order" in updates:
         await _place_at_sort_order(session, user_id, category, updates["sort_order"])
@@ -527,6 +531,7 @@ def category_node(category: Category) -> dict:
         "spending_limit_period": category.spending_limit_period,
         "is_leaf": category.is_leaf,
         "is_default": category.is_default,
+        "icon": category.icon,
         "children": [],
     }
 

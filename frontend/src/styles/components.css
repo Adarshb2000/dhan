@@ -650,3 +650,11 @@ button.list-row:hover {
     font-size: var(--fs-sm);
   }
 }
+
+/* ---------- Emoji icon beside a name (Phase 22.13) ---------- */
+
+.icon-emoji {
+  display: inline-block;
+  margin-right: var(--space-2);
+  line-height: 1;
+}

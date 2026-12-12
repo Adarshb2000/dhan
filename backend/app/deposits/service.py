@@ -443,7 +443,9 @@ async def _renew_core(session: AsyncSession, user_id: uuid.UUID, fd: FixedDeposi
                 currency=fd.currency, type="income", destination_account_id=fd.account_id,
                 components=[{"category_id": category_id, "amount": interest}],
             ),
-            user.default_currency, status="confirmed", ai_source="manual", commit=False,
+            user.default_currency, status="confirmed", ai_source="manual",
+            category_source="rule",  # paisa picked the interest category, not the user
+            commit=False,
         )
         interest_tx_id = str(tx.id)
     state = dict(fd.undo_state or {})

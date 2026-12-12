@@ -158,6 +158,7 @@ class EvidenceOut(BaseModel):
     reference: str | None  # the UPI reference, shortened
     reason: str | None  # why a copy was merged
     undoable: bool
+    origin: ReviewSource | None = None  # where the document is: opens the mail, receipt or statement; gone=True when removed
 
 
 class ReviewCount(BaseModel):
