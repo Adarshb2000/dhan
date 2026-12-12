@@ -598,3 +598,99 @@ minimum amount due) are set aside with the info-only reason and are not in /revi
 payment-received mail on the same card still book; the override books it; the sweep discards a waiting notice
 transaction, is idempotent, leaves an approved one and another user's alone; a statement PDF attachment keeps its
 22.7 behaviour.
+
+---
+
+# Phase 22.12: Processing as a pipeline with batches
+
+## Why (owner)
+
+After a 500-mail import the Processing page is a grid of identical "Email from Inbox · Waiting" cards. Nothing says
+how far the import got, and most rows cannot be clicked. The owner chose "Pipeline + batches" and asked that it look
+good, not basic.
+
+## Design
+
+1. **Stage strip (top).** Six stages, each with a live count: Waiting, Reading, Booked, In Review, Set aside
+   (dismissed, duplicate, merged, statement, deposit, information-only), Failed. They are connected left to right by a
+   flow line. While anything is Waiting or Reading, small dots travel along the line (CSS animation, tokens only; it
+   stops with `prefers-reduced-motion`). A stage is a button: clicking it filters the list below. Counts come from a
+   new `GET /ai/tasks/summary` (owner-scoped, one grouped query): counts per stage overall and per batch.
+2. **Batches.** Every task belongs to a batch:
+   - a mail import: a new nullable `ai_tasks.mail_import_id`, set by the importer; migration 0021;
+   - a statement import (the existing `statement_import_id`);
+   - otherwise live mail, SMS or uploads, grouped by IST day ("Mail, 12 Dec").
+   A batch row shows its name, when it started, the total, a segmented progress bar (one segment per stage, coloured
+   by stage tokens), the per-stage counts, and the time left while it runs (from the observed rate). Running batches
+   come first, then the newest. A batch row expands into its items.
+3. **Items.** Every item row is clickable and opens a side panel (a bottom sheet at 360px). The panel holds:
+   - what was read (merchant, amount, date, account, category and the category's source);
+   - the outcome and its reason;
+   - links to the mail (OpenMail popup), the receipt or the statement, and the transaction or Review item;
+   - the existing actions (retry, send to Review, not a statement...).
+   The list is paginated on the server (`GET /ai/tasks` gains `stage` and `batch` filters and a cursor) instead of the
+   fixed 100.
+4. **Look.** It follows the active theme: stage colours from tokens, numbers in the display face, and progress bars
+   that animate their width as counts change. Polling every 3 s while anything runs, every 30 s when idle. 44px
+   targets. At 360px the strip becomes a horizontal scroller of stage chips with counts.
+
+## Tests
+
+Summary counts per stage and per batch (owner-scoped; another user's tasks are not counted); mail import tasks carry
+`mail_import_id`; stage and batch filters and the cursor; migration 0021. Playwright (bundled Chromium, mocked API)
+at 360 and 1280: the strip with counts, the flow animation present and absent under reduced motion, a batch with its
+progress bar, stage click filters, the item panel opens with mail, transaction and actions, no overflow.
+
+---
+
+# Phase 22.13: icons, Sources that open, why a category, Categories clarity
+
+## Why (owner)
+
+- Accounts have a free-text "icon" field that nothing shows; categories and tags have none. The owner chose an
+  emoji picker.
+- A transaction's Sources row ("Email · 14 Dec") cannot be opened; the owner wants to go to the mail, receipt or
+  statement.
+- "Youtube" ₹299 was filed under Credit Card Fees, and nothing says whether the model, a rule or history chose it.
+  The choice is stored only on the task (`parsed_result.category_source`).
+- Categories showed ₹0: it counts only approved expenses from the last 30 days, and the page does not say so. The
+  owner chose to keep approved-only. The expand caret is a 20px "▸" that looks like a dot.
+
+## Design
+
+1. **Emoji icons.**
+   - Migration 0022 adds `icon` (varchar 16, nullable) to categories and tags. The existing account `icon` is kept
+     and limited to one emoji in the schema.
+   - Validation: one emoji grapheme (including ZWJ sequences and skin tones), or empty.
+   - A shared `EmojiPicker` component: a searchable grid (bundled emoji names, no network), recent picks, and a
+     "type your own" field. It is used in the account, category and tag forms.
+   - The icon is shown wherever the name is: account cards and the account detail hero (in place of the type glyph
+     when set), category rows, tag chips, and the transaction list and detail.
+2. **Sources open.** `GET /review/duplicates/evidence/{tx_id}` rows gain `origin` from `review/sources.resolve()`.
+   Each Sources row becomes a button:
+   - mail opens the OpenMail popup;
+   - a receipt opens the ReceiptViewer;
+   - a statement links to its import;
+   - an SMS shows the stored read.
+   A row whose source is gone says so.
+3. **Why this category.**
+   - Migration 0022 adds `transactions.category_source` (history|rule|llm|llm_abstain|fallback|manual|receipt,
+     nullable). It is set wherever reads book a transaction and wherever a user edits the categories ("manual").
+   - The detail page shows one line under Components: "Category picked by the model", "...from your earlier
+     'Youtube' entry", "...by a rule", "...set by you".
+   - When the user changes a model-picked category, the existing history rule learns it (check that it does, for
+     mail reads too).
+   - Also check the categorizer prompt and the debit flow for why a bare subscription merchant lands in Financial.
+     Add a keyword rule for common subscriptions (youtube, netflix, spotify, prime video, hotstar, apple.com/bill,
+     google play) mapping to Subscriptions.
+4. **Categories clarity.** The header shows the range and the rule ("Last 30 days · approved spends only") with the
+   existing range control. The caret is a 44px target with a clearly visible chevron. The whole row toggles, and the
+   edit pencil stays separate.
+
+## Tests
+
+Emoji validation (single emoji, ZWJ, skin tone, text refused); icons saved and returned for accounts, categories and
+tags; migration 0022; evidence rows carry origin (mail, receipt, statement, gone; owner-scoped); category_source set
+for history, rule, llm, fallback and manual edit; subscription keywords map to Subscriptions; the categories header
+text. Playwright at 360 and 1280: the picker (search, pick, type), icons shown on cards, chips and rows, the Sources
+mail popup, the caret target size, no overflow.
