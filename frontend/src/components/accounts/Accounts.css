@@ -45,8 +45,14 @@
 
 .account-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--space-3);
   margin: var(--space-3) 0 var(--space-5);
+}
+.account-actions .set-balance {
+  flex: 1 1 100%;
+  order: 9;
+  margin: 0;
 }
 
 .recent-list {
@@ -291,4 +297,30 @@
 .accounts-section__total {
   font-size: var(--fs-sm);
   color: var(--text-2);
+}
+
+/* ---------- Set balance (22.17) ---------- */
+
+.set-balance {
+  margin: var(--space-4) 0;
+  padding: var(--space-4);
+  display: grid;
+  gap: var(--space-2);
+}
+.set-balance__rows {
+  display: grid;
+  gap: var(--space-1);
+}
+.set-balance__warn {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--warning-soft);
+  font-size: var(--fs-sm);
+  color: var(--text-1);
+}
+.set-balance__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
 }

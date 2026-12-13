@@ -49,3 +49,14 @@ export async function addSender(accountId, taskId) {
 export async function removeSender(accountId, linkId) {
   await api.delete(`/accounts/${accountId}/senders/${linkId}`)
 }
+
+// Set balance (Phase 22.17): the figure as the account shows it (a card that owes 5,000 is -5,000).
+export async function setBalancePreview(accountId) {
+  const { data } = await api.get(`/accounts/${accountId}/set-balance`)
+  return data
+}
+
+export async function setBalance(accountId, balance) {
+  const { data } = await api.post(`/accounts/${accountId}/set-balance`, { balance })
+  return data
+}

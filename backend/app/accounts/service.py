@@ -333,3 +333,41 @@ async def get_recent_transactions(
     )
     result = await session.execute(stmt)
     return list(result.scalars().all())
+
+
+# ------------------------------------------------------------------ Set balance (Phase 22.17)
+
+DERIVED_TYPES = ("splits", "deposit", "cash")  # the balance of these is derived, so it is never set by hand
+MAX_BALANCE = Decimal("1e13")  # Numeric(15, 2) holds 13 digits before the point
+
+
+async def pending_count(session: AsyncSession, user_id: uuid.UUID, account_id: uuid.UUID) -> int:
+    """Items waiting in Review that touch the account; approving them moves the balance again."""
+    return (
+        await session.execute(
+            select(func.count())
+            .select_from(Transaction)
+            .where(
+                Transaction.user_id == user_id,
+                Transaction.status == "pending_review",
+                or_(Transaction.source_account_id == account_id, Transaction.destination_account_id == account_id),
+            )
+        )
+    ).scalar_one()
+
+
+async def set_balance(session: AsyncSession, user_id: uuid.UUID, account_id: uuid.UUID, balance: Decimal) -> tuple[Account, Decimal]:
+    """Move ``opening_balance`` so the confirmed balance equals ``balance`` (signed as the app shows it: a credit card
+    that owes 5,000 is -5,000). No transaction is made, so budgets and reports stay as they are."""
+    account = await get_account(session, user_id, account_id)
+    if account.type in DERIVED_TYPES:
+        raise AccountValidationError("The balance of this account is worked out from its entries and cannot be set")
+    target = Decimal(balance).quantize(TWO_DP, ROUND_HALF_UP)
+    current = await get_account_balance(session, account.id)
+    opening = Decimal(account.opening_balance) + target - Decimal(current)
+    if abs(target) >= MAX_BALANCE or abs(opening) >= MAX_BALANCE:  # opening_balance is Numeric(15, 2)
+        raise AccountValidationError("That balance is too large")
+    account.opening_balance = opening
+    await session.commit()
+    await session.refresh(account)
+    return account, await get_account_balance(session, account.id)

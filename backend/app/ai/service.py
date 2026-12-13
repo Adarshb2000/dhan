@@ -34,7 +34,7 @@ from app.ai.email_parser import is_receipt_attachment, parse_email, strip_html
 from app.ai.merchant_rules import CLEARING, account_matches_broker, broker_for_message
 from app.ai.llm.base import LLMProvider
 from app.ai.ocr.base import OCRProvider
-from app.ai import card_statement, debit_notice, deposit_advice, sender_links
+from app.ai import card_statement, debit_notice, deposit_advice, reward_credit, sender_links
 from app.ai import deposits
 from app.ai import duplicates as dup
 from app.ai import reverse_link
@@ -971,6 +971,16 @@ async def _book_read(
         result["unlinked_reason"] = reason
         return result, confidence, None
 
+    # A reward or gift-card credit is money in, whatever the model read (22.17). The flag and the type go into the
+    # stored result too: a read that waits in Review (no account yet) is booked later by a re-check from stored fields
+    # only, with no message text, and must still be a credit filed under Refunds & Cashback.
+    if rematch:
+        reward = bool(stored.get(reward_credit.FLAG))
+    else:
+        reward = reward_credit.is_reward_credit(strip_html(raw_description) if task.type == "email" else raw_description)
+    if reward:
+        parsed.type = result["type"] = "credit"
+        result[reward_credit.FLAG] = True
     if not rematch:
         # A card statement notice is not a purchase (Phase 22.11): the same text rule a statement PDF meets, on the body.
         text = strip_html(raw_description) if task.type == "email" else raw_description
@@ -1067,7 +1077,7 @@ async def _book_read(
         return unlinked("no_income_category")
     user = (await session.execute(select(User).where(User.id == task.user_id))).scalar_one()
     result["category_source"] = "fallback"
-    use_llm = bool(parsed.merchant or parsed.source == "llm" or task.type == "email")
+    use_llm = bool(parsed.merchant or parsed.source == "llm" or task.type == "email") and not reward
     if use_llm or not is_debit:  # credits always get the keyword rules (salary, interest, refunds)
         leaf_paths = await load_leaf_paths(session, task.user_id)
         path, source = await categorize_message(
@@ -1076,6 +1086,9 @@ async def _book_read(
         )
         category_id = leaf_paths.get(path, category_id)
         result["category_source"] = source if path in leaf_paths else "fallback"
+        if reward and reward_credit.CATEGORY_PATH in leaf_paths:
+            category_id = leaf_paths[reward_credit.CATEGORY_PATH]
+            result["category_source"] = reward_credit.SOURCE
     hit = await _settle_duplicate(session, task, cand)  # the authoritative check, under the lock
     if hit is not None and hit.kind == "duplicate":
         return await _absorb_duplicate(session, task, cand, hit, result, confidence, model_says_no)

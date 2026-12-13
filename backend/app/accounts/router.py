@@ -250,3 +250,42 @@ async def delete_account(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except service.AccountError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+class SetBalanceIn(BaseModel):
+    balance: Decimal  # signed as the account shows it: a card that owes 5,000 is -5,000
+
+
+class SetBalanceOut(BaseModel):
+    balance: Decimal
+    pending_count: int  # items still waiting in Review for this account
+
+
+@router.get("/{account_id}/set-balance", response_model=SetBalanceOut)
+async def set_balance_preview(
+    account_id: uuid.UUID, current_user: User = Depends(get_active_user), session: AsyncSession = Depends(get_db)
+) -> SetBalanceOut:
+    try:
+        account = await service.get_account(session, current_user.id, account_id)
+    except service.AccountNotFound as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return SetBalanceOut(
+        balance=await service.get_account_balance(session, account.id),
+        pending_count=await service.pending_count(session, current_user.id, account.id),
+    )
+
+
+@router.post("/{account_id}/set-balance", response_model=SetBalanceOut)
+async def set_balance(
+    account_id: uuid.UUID,
+    data: SetBalanceIn,
+    current_user: User = Depends(get_active_user),
+    session: AsyncSession = Depends(get_db),
+) -> SetBalanceOut:
+    try:
+        account, balance = await service.set_balance(session, current_user.id, account_id, data.balance)
+    except service.AccountNotFound as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except service.AccountValidationError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    return SetBalanceOut(balance=balance, pending_count=await service.pending_count(session, current_user.id, account.id))

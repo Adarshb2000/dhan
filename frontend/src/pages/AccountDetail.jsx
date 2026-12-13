@@ -6,6 +6,7 @@ import { useAuth } from '../context/AuthContext.jsx'
 import AccountForm from '../components/accounts/AccountForm.jsx'
 import CashPanel from '../components/accounts/CashPanel.jsx'
 import DepositPanel from '../components/accounts/DepositPanel.jsx'
+import SetBalance from '../components/accounts/SetBalance.jsx'
 import { WAITING_TEXT, accountTypeMeta, fundingWait } from '../components/accounts/accountTypes.js'
 import { formatDate } from '../utils/format.js'
 import { formatDefaultEquivalent, formatMoney } from '../utils/money.js'
@@ -103,6 +104,7 @@ export default function AccountDetail() {
         <button type="button" className="btn btn-secondary" onClick={() => setShowForm(true)}>
           Edit
         </button>
+        <SetBalance account={account} onChanged={load} />
         {confirmingDelete ? (
           <button type="button" className="btn btn-danger" onClick={handleDelete}>
             Confirm delete?
