@@ -77,6 +77,7 @@ export default function ItemPanel({ taskId, onClose, onChanged }) {
   const actions = task?.actions || []
   const panel = task?.panel || {}
   const name = task?.summary || 'Item'
+  const reminder = task?.parsed_result?.unlinked_reason === 'upcoming_debit_notice'
 
   return (
     <>
@@ -173,10 +174,10 @@ export default function ItemPanel({ taskId, onClose, onChanged }) {
                       type="button"
                       className="btn btn-secondary"
                       disabled={busy}
-                      aria-label={task.type === 'receipt' ? `Not a statement: read ${name} as a receipt` : `Not a statement: book ${name}`}
+                      aria-label={task.type === 'receipt' ? `Not a statement: read ${name} as a receipt` : `${reminder ? 'Not a reminder' : 'Not a statement'}: book ${name}`}
                       onClick={() => run('not_statement')}
                     >
-                      {task.type === 'receipt' ? 'Not a statement: read it as a receipt' : 'Not a statement: book it'}
+                      {task.type === 'receipt' ? 'Not a statement: read it as a receipt' : `${reminder ? 'Not a reminder' : 'Not a statement'}: book it`}
                     </button>
                   )}
                   {actions.includes('reprocess') && (

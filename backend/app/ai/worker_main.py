@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.accounts import cash_job
 from app.ai import card_notice_job
+from app.ai import debit_notice_job
 from app.ai import deposits
 from app.ai import duplicates as dup
 from app.ai import queue
@@ -192,7 +193,12 @@ async def main() -> None:
         nonlocal notice_task
         if notice_task is not None and not notice_task.done():
             return
-        notice_task = asyncio.create_task(card_notice_job.run_if_due_bounded(async_session_maker))
+
+        async def sweeps() -> None:  # one after the other: both discard under the owner's lock
+            await card_notice_job.run_if_due_bounded(async_session_maker)
+            await debit_notice_job.run_if_due_bounded(async_session_maker)
+
+        notice_task = asyncio.create_task(sweeps())
 
     start_notice_job()
 

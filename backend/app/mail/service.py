@@ -362,6 +362,7 @@ _UNLINKED_SUMMARY = {
     "not_transaction": "Not a transaction",
     "holdings_statement": "Statement ready to review in Portfolio",
     "card_statement_notice": "A card statement notice",
+    "upcoming_debit_notice": "An upcoming debit notice",
 }
 
 
@@ -433,8 +434,9 @@ def summary_of(kind: str, status: str, task: AITask | None, locked: set[str] | N
         return "Processing failed"
     if _needs_password(task, locked):
         return "Needs a password"
-    if (task.parsed_result or {}).get("unlinked_reason") == "card_statement_notice":
-        return _UNLINKED_SUMMARY["card_statement_notice"]  # a swept one keeps a link to its discarded transaction
+    notice = (task.parsed_result or {}).get("unlinked_reason")
+    if notice in ("card_statement_notice", "upcoming_debit_notice"):
+        return _UNLINKED_SUMMARY[notice]  # a swept one keeps a link to its discarded transaction
     if task.linked_transaction_id is not None:
         return "Transaction created"
     if task.matched_transaction_id is not None:

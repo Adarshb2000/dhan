@@ -1,6 +1,7 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import CategoryPicker from './CategoryPicker.jsx'
 import TagPicker from '../ui/TagPicker.jsx'
+import { DATE_INCOMPLETE, QUICK_RANGES, dateErrors, quickRange } from './filterModel.js'
 
 const STATUS_OPTIONS = [
   { value: 'confirmed', label: 'Confirmed' },
@@ -35,14 +36,30 @@ export default function TransactionFilters({ accounts, categories, tags, filters
   const [open, setOpen] = useState(false)
   const [showAdvanced, setShowAdvanced] = useState(false)
   const [draft, setDraft] = useState({ ...EMPTY_FILTERS, ...filters })
+  const [errors, setErrors] = useState({})
+  const fromRef = useRef(null)
+  const toRef = useRef(null)
 
   function toggle() {
-    if (!open) setDraft({ ...EMPTY_FILTERS, ...filters })
+    if (!open) {
+      setDraft({ ...EMPTY_FILTERS, ...filters })
+      setErrors({})
+    }
     setOpen((prev) => !prev)
   }
 
   function set(field, value) {
     setDraft((prev) => ({ ...prev, [field]: value }))
+  }
+
+  function setDate(field, input) {
+    set(field, input.value)
+    setErrors((prev) => ({ ...prev, [field]: input.validity.badInput ? DATE_INCOMPLETE : undefined }))
+  }
+
+  function pickRange(label) {
+    setDraft((prev) => ({ ...prev, ...quickRange(label) }))
+    setErrors({})
   }
 
   function toggleTag(tagId) {
@@ -55,12 +72,20 @@ export default function TransactionFilters({ accounts, categories, tags, filters
   }
 
   function apply() {
+    // A half-typed date box reads '' but is flagged badInput: refuse it, never drop it silently.
+    const found = dateErrors(draft, {
+      date_from: fromRef.current?.validity.badInput,
+      date_to: toRef.current?.validity.badInput,
+    })
+    setErrors(found)
+    if (found.date_from || found.date_to) return
     onApply(cleanFilters(draft))
     setOpen(false)
   }
 
   function reset() {
     setDraft({ ...EMPTY_FILTERS })
+    setErrors({})
     onReset()
     setOpen(false)
   }
@@ -88,24 +113,47 @@ export default function TransactionFilters({ accounts, categories, tags, filters
         <div className="txn-filters__panel glass animate-slide-up">
           <div className="txn-filters__group">
             <h3 className="txn-filters__group-title">Basic</h3>
+            <div className="txn-filters__quick" role="group" aria-label="Quick date ranges">
+              {QUICK_RANGES.map((label) => (
+                <button key={label} type="button" className="chip" onClick={() => pickRange(label)}>
+                  {label}
+                </button>
+              ))}
+            </div>
             <div className="form-row">
               <div className="form-field">
                 <label htmlFor="filter-date-from">From</label>
                 <input
                   id="filter-date-from"
+                  ref={fromRef}
                   type="date"
                   value={draft.date_from}
-                  onChange={(e) => set('date_from', e.target.value)}
+                  aria-invalid={errors.date_from ? 'true' : undefined}
+                  aria-describedby={errors.date_from ? 'filter-date-from-error' : undefined}
+                  onChange={(e) => setDate('date_from', e.target)}
                 />
+                {errors.date_from && (
+                  <p id="filter-date-from-error" className="txn-filters__error" role="alert">
+                    {errors.date_from}
+                  </p>
+                )}
               </div>
               <div className="form-field">
                 <label htmlFor="filter-date-to">To</label>
                 <input
                   id="filter-date-to"
+                  ref={toRef}
                   type="date"
                   value={draft.date_to}
-                  onChange={(e) => set('date_to', e.target.value)}
+                  aria-invalid={errors.date_to ? 'true' : undefined}
+                  aria-describedby={errors.date_to ? 'filter-date-to-error' : undefined}
+                  onChange={(e) => setDate('date_to', e.target)}
                 />
+                {errors.date_to && (
+                  <p id="filter-date-to-error" className="txn-filters__error" role="alert">
+                    {errors.date_to}
+                  </p>
+                )}
               </div>
             </div>
             <div className="form-field">

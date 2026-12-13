@@ -21,7 +21,7 @@ export function formatWhen(iso) {
 export function outcomeLink(outcome) {
   if (!outcome) return null
   if (outcome.needs_password) return '/review'
-  if (outcome.unlinked_reason === 'card_statement_notice') return null // a swept one links its discarded transaction
+  if (outcome.unlinked_reason === 'card_statement_notice' || outcome.unlinked_reason === 'upcoming_debit_notice') return null // a swept one links its discarded transaction
   const txn = outcome.linked_transaction_id || outcome.matched_transaction_id
   if (txn) return `/transactions/${txn}`
   if (outcome.holding_import_ids?.length) return '/portfolio'

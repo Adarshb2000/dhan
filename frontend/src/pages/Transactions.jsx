@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { deleteTransaction, getTransaction, listTransactions } from '../api/transactions.js'
 import { listAccounts } from '../api/accounts.js'
@@ -6,6 +6,7 @@ import { listCategories } from '../api/categories.js'
 import { listTags } from '../api/tags.js'
 import SearchBar from '../components/transactions/SearchBar.jsx'
 import TransactionFilters from '../components/transactions/TransactionFilters.jsx'
+import { filterChips, filtersFromParams, paramsWithFilters, withoutChip } from '../components/transactions/filterModel.js'
 import TransactionList from '../components/transactions/TransactionList.jsx'
 import TransactionForm from '../components/transactions/TransactionForm.jsx'
 import Skeleton from '../components/ui/Skeleton.jsx'
@@ -25,13 +26,11 @@ export default function Transactions() {
   const [total, setTotal] = useState(0)
   const [totalPages, setTotalPages] = useState(0)
   const [search, setSearch] = useState('')
-  // §E24: initialise from URL search params so the tags deep link
-  // (/transactions?tag_ids=<id>) actually filters on arrival.
-  const [filters, setFilters] = useState(() => {
-    const tagParam = searchParams.get('tag_ids')
-    if (!tagParam) return {}
-    return { tag_ids: tagParam.split(',').filter(Boolean) }
-  })
+  // The applied filters live in the URL (?date_from=&date_to=&type=&tag_ids=...): a reload or Back keeps them and a
+  // link shares them. The tags deep link (/transactions?tag_ids=<id>) is the same thing.
+  // Keyed by the filter params alone: clearing `new=1` (or any other param) neither refetches nor resets the page.
+  const filtersKey = paramsWithFilters(new URLSearchParams(), filtersFromParams(searchParams)).toString()
+  const filters = useMemo(() => filtersFromParams(new URLSearchParams(filtersKey)), [filtersKey])
   const [accounts, setAccounts] = useState([])
   const [categories, setCategories] = useState([])
   const [tags, setTags] = useState([])
@@ -39,6 +38,12 @@ export default function Transactions() {
   const [showForm, setShowForm] = useState(false)
   const [editing, setEditing] = useState(null)
   const [reloadKey, setReloadKey] = useState(0)
+  // Filters changed from anywhere (Apply, a chip, Back/Forward): start again at page 1, before the fetch runs.
+  const [seenFiltersKey, setSeenFiltersKey] = useState(filtersKey)
+  if (seenFiltersKey !== filtersKey) {
+    setSeenFiltersKey(filtersKey)
+    setPage(1)
+  }
 
   // "Add transaction" from the quick-actions menu: open the form, then clear
   // the param so it can fire again (also works when already on this page).
@@ -101,14 +106,15 @@ export default function Transactions() {
   }
 
   function applyFilters(next) {
-    setFilters(next)
+    setSearchParams((current) => paramsWithFilters(current, next))
     setPage(1)
   }
 
   function resetFilters() {
-    setFilters({})
-    setPage(1)
+    applyFilters({})
   }
+
+  const chips = filterChips(filters, { accounts, categories, tags })
 
   return (
     <div className="page-container transactions-page">
@@ -136,6 +142,22 @@ export default function Transactions() {
         </aside>
 
         <div className="transactions-layout__list">
+          {chips.length > 0 && (
+            <div className="txn-chips" aria-label="Applied filters">
+              {chips.map((chip) => (
+                <button
+                  key={chip.id}
+                  type="button"
+                  className="chip chip--accent"
+                  aria-label={`Remove filter: ${chip.label}`}
+                  onClick={() => applyFilters(withoutChip(filters, chip))}
+                >
+                  {chip.label} ×
+                </button>
+              ))}
+            </div>
+          )}
+
           {error && <div className="form-error">{error}</div>}
 
           <PullToRefresh onRefresh={load}>

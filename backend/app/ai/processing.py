@@ -19,7 +19,7 @@ from sqlalchemy.dialects.postgresql import array, insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.accounts import numbers
-from app.ai import card_statement, deposit_advice
+from app.ai import card_statement, debit_notice, deposit_advice
 from app.ai import duplicates as dup
 from app.ai import pipeline, service
 from app.ai.wake_retry import is_local_server
@@ -170,6 +170,10 @@ def outcome_reason(task: AITask, outcome: str | None, accounts: frozenset = froz
         if task.linked_transaction_id is not None:  # swept: its Review transaction was discarded
             return f"{card_statement.NOTICE_TEXT} {card_statement.SWEPT_TEXT}"
         return card_statement.NOTICE_TEXT
+    if parsed.get("unlinked_reason") == debit_notice.REASON:
+        if task.linked_transaction_id is not None:
+            return f"{debit_notice.TEXT}. {debit_notice.SWEPT_TEXT}"
+        return debit_notice.TEXT
     if _tx_deleted(task, outcome):
         return "Its transaction was deleted"
     if isinstance(parsed.get("deposit"), dict) and outcome in ("deposit", "review"):
@@ -340,7 +344,7 @@ def can_not_notice(task: AITask) -> bool:
     return (
         task.type in ("sms", "email")
         and task.status == "completed"
-        and parsed.get("unlinked_reason") == card_statement.NOTICE
+        and parsed.get("unlinked_reason") in (card_statement.NOTICE, debit_notice.REASON)
         and task.linked_transaction_id is None
         and parsed.get("dismissed") is not True
     )

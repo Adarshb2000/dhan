@@ -56,7 +56,7 @@ REASON_TEXT = {
 }
 TARGET_DELETED = "target_deleted"
 # Reasons that need no decision in Review: the item is only information.
-INFO_ONLY_REASONS = ("investment_document", "holdings_statement", "card_statement_notice")
+INFO_ONLY_REASONS = ("investment_document", "holdings_statement", "card_statement_notice", "upcoming_debit_notice")
 
 
 class ReviewError(Exception):

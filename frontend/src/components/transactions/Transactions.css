@@ -427,6 +427,38 @@
   min-width: 150px;
 }
 
+.txn-filters__quick {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.txn-filters__error {
+  margin: var(--space-1) 0 0;
+  color: var(--negative);
+  font-size: var(--fs-sm);
+}
+
+.txn-filters input[aria-invalid='true'] {
+  border-color: var(--negative);
+}
+
+/* Applied filters, one removable chip each, above the list. */
+.txn-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.txn-chips .chip {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .txn-filters__actions {
   display: flex;
   flex-wrap: wrap;
