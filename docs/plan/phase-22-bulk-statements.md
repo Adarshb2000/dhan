@@ -765,3 +765,69 @@ Frontend, Playwright at 360 and 1280:
 - The FD detail hero shows the principal while the debit waits.
 - Accounts shows the sections with their totals.
 - No horizontal overflow; `check-tokens` passes.
+
+---
+
+# 22.15 Upcoming-debit notices are not spends; date filters that never drop silently
+
+## Why (owner)
+
+- HDFC sends "There is an upcoming E-mandate (Auto payment) of INR 299.00 for Youtube. Amount will be debited from
+  your HDFC Bank Debit Card ending 4699 on 14/12/2026. SI Hub ID: ..." The model books it as a spend at 95%. When the
+  real debit arrives, the two then show up in Review as a duplicate pair. The owner asked whether to fine-tune the
+  model or change the prompt.
+  - Answer: neither. This is a fixed bank template, and a rule catches it with no model involved, as 22.11 did for
+    card statement notices.
+- The Transactions date filter "does nothing", and no date reaches the request. The architect reproduced it in
+  Chromium at 390px:
+  - A click in the middle of the date box lands on the month or year part.
+  - Typing the full date from there leaves the box incomplete, and `e.target.value` is `''`.
+  - `cleanFilters` then drops the empty date without a word. Apply sends no date, and the panel closes as if it
+    worked.
+  - The same happens with any half-filled date on any width.
+
+## Design
+
+1. **Upcoming-debit notice rule.** Add `backend/app/ai/debit_notice.py` with `is_upcoming_debit_notice(text)`. It
+   has the same shape and placement as `card_statement.is_card_notice`, and is called next to it in
+   `ai/service.py` for debit reads only.
+   - A match needs a future-tense debit phrase: "will be debited", "is due to be debited", "upcoming (e-)mandate",
+     "upcoming auto(-)payment", "pre-debit notification", or "scheduled to be debited".
+   - It also needs no past-tense money-moved phrase: "has been debited", "was debited", "debited from ... on" with a
+     date in the past relative to the message date, "spent", "txn", "transaction of".
+   - Recognise the common Indian bank templates (HDFC E-mandate/SI Hub, ICICI/SBI/Axis "pre-debit", NACH/standing
+     instruction reminders, card "auto-debit for ... will be processed") as fixtures.
+   - Result: the same "info" outcome and `unlinked_reason` handling as card notices, with a new reason
+     `upcoming_debit_notice` in INFO_ONLY_REASONS. Processing shows it as set aside, with the reason "Reminder of
+     a future debit, not a spend".
+   - The override is the same as card notices: "Not a reminder: book it" goes through `rematch_task`.
+   - Old reads: a once-only sweep like card_notice_job (job_runs markers `debit_notice_sweep...`) moves existing
+     pending model-read transactions that match into the notice state. It never touches confirmed transactions.
+     List the count in the log.
+2. **Date filters.**
+   - Read dates from `e.target.validity.badInput` as well as the value. If a date box is half-filled, Apply keeps
+     the panel open and shows an inline error under that box ("Enter the full date, or clear it"). No request is
+     sent.
+   - From > To is refused inline the same way.
+   - Add quick ranges above the date boxes: This month, Last month, Last 30 days, This year, All time. They set both
+     dates (Indian calendar, local date, no UTC drift), so most users never type a date.
+   - Show the applied filters as removable chips above the list, for example "1 Oct – 31 Oct 2026 ×" or "Expense
+     ×". Removing a chip re-runs the query, so it is always visible what is applied.
+   - Keep the applied filters in the URL (`?date_from=...&date_to=...&type=...`), so a reload or back keeps them and
+     a link can share them. This extends the existing `tag_ids` deep link.
+   - Date boxes keep `min-width:150px`.
+
+## Tests
+
+Backend:
+- The rule matches the HDFC E-mandate text above and at least 4 other bank templates.
+- It does not match real debits ("has been debited", a card spend, a UPI debit, an NACH debit done today).
+- It never applies to credits.
+- Old pending reads are swept once, confirmed ones are untouched, and the override books the read.
+
+Frontend, Playwright at 390 and 1280:
+- A half-typed date blocks Apply with the inline error.
+- A quick range sends both dates.
+- A chip shows and removes the filter.
+- Reload keeps the filters.
+- No overflow; `check-tokens` passes.
