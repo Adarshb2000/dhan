@@ -951,3 +951,70 @@ Frontend, Playwright at 390 and 1280:
 - set-balance: the arithmetic for bank and credit card, owner scoping, refused types, and the pending-count warning
   data.
 - Playwright at 390 and 1280: the Set balance flow and the warning; no overflow; `check:tokens` passes.
+
+---
+
+# 22.18 Assign many Review items to an account; duplicate check when Review books a read
+
+## Why (owner)
+
+- The owner imported months of mail through Apple Mail. Amazon Pay payment mails have no number, so they wait in
+  Review as Needs account.
+  - The 22.16 sender link never applies to them: imported mail is never DKIM-checked (`mail/service.py`, `source !=
+    "import"`), so `trusted.sender_of` gives None.
+  - Re-uploading changes nothing: imports are de-duplicated by Message-ID.
+- Assigning them one by one is not practical.
+- Gap found:
+  - `review.service.create_from_task` runs the bank comparison only for OCR receipts.
+  - A mail or SMS read booked from Review never gets its evidence recorded and never goes through `dup.find`.
+  - A Zomato order mail and its Amazon Pay payment mail, both assigned by hand, become two silent expenses.
+
+## Design
+
+1. **Duplicate check on booking from Review.**
+   - When `create_from_task` books a mail or SMS read, record its primary evidence as the worker does: a `Candidate`
+     from the stored read, with the read's own time, content hash and rrn where stored.
+   - Then run `dup.find`:
+     - An exact `duplicate` hit is not merged automatically from here. It shows as a possible duplicate, because
+       the owner is acting and should see it.
+     - A `possible` hit (twin, linked_twin, mail_text, ...) puts the new transaction in Review as a possible
+       duplicate, exactly as at read time.
+   - Same locks as the worker: `dup.lock_user` first.
+   - Applies to the single Create and to the bulk action. Check whether the stored read keeps enough (occurred_at,
+     precision, content_hash) after the raw input is erased; use what is stored and note any gaps.
+2. **Assign many.**
+   - `POST /review/assign-many {account_id, task_ids[] (max 500), from_sender_group?: key}` books each selected
+     Needs account item to the account through the same `create_from_task` path, each in a savepoint.
+   - The result counts booked, flagged as possible duplicates, and failed with a reason.
+   - Owner-scoped. Only `unlinked` items whose type is mail or SMS. The account must be active and of a linkable
+     type (wallet, bank, credit_card: `sender_links.LINKABLE`).
+   - When the call comes from a sender group, the owner has confirmed that the sender's mail belongs to this
+     account. Mark the evidence `via_sender=True`, so `linked_twin` compares it with card or bank debits on other
+     accounts (±15 min, same amount). This applies to the bulk path only.
+   - It never creates an `account_senders` link: imported mail is unverified.
+3. **Review UI.**
+   - The bulk toolbar (22.10) gets "Assign to account…" when the selection contains Needs account items. It opens an
+     account picker, then shows a summary toast: "38 booked to Amazon Pay · 6 may be duplicates · 1 failed".
+   - Each sender group header (22.7, ModelReadGroups) whose group contains Needs account items gets "Assign all to
+     account…", which sends `from_sender_group`.
+   - After the call, the list reloads. Flagged items appear in the Duplicates section (22.14).
+
+## Tests
+
+Backend:
+- Single Create of a mail read runs `dup.find`:
+  - Zomato and Amazon Pay mails on the same account 3 minutes apart: a possible duplicate.
+  - An unrelated read: stays booked.
+- assign-many:
+  - books N reads and flags twins;
+  - from a sender group, a card debit on another account within 15 minutes is flagged (`linked_twin`); 16 minutes
+    apart, not flagged;
+  - refuses non-unlinked items, foreign tasks and accounts, deposit, splits and cash accounts, and more than 500
+    items;
+  - one bad item does not undo the others;
+  - never creates an `account_senders` row.
+
+Frontend, Playwright at 390 and 1280:
+- Select, then Assign to account, then the summary toast.
+- The sender group "Assign all".
+- No overflow; `check:tokens` passes.
