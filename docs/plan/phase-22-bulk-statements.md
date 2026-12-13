@@ -859,25 +859,24 @@ Frontend, Playwright at 390 and 1280:
    - The account form shows the linked senders, and you can remove them there.
 2. **Learn from Review.** When the owner picks an account for a Needs account item whose sender is verified, offer
    "Always use <account> for mail from <sender>?" One click adds the link. Never add one silently.
-3. **Hold, then match the funding leg.** A debit read whose account came only from a sender link is not booked at
-   once:
-   - Look for a debit of the same amount on another account, with a transaction time within ±15 minutes of the
-     read's payment time. Use the payment time stated in the mail when present, otherwise the message date, never
-     the import time. This keeps bulk mail imports right.
-   - One clear match: attach the read to that transaction as its receipt or evidence. Use the existing receipt↔bank
-     link if it fits; otherwise use the duplicate-evidence merge. The merchant, order ID and line items come from
-     the mail. No wallet transaction is created.
-   - Several matches, or a near match (same amount, time up to ±60 min): send it to Review as a possible duplicate
-     with both sides shown.
-   - No match yet: hold the read for 30 minutes after its payment time, so a later card or bank alert can still
-     match. Then book it to the linked account as a wallet spend.
-     - Use the existing job runner or worker loop, bounded.
-     - A bulk import whose payment times are long past matches against what is already stored, then books at once.
-   - The reverse order also works. A card or bank debit that arrives later and matches a booked wallet read from a
-     linked sender within ±15 min goes to Review as a possible duplicate. It is never merged automatically: the
-     exact-rules-only policy from Phase 18 stands.
-4. **Processing** shows held reads in a "Waiting for the card or bank alert" state, with the time left, so nothing
-   looks lost.
+3. **Match the funding leg with a cross-account twin rule.** Revised by the owner: there is no hold, no job, and
+   no waiting state.
+   - A read whose account came only from a sender link is booked to that account at once, like any other read.
+   - A new rule in `ai/duplicates.py`, `linked_twin`, gives a "possible" hit when:
+     - one side came from a sender link and the other is on a different account;
+     - both have the same amount, direction and currency;
+     - their times are within ±15 minutes. Use the payment time in the mail when present, otherwise the message
+       date, never the import time.
+   - The existing same-account twin rule is unchanged.
+   - It works in either order. `find()` already runs for every new read against stored evidence, so a card or bank
+     leg that arrives first flags the linked read, and one that arrives later is flagged itself. Bulk imports work
+     the same way.
+   - Such pairs go to Review as possible duplicates and are never merged automatically (the Phase 18 policy).
+   - On merge, the card or bank account is kept. The merchant, order ID and line items come from the linked read
+     when the kept side lacks them.
+   - Evidence records that its account came from a sender link (migration 0023).
+   - Owner's reasoning: every payment produces a mail from whatever paid it (card, bank, or Amazon Pay's own debit
+     mail), so matching on stored mail at read time is enough, and a few Review checks a week are fine.
 
 ## Tests
 
@@ -886,17 +885,16 @@ Backend:
 - A read with a card number ignores the link.
 - An unverified From is ignored.
 - Learn-from-Review creates a link only on accept.
-- Hold and match:
-  - The funding leg arriving first, then the mail: attached, no extra transaction.
-  - The mail first, then the leg within the hold: attached.
-  - No leg: booked to the wallet after the hold.
-  - Two candidates: Review.
-  - A bulk import with old payment times: matched or booked at once.
-  - A late leg after booking: Review duplicate.
+- Cross-account twin:
+  - The leg first, then the linked read: Review.
+  - The linked read first, then the leg: Review.
+  - 16 minutes apart: no flag.
+  - A different amount: no flag.
+  - The same-account twin is unchanged.
+  - Bulk import order does not matter.
 - Owner scoping, and migration 0023.
 
 Frontend, Playwright at 390 and 1280:
 - The account form sender list.
 - The Review "always use" offer.
-- The Processing held state.
 - No overflow; `check:tokens` passes.
