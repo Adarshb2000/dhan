@@ -93,6 +93,7 @@
   gap: var(--space-3);
   padding: var(--space-3) var(--space-4);
   border-top: 1px solid var(--border-1);
+  color: var(--text-1); /* a row is a link: plain text, not the accent link colour */
 }
 
 .recent-row:first-child {
