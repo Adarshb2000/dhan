@@ -8,7 +8,7 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.accounts import service
-from app.ai import atm_history
+from app.ai import atm_history, sender_links
 from app.accounts.schemas import (
     AccountCreate,
     AccountDetailOut,
@@ -179,6 +179,63 @@ async def atm_history_convert(
         return AtmMoved(**await atm_history.convert(session, current_user.id, account_id))
     except atm_history.NotCashAccount as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+class SenderOut(BaseModel):
+    id: uuid.UUID
+    kind: str
+    label: str
+
+
+class SenderLinkIn(BaseModel):
+    task_id: uuid.UUID  # the Review item whose verified sender is linked
+
+
+_LINK_STATUS = {
+    sender_links.LinkNotFound: status.HTTP_404_NOT_FOUND,
+    sender_links.LinkInvalid: status.HTTP_422_UNPROCESSABLE_ENTITY,
+    sender_links.LinkConflict: status.HTTP_409_CONFLICT,
+}
+
+
+def _link_error(exc: sender_links.LinkError) -> HTTPException:
+    return HTTPException(status_code=_LINK_STATUS[type(exc)], detail=str(exc))
+
+
+@router.get("/{account_id}/senders", response_model=list[SenderOut])
+async def list_senders(
+    account_id: uuid.UUID, current_user: User = Depends(get_active_user), session: AsyncSession = Depends(get_db)
+):
+    try:
+        return await sender_links.list_links(session, current_user.id, account_id)
+    except sender_links.LinkError as exc:
+        raise _link_error(exc) from exc
+
+
+@router.post("/{account_id}/senders", response_model=SenderOut, status_code=status.HTTP_201_CREATED)
+async def add_sender(
+    account_id: uuid.UUID,
+    data: SenderLinkIn,
+    current_user: User = Depends(get_active_user),
+    session: AsyncSession = Depends(get_db),
+):
+    try:
+        return await sender_links.add_link(session, current_user.id, account_id, data.task_id)
+    except sender_links.LinkError as exc:
+        raise _link_error(exc) from exc
+
+
+@router.delete("/{account_id}/senders/{link_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def remove_sender(
+    account_id: uuid.UUID,
+    link_id: uuid.UUID,
+    current_user: User = Depends(get_active_user),
+    session: AsyncSession = Depends(get_db),
+) -> None:
+    try:
+        await sender_links.remove_link(session, current_user.id, account_id, link_id)
+    except sender_links.LinkError as exc:
+        raise _link_error(exc) from exc
 
 
 @router.delete("/{account_id}", status_code=status.HTTP_204_NO_CONTENT)

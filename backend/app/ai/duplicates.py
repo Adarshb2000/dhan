@@ -40,6 +40,7 @@ UPI_WINDOW = timedelta(days=3)
 MAIL_TEXT_WINDOW = timedelta(days=7)
 CARD_SKEW = timedelta(seconds=60)
 TWIN_WINDOW = timedelta(minutes=10)
+LINKED_WINDOW = timedelta(minutes=15)  # a wallet read and the card or bank debit that paid for it (Phase 22.16)
 MINUTE_OR_BETTER = ("minute", "second")
 
 
@@ -124,13 +125,14 @@ class Candidate:
     # Phase 19.1: fixed-text facts for transfer pairing (see app.ai.transfers.read_markers).
     pay_marker: str | None = None
     named_last_four: str | None = None
+    via_sender: bool = False  # the account came only from a sender link (the message named no card or account number)
     extra: dict = field(default_factory=dict)
 
 
 @dataclass
 class Hit:
     kind: str  # duplicate | possible
-    rule: str  # identical_sms | identical_mail | upi_ref | card_time | twin | same_file | receipt_twin
+    rule: str  # identical_sms | identical_mail | upi_ref | card_time | twin | linked_twin | same_file | receipt_twin
     evidence: TransactionEvidence
     reason: str
 
@@ -195,7 +197,7 @@ _RULE_ORDER = {"identical_sms": 0, "identical_mail": 0, "upi_ref": 1, "card_time
 async def find(session: AsyncSession, c: Candidate) -> Hit | None:
     """The existing transaction this document duplicates (a ``duplicate`` hit), else a bank twin it might
     duplicate (a ``possible`` hit), else None. Reads only."""
-    window = TWIN_WINDOW + timedelta(minutes=1)
+    window = max(TWIN_WINDOW, LINKED_WINDOW) + timedelta(minutes=1)
     near = and_(
         TransactionEvidence.amount == c.amount,
         TransactionEvidence.direction == c.direction,
@@ -243,7 +245,17 @@ async def find(session: AsyncSession, c: Candidate) -> Hit | None:
         return Hit("possible", "mail_text", texts[0], "Same mail text, nothing dates it.")
     twins = [e for e in rows if _is_twin(c, e)]
     if not twins:
-        return None
+        linked = [e for e in rows if _is_linked_twin(c, e)]
+        if not linked:
+            return None
+        linked.sort(key=lambda e: _gap(c.occurred_at, e.occurred_at))
+        e = linked[0]
+        minutes = max(int(_gap(c.occurred_at, e.occurred_at).total_seconds() // 60), 0)
+        apart = "in the same minute" if minutes == 0 else f"{minutes} minute{'s' if minutes != 1 else ''} apart"
+        return Hit(
+            "possible", "linked_twin", e,
+            f"One of the two came from a linked sender (a wallet) and the other from a card or bank account: same amount, {apart}.",
+        )
     twins.sort(key=lambda e: _gap(c.occurred_at, e.occurred_at))
     e = twins[0]
     minutes = max(int(_gap(c.occurred_at, e.occurred_at).total_seconds() // 60), 0)
@@ -265,6 +277,23 @@ def _is_twin(c: Candidate, e: TransactionEvidence) -> bool:
         and e.time_precision in MINUTE_OR_BETTER
         and _gap(c.occurred_at, e.occurred_at) <= TWIN_WINDOW
         and not (c.rrn and e.rrn and c.rrn != e.rrn)  # two different references: a key says they differ
+    )
+
+
+def _is_linked_twin(c: Candidate, e: TransactionEvidence) -> bool:
+    """Phase 22.16: a wallet read (its account came only from a sender link) and a debit or credit of the same amount on
+    another account, within LINKED_WINDOW: probably the card or bank charge for the wallet payment. Only a possible hit."""
+    return (
+        c.via_sender != e.via_sender
+        and e.amount == c.amount
+        and e.direction == c.direction
+        and e.currency == c.currency
+        and c.account_id is not None
+        and e.account_id is not None
+        and e.account_id != c.account_id
+        and c.precision in MINUTE_OR_BETTER
+        and e.time_precision in MINUTE_OR_BETTER
+        and _gap(c.occurred_at, e.occurred_at) <= LINKED_WINDOW
     )
 
 
@@ -349,6 +378,7 @@ def evidence_row(c: Candidate, tx_id: uuid.UUID, link: str) -> TransactionEviden
         method=c.method,
         pay_marker=c.pay_marker,
         named_last_four=c.named_last_four,
+        via_sender=c.via_sender,
     )
 
 

@@ -868,7 +868,8 @@ async def recheck_review(session: AsyncSession, user_id: uuid.UUID, last_fours: 
             AITask.type.in_(("sms", "email")),
             AITask.matched_transaction_id.is_(None),
             parsed["unlinked_reason"].astext.in_(RECHECK_REASONS),
-            parsed["last_four"].astext.is_not(None),
+            # a number to look up, or a verified sender a link may now name (Phase 22.16)
+            or_(parsed["last_four"].astext.is_not(None), parsed.has_key("verified_sender")),
             ~or_(*(parsed.has_key(k) for k in (*_CHAINED_KEYS, "duplicate_of"))),
         ]
         if last_fours is not None:

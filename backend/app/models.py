@@ -805,6 +805,8 @@ class TransactionEvidence(Base):
     # A possible duplicate (bank to bank): the other transaction and the reason, until the user decides.
     possible_of: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True), ForeignKey("transactions.id", ondelete="SET NULL"), nullable=True)
     possible_reason: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    # Phase 22.16: this document's account came only from a sender link (a wallet read: the mail carried no number).
+    via_sender: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
     merge: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
@@ -927,3 +929,25 @@ class TrustedSender(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
+
+
+class AccountSender(Base):
+    """A sender whose messages belong to one account (Phase 22.16): the verified mail address (DKIM) or SMS sender ID of a
+    wallet such as Amazon Pay. Keyed hash like ``TrustedSender``: the address is never stored; ``label`` is what the user
+    sees (the SMS sender ID, or the mail address's domain). One sender links to one account only."""
+
+    __tablename__ = "account_senders"
+    __table_args__ = (
+        UniqueConstraint("user_id", "kind", "sender_hash", name="uq_account_senders_sender"),
+        CheckConstraint("kind IN ('sms', 'mail')", name="ck_account_senders_kind"),
+        Index("ix_account_senders_user_id", "user_id"),
+        Index("ix_account_senders_account_id", "account_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=_uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    account_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("accounts.id", ondelete="CASCADE"), nullable=False)
+    kind: Mapped[str] = mapped_column(String(4), nullable=False)
+    sender_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    label: Mapped[str] = mapped_column(String(100), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)

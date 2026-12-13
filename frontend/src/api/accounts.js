@@ -34,3 +34,18 @@ export async function moveAtmHistory(accountId) {
 export async function deleteAccount(accountId) {
   await api.delete(`/accounts/${accountId}`)
 }
+
+// Senders linked to an account (a wallet's mail address or SMS sender ID): list, link a Review item's verified sender, remove.
+export async function listSenders(accountId) {
+  const { data } = await api.get(`/accounts/${accountId}/senders`)
+  return data
+}
+
+export async function addSender(accountId, taskId) {
+  const { data } = await api.post(`/accounts/${accountId}/senders`, { task_id: taskId })
+  return data
+}
+
+export async function removeSender(accountId, linkId) {
+  await api.delete(`/accounts/${accountId}/senders/${linkId}`)
+}

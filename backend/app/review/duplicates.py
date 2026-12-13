@@ -325,6 +325,29 @@ async def _keeps_the_other(session: AsyncSession, mine: Transaction, other: Tran
     return await _items(session, mine.id) > await _items(session, other.id)
 
 
+async def _via_sender(session: AsyncSession, tx_id: uuid.UUID) -> bool:
+    """The transaction's own document took its account from a sender link (a wallet read, Phase 22.16)."""
+    return (
+        await session.execute(
+            select(
+                exists().where(
+                    TransactionEvidence.transaction_id == tx_id,
+                    TransactionEvidence.link == "primary",
+                    TransactionEvidence.via_sender.is_(True),
+                )
+            )
+        )
+    ).scalar_one()
+
+
+async def _wallet_yields(session: AsyncSession, mine: Transaction, other: Transaction) -> bool:
+    """The same payment seen by a card or bank alert and by a wallet's own mail: the card or bank transaction survives (its
+    account is the one that paid), whichever came first. ``mine`` is the copy under review: it is dropped by default, so this
+    is True when ``mine`` is the card or bank side and ``other`` the wallet read. The dropped side's evidence moves to the
+    survivor, so the mail's merchant, order and line items stay in its Sources."""
+    return await _via_sender(session, other.id) and not await _via_sender(session, mine.id)
+
+
 async def same(session: AsyncSession, user_id: uuid.UUID, tx_id: uuid.UUID) -> schemas.ActionResult:
     """The same purchase twice: one copy is removed and its evidence (and task) now belong to the survivor. Normally
     the copy under review goes; of two receipts, the one with fewer items goes."""
@@ -332,7 +355,7 @@ async def same(session: AsyncSession, user_id: uuid.UUID, tx_id: uuid.UUID) -> s
         await dup.lock_user(session, user_id)
         mine, ev, other = await _lock_pair(session, user_id, tx_id)
         drop, keep = mine, other
-        if await _keeps_the_other(session, mine, other):
+        if await _keeps_the_other(session, mine, other) or await _wallet_yields(session, mine, other):
             drop, keep = other, mine
             ev.possible_of = ev.possible_reason = None  # the flag belongs to the survivor now, and is answered
         if keep.status == "discarded":
@@ -357,6 +380,15 @@ async def same(session: AsyncSession, user_id: uuid.UUID, tx_id: uuid.UUID) -> s
         rows = (
             await session.execute(select(TransactionEvidence).where(TransactionEvidence.transaction_id == drop.id).with_for_update())
         ).scalars().all()
+        # A wallet read merged into the card or bank debit that paid for it: the card side often names only the wallet
+        # ("AMAZON PAY INDIA"), the wallet's mail names the merchant. The survivor takes that merchant; undo puts it back.
+        wallet_row = next((r for r in rows if r.link == "primary" and r.via_sender), None)
+        renamed = None
+        if wallet_row is not None and wallet_row.merchant and not await _via_sender(session, keep.id):
+            merchant = wallet_row.merchant[:500]
+            if merchant != keep.description:
+                renamed = {"kept_description": keep.description, "merged_description": merchant}
+                keep.description = merchant
         earlier_tasks = []
         undoable = None
         for row in rows:
@@ -367,6 +399,7 @@ async def same(session: AsyncSession, user_id: uuid.UUID, tx_id: uuid.UUID) -> s
                 row.link = "duplicate"
                 row.merge = {
                     "duplicate_of": str(keep.id), "rule": "user", "reason": SAME_REASON, "auto": False, "snapshot": snapshot,
+                    **(renamed or {}),
                 }
             else:
                 # A copy that was merged into this one earlier keeps its own undo snapshot; it now points at the survivor.
@@ -503,6 +536,9 @@ async def undo(session: AsyncSession, user_id: uuid.UUID, evidence_id: uuid.UUID
         if not merge.get("snapshot"):
             raise ReviewConflict("This match cannot be undone")
         restored = await _restore(session, user_id, merge["snapshot"])
+        # The survivor took the wallet mail's merchant on merge (Phase 22.16): give its own back, unless edited since.
+        if "merged_description" in merge and target.description == merge["merged_description"]:
+            target.description = merge["kept_description"]
         siblings = (
             await session.execute(
                 select(TransactionEvidence).where(

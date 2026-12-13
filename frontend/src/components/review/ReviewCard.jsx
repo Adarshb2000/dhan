@@ -296,7 +296,19 @@ export default function ReviewCard({ item, accounts, categories, tags, error: se
           item={item}
           accounts={accounts}
           onCancel={() => setMode(null)}
-          onCreate={(accountId, overrides) => run((api) => api.create(item.task_id, accountId, overrides), {})}
+          onCreate={(accountId, overrides) =>
+            run((api) => api.create(item.task_id, accountId, overrides), {
+              offerLink: item.parsed?.verified_sender
+                ? {
+                    taskId: item.task_id,
+                    accountId,
+                    accountName: accounts.find((a) => a.id === accountId)?.name,
+                    kind: item.parsed.verified_sender.kind,
+                    label: item.parsed.verified_sender.label,
+                  }
+                : null,
+            })
+          }
         />
       )}
 

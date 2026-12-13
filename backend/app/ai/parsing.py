@@ -74,8 +74,10 @@ def time_after(text: str, pos: int) -> tuple[Time, str] | None:
     hour, minute = int(match["h"]), int(match["m"])
     second = int(match["s"]) if match["s"] is not None else None
     ap = (match["ap"] or "").lower()
-    if ap:
-        if not 1 <= hour <= 12:
+    if ap and hour > 12:
+        pass  # "17:02:16 PM": a 24-hour clock with a stray marker (Amazon Pay); the hour already says which half of the day
+    elif ap:
+        if hour < 1:
             return None
         hour = hour % 12 + (12 if ap == "pm" else 0)
     if hour > 23 or minute > 59 or (second is not None and second > 59):

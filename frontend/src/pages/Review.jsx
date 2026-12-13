@@ -21,6 +21,7 @@ import SegmentedControl from '../components/ui/SegmentedControl.jsx'
 import Skeleton from '../components/ui/Skeleton.jsx'
 import PullToRefresh from '../components/ui/PullToRefresh.jsx'
 import SwipeActions from '../components/ui/SwipeActions.jsx'
+import { addSender } from '../api/accounts.js'
 import { useToast } from '../context/ToastContext.jsx'
 import { useAuth } from '../context/AuthContext.jsx'
 import { useReviewCount } from '../context/ReviewCountContext.jsx'
@@ -191,11 +192,30 @@ export default function Review() {
       }
       if (!opts.optimistic) setPending((list) => list.filter((i) => keyOf(i) !== keyOf(item)))
       if (opts.haptic) haptic()
-      toast.success(opts.message || 'Review updated')
+      if (opts.offerLink) {
+        // Never added silently: one click on the toast links the sender, then the waiting items are checked again.
+        const { taskId, accountId, accountName, kind, label } = opts.offerLink
+        toast.withAction(`Always use ${accountName || 'this account'} for ${kind === 'sms' ? 'texts' : 'mail'} from ${label}?`, {
+          label: 'Always use',
+          onClick: async () => {
+            try {
+              await addSender(accountId, taskId)
+              await reviewApi.recheckReview()
+              toast.success(`Linked ${label} to ${accountName || 'the account'}`)
+              refresh()
+              loadPending()
+            } catch (err) {
+              toast.fromError(err, 'Could not link that sender.')
+            }
+          },
+        })
+      } else {
+        toast.success(opts.message || 'Review updated')
+      }
       loadModelReads()
       refresh()
     },
-    [pending, refresh, toast, loadModelReads],
+    [pending, refresh, toast, loadModelReads, loadPending],
   )
 
   // Approve every pending row of one statement import: one request, the server decides which rows.

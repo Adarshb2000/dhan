@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import Modal from '../ui/Modal.jsx'
-import { createAccount, updateAccount } from '../../api/accounts.js'
+import { createAccount, listSenders, removeSender, updateAccount } from '../../api/accounts.js'
 import { ACCOUNT_TYPES } from './accountTypes.js'
 import CurrencyPicker from '../ui/CurrencyPicker.jsx'
 import EmojiPicker from '../ui/EmojiPicker.jsx'
@@ -25,6 +25,7 @@ export default function AccountForm({ account, initialLastFour = '', onClose, on
   const [error, setError] = useState('')
   const [otherDraft, setOtherDraft] = useState('')
   const [submitting, setSubmitting] = useState(false)
+  const [senders, setSenders] = useState([])
   const isBrokerage = form.type === 'brokerage'
 
   useEffect(() => {
@@ -42,6 +43,21 @@ export default function AccountForm({ account, initialLastFour = '', onClose, on
       icon: shownIcon(account.icon) || '',
     })
   }, [account])
+
+  useEffect(() => {
+    if (!account) return
+    listSenders(account.id).then(setSenders, () => setSenders([]))
+  }, [account])
+
+  async function unlink(link) {
+    setError('')
+    try {
+      await removeSender(account.id, link.id)
+      setSenders((list) => list.filter((s) => s.id !== link.id))
+    } catch {
+      setError('Could not remove that sender.')
+    }
+  }
 
   function set(field, value) {
     setForm((prev) => ({ ...prev, [field]: value }))
@@ -231,6 +247,35 @@ export default function AccountForm({ account, initialLastFour = '', onClose, on
               </button>
             </div>
             <div className="form-hint">Add-on cards or other cards billed to this account.</div>
+          </>
+        )}
+
+        {isEdit && (
+          <>
+            <label id="account-senders-label">Linked senders</label>
+            {senders.length > 0 ? (
+              <div className="chip-list" id="account-senders" role="group" aria-labelledby="account-senders-label">
+                {senders.map((s) => (
+                  <span className="chip" key={s.id}>
+                    {s.kind === 'mail' ? 'Mail' : 'Text'} · {s.label}
+                    <button
+                      type="button"
+                      className="chip__remove"
+                      aria-label={`Remove sender ${s.label}`}
+                      onClick={() => unlink(s)}
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+              </div>
+            ) : (
+              <div className="form-hint" id="account-senders">No linked senders.</div>
+            )}
+            <div className="form-hint">
+              Mail or texts from a linked sender that name no card or account number go to this account. Link one from
+              Review when an item needs an account.
+            </div>
           </>
         )}
 

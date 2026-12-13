@@ -34,7 +34,7 @@ from app.ai.email_parser import is_receipt_attachment, parse_email, strip_html
 from app.ai.merchant_rules import CLEARING, account_matches_broker, broker_for_message
 from app.ai.llm.base import LLMProvider
 from app.ai.ocr.base import OCRProvider
-from app.ai import card_statement, debit_notice, deposit_advice
+from app.ai import card_statement, debit_notice, deposit_advice, sender_links
 from app.ai import deposits
 from app.ai import duplicates as dup
 from app.ai import reverse_link
@@ -986,7 +986,21 @@ async def _book_read(
         return unlinked("missing_amount")
     if parsed.type is None:
         return unlinked("missing_type")
+    # The verified sender (a DKIM-checked mail address, an operator-prefixed SMS ID): kept as a keyed hash for Review to offer
+    # "always use this account", and used to find a linked account when the read has no number at all.
+    if rematch:
+        verified = trusted.sender_in({"sender": stored.get("verified_sender")})
+    else:
+        verified = trusted.sender_of(task.type, sender_payload or {})
+    if verified is not None and not parsed.last_four:
+        result["verified_sender"] = verified.as_dict()
     account, reason = await _match_account(session, task.user_id, parsed.last_four)
+    via_link = False
+    if account is None and not parsed.last_four:  # a number always wins; a link is for a read that has none
+        account = await sender_links.account_for(session, task.user_id, verified)
+        if account is not None:
+            reason, via_link = None, True
+            result["linked_by_sender"] = True
     if account is None:
         return unlinked(reason)
     currency = parsed.currency or account.currency
@@ -1018,6 +1032,7 @@ async def _book_read(
         merchant=parsed.merchant,
         rrn=parsed.rrn,
         content_hash=content_hash,
+        via_sender=via_link,
         task_id=task.id,
         tx_type="expense" if is_debit else "income",
         source_account_id=account.id if is_debit else None,

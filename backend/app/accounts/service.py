@@ -8,13 +8,13 @@ Design Decisions": opening_balance + confirmed inflows − confirmed outflows.
 import uuid
 from decimal import ROUND_HALF_UP, Decimal
 
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import case, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.accounts import cash, numbers
 from app.accounts.schemas import AccountCreate, AccountUpdate
 from app.currency.service import RateUnavailable, get_rate
-from app.models import Account, Holding, Split, Transaction
+from app.models import Account, AccountSender, Holding, Split, Transaction
 
 ZERO = Decimal("0.00")
 TWO_DP = Decimal("0.01")
@@ -311,6 +311,7 @@ async def soft_delete_account(session: AsyncSession, user_id: uuid.UUID, account
     if account.type == "splits":
         raise AccountError("The Splits account cannot be deleted")
     account.is_active = False
+    await session.execute(delete(AccountSender).where(AccountSender.account_id == account.id))  # its linked senders go with it
     await session.commit()
 
 

@@ -103,11 +103,12 @@ _MONTHS = ("%d-%m-%y", "%d-%m-%Y", "%d/%m/%y", "%d/%m/%Y", "%Y-%m-%d",
 def parse_sms_date(text: str | None) -> date | None:
     if not text:
         return None
-    for fmt in _MONTHS:
-        try:
-            return datetime.strptime(text, fmt).date()
-        except ValueError:
-            continue
+    for candidate in dict.fromkeys((text, text.replace(",", ""))):  # "02 December, 2026" (a mail) reads like "02 December 2026"
+        for fmt in _MONTHS:
+            try:
+                return datetime.strptime(candidate, fmt).date()
+            except ValueError:
+                continue
     return None
 
 
