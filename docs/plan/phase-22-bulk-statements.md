@@ -831,3 +831,72 @@ Frontend, Playwright at 390 and 1280:
 - A chip shows and removes the filter.
 - Reload keeps the filters.
 - No overflow; `check-tokens` passes.
+
+---
+
+# 22.16 Accounts linked to senders (Amazon Pay and other wallets)
+
+## Why (owner)
+
+- Amazon Pay mails ("Your payment to Zomato Limited was Approved ... Transaction ID P04-... Payment date ...") carry
+  no account or card number. Account matching is by last four only, so every one lands in Review as Needs account.
+  The owner pays this way often.
+- Matching by the name "Amazon Pay" is wrong: the Amazon Pay ICICI credit card is a different account.
+- The same sender also mails order and booking receipts (a flight: "Order Total ₹13796.00, Amazon Order ID ...")
+  that were paid by a card. The card's own alert arrives too. So a mail from the sender does not always mean money
+  left the wallet.
+- The owner accepts checking a few items a week in Review.
+
+## Design
+
+1. **Sender link on an account.**
+   - Accounts gain a list of linked senders: the mail address, or its domain, whose DKIM proof paisa already checks
+     (22.5), and SMS sender IDs. This means a new table or JSON column, migration 0023 with down_revision '0022'.
+     Owner-scoped, and unique per owner, so one sender can link to one account only.
+   - Only a DKIM-verified mail sender, or an SMS sender ID, counts. An unverified From never matches.
+   - It is used only when the read has no account or card number. A number always wins. So Amazon Pay ICICI card
+     mails, which name the card ending, still go to the card.
+   - The account form shows the linked senders, and you can remove them there.
+2. **Learn from Review.** When the owner picks an account for a Needs account item whose sender is verified, offer
+   "Always use <account> for mail from <sender>?" One click adds the link. Never add one silently.
+3. **Hold, then match the funding leg.** A debit read whose account came only from a sender link is not booked at
+   once:
+   - Look for a debit of the same amount on another account, with a transaction time within ±15 minutes of the
+     read's payment time. Use the payment time stated in the mail when present, otherwise the message date, never
+     the import time. This keeps bulk mail imports right.
+   - One clear match: attach the read to that transaction as its receipt or evidence. Use the existing receipt↔bank
+     link if it fits; otherwise use the duplicate-evidence merge. The merchant, order ID and line items come from
+     the mail. No wallet transaction is created.
+   - Several matches, or a near match (same amount, time up to ±60 min): send it to Review as a possible duplicate
+     with both sides shown.
+   - No match yet: hold the read for 30 minutes after its payment time, so a later card or bank alert can still
+     match. Then book it to the linked account as a wallet spend.
+     - Use the existing job runner or worker loop, bounded.
+     - A bulk import whose payment times are long past matches against what is already stored, then books at once.
+   - The reverse order also works. A card or bank debit that arrives later and matches a booked wallet read from a
+     linked sender within ±15 min goes to Review as a possible duplicate. It is never merged automatically: the
+     exact-rules-only policy from Phase 18 stands.
+4. **Processing** shows held reads in a "Waiting for the card or bank alert" state, with the time left, so nothing
+   looks lost.
+
+## Tests
+
+Backend:
+- A linked sender books a numberless read to the account.
+- A read with a card number ignores the link.
+- An unverified From is ignored.
+- Learn-from-Review creates a link only on accept.
+- Hold and match:
+  - The funding leg arriving first, then the mail: attached, no extra transaction.
+  - The mail first, then the leg within the hold: attached.
+  - No leg: booked to the wallet after the hold.
+  - Two candidates: Review.
+  - A bulk import with old payment times: matched or booked at once.
+  - A late leg after booking: Review duplicate.
+- Owner scoping, and migration 0023.
+
+Frontend, Playwright at 390 and 1280:
+- The account form sender list.
+- The Review "always use" offer.
+- The Processing held state.
+- No overflow; `check:tokens` passes.
