@@ -28,8 +28,9 @@ from app.models import Account, AITask, Split, Transaction, TransactionTag
 
 logger = logging.getLogger(__name__)
 
-# A receipt that completed without a transaction, with its total known.
-UNLINKED_REASONS = ("no_account", "currency_mismatch", "possible_duplicate")
+# A receipt that completed without a transaction, with its total known. ``awaiting_payment`` is an order mail (22.21): a
+# receipt-like read that names no account and waits for the bank or wallet message of its payment.
+UNLINKED_REASONS = ("no_account", "currency_mismatch", "possible_duplicate", "awaiting_payment")
 
 
 @dataclass

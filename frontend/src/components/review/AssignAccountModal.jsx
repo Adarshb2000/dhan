@@ -5,9 +5,11 @@ import Modal from '../ui/Modal.jsx'
 const LINKABLE = ['wallet', 'bank', 'credit_card']
 
 // Phase 22.18: pick the account for many "Needs account" items. Nothing is booked until the owner presses Assign.
-export default function AssignAccountModal({ title, count, accounts, busy, onConfirm, onClose }) {
+// Phase 22.21: for a mail sender's group, "Always use this account" also links the sender (off unless ticked).
+export default function AssignAccountModal({ title, count, accounts, busy, linkLabel = null, onConfirm, onClose }) {
   const options = (accounts || []).filter((a) => a.is_active !== false && LINKABLE.includes(a.type))
   const [accountId, setAccountId] = useState('')
+  const [always, setAlways] = useState(false)
   return (
     <Modal title={title} onClose={() => !busy && onClose()}>
       <p>
@@ -29,11 +31,22 @@ export default function AssignAccountModal({ title, count, accounts, busy, onCon
           </select>
         </div>
       )}
+      {linkLabel && options.length > 0 && (
+        <label className="assign-always" htmlFor="assign-always">
+          <input id="assign-always" type="checkbox" checked={always} disabled={busy} onChange={(e) => setAlways(e.target.checked)} />
+          <span>Always use this account for mail from {linkLabel}</span>
+        </label>
+      )}
       <div className="modal__actions">
         <button type="button" className="btn btn-secondary" disabled={busy} onClick={onClose}>
           Cancel
         </button>
-        <button type="button" className="btn btn-primary" disabled={busy || !accountId} onClick={() => onConfirm(accountId)}>
+        <button
+          type="button"
+          className="btn btn-primary"
+          disabled={busy || !accountId}
+          onClick={() => onConfirm(accountId, Boolean(linkLabel) && always)}
+        >
           {busy ? 'Assigning…' : `Assign ${count}`}
         </button>
       </div>

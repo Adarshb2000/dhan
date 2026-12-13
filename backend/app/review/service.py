@@ -47,6 +47,7 @@ REASON_TEXT = {
     "missing_type": "Could not tell whether this was a debit or a credit.",
     "no_income_category": "This is a credit but you have no income category. Add one under Income, then create it from here.",
     "no_account": "No account could be identified for this receipt.",
+    "awaiting_payment": "An order mail with no card or account number. It joins its payment when the bank or wallet message arrives.",
     "possible_duplicate": "This may be the same receipt as one already added.",
     "pdf_locked": "The PDF is password protected and could not be opened.",
     "holdings_statement": "Holdings statement ready to review in Portfolio.",
@@ -57,6 +58,7 @@ REASON_TEXT = {
     "target_deleted": "The matched transaction was deleted.",
 }
 TARGET_DELETED = "target_deleted"
+AWAITING_PAYMENT = "awaiting_payment"  # an order mail whose payment has not arrived (Phase 22.21)
 # Reasons that need no decision in Review: the item is only information.
 INFO_ONLY_REASONS = ("investment_document", "holdings_statement", "card_statement_notice", "upcoming_debit_notice")
 
@@ -379,6 +381,19 @@ async def list_pending(session: AsyncSession, user_id: uuid.UUID) -> list[schema
             )
         )
         receipt_for = {tx_id: task_id for tx_id, task_id in rows}
+    # An order mail's receipt (22.21) has no file to view: the mail is the source.
+    candidates = {*receipt_for.values(), *(t.ai_task_id for t in txs if t.ai_source == "receipt" and t.ai_task_id)}
+    no_file: set[uuid.UUID] = set()
+    if candidates:
+        no_file = set(
+            (
+                await session.execute(
+                    select(AITask.id).where(
+                        AITask.user_id == user_id, AITask.id.in_(candidates), AITask.parsed_result["order_mail"].astext == "true"
+                    )
+                )
+            ).scalars()
+        )
 
     import_labels = await _statement_labels(session, user_id, {t.statement_import_id for t in txs if t.statement_import_id})
 
@@ -410,6 +425,8 @@ async def list_pending(session: AsyncSession, user_id: uuid.UUID) -> list[schema
     for t in txs:
         s = summaries[t.id]
         receipt_id = t.ai_task_id if t.ai_source == "receipt" else receipt_for.get(t.id)
+        if receipt_id in no_file:
+            receipt_id = None
         items.append(
             (
                 t.created_at,
@@ -451,7 +468,7 @@ async def list_pending(session: AsyncSession, user_id: uuid.UUID) -> list[schema
                         kind=kind,
                         id=task.id,
                         task_id=task.id,
-                        receipt_task_id=task.id if task.type == "receipt" else None,
+                        receipt_task_id=task.id if task.type == "receipt" and not (task.parsed_result or {}).get("order_mail") else None,
                         source=task.type,
                         confidence=task.confidence,
                         low_confidence=_low(task.confidence),
@@ -571,7 +588,8 @@ async def count_pending(session: AsyncSession, user_id: uuid.UUID) -> int:
     for model, where in (
         (Transaction, _pending_tx_where(user_id, with_duplicates=True)),  # a possible duplicate is one card too
         (AITask, _potential_where(user_id)),
-        (AITask, _unlinked_where(user_id)),
+        # An order mail waiting for its payment needs nothing from the owner yet: listed, never counted (22.21)
+        (AITask, [*_unlinked_where(user_id), AITask.parsed_result["unlinked_reason"].astext.is_distinct_from(AWAITING_PAYMENT)]),
     ):
         total += (await session.execute(select(func.count()).select_from(model).where(*where))).scalar_one()
     from app.review import transfers as review_transfers  # noqa: PLC0415 - it imports this module
@@ -616,7 +634,8 @@ async def list_auto_merged(session: AsyncSession, user_id: uuid.UUID, days: int)
                 merged_at=merge.get("merged_at"),
                 score=merge.get("score"),
                 receipt={
-                    k: parsed.get(k) for k in ("filename", "store_name", "date", "total_amount", "currency", "tax", "discount", "items")
+                    k: parsed.get(k)
+                    for k in ("filename", "store_name", "date", "total_amount", "currency", "tax", "discount", "items", "order_mail")
                 },
                 transaction=summaries.get(task.matched_transaction_id),
                 origin=origins[task.id],
@@ -1249,7 +1268,8 @@ async def unmerge_task(session: AsyncSession, user_id: uuid.UUID, task_id: uuid.
             raise ReviewConflict(str(exc)) from exc
         parsed = dict(task.parsed_result or {})
         if task.linked_transaction_id is None:  # a reverse merge restored the receipt's own transaction instead
-            parsed["unlinked_reason"] = "unmerged"
+            # An order mail goes back to waiting for its payment (22.21); a receipt waits for the owner to place it.
+            parsed["unlinked_reason"] = AWAITING_PAYMENT if parsed.get("order_mail") else "unmerged"
         for key in ("dismissed", "dismissed_by", "dismiss_reason"):
             parsed.pop(key, None)
         task.parsed_result = parsed
@@ -1625,8 +1645,9 @@ async def assign_many(
 ) -> schemas.AssignManyResult:
     """Book many "Needs account" mail and SMS items to one account, each through ``create_from_task`` in its own
     savepoint (so a refused or failing one is reported and never undoes the rest). From a sender group the owner has
-    said the sender's mail belongs to this account: the evidence is marked ``via_sender``. No sender link is made:
-    imported mail is not verified."""
+    said the sender's mail belongs to this account: the evidence is marked ``via_sender``. A sender link is made only when
+    the owner asked for it (``always_use``, Phase 22.21); the link applies to imported mail by its From and to live mail
+    only when its DKIM proof checks out."""
     if len(data.task_ids) > BULK_MAX:
         raise ReviewInvalid(f"At most {BULK_MAX} items at a time")
     account = (
@@ -1643,8 +1664,11 @@ async def assign_many(
     flagged: list[uuid.UUID] = []
     failed: list[schemas.AssignFailed] = []
     seen: set[uuid.UUID] = set()
+    link = None
     try:
         await dup.lock_user(session, user.id)  # once, before any task row lock: the same order as the worker
+        if data.always_use:
+            link = await _link_group(session, user, account, data)
         for task_id in data.task_ids:
             if task_id in seen:
                 continue
@@ -1656,7 +1680,8 @@ async def assign_many(
                     ).scalar_one_or_none()
                     if task is None:
                         raise ReviewNotFound("Task not found")
-                    if task.type not in ("sms", "email") or _classify(task) != "unlinked":
+                    waiting_read = task.type in ("sms", "email") or (task.type == "receipt" and (task.parsed_result or {}).get("order_mail"))
+                    if not waiting_read or _classify(task) != "unlinked":
                         raise ReviewConflict("Only a text or mail that is waiting for an account")
                     if data.from_sender_group is not None and not _in_sender_group(task, data.from_sender_group):
                         raise ReviewConflict("Not from that sender")
@@ -1674,7 +1699,33 @@ async def assign_many(
     except BaseException:
         await session.rollback()
         raise
+    linked_booked = 0
+    if link is not None:
+        # The new link books the rest of that sender's waiting reads too, through the normal path (22.21).
+        from app.ai.processing import recheck_sender  # noqa: PLC0415 - processing imports this module
+
+        linked_booked = await recheck_sender(session, user.id, link)
     return schemas.AssignManyResult(
         booked=len(booked) + len(flagged), flagged=len(flagged), failed=failed,
         booked_ids=[*booked, *flagged], flagged_ids=flagged, account_name=account_name,
+        linked_sender=link is not None, linked_booked=linked_booked,
     )
+
+
+async def _link_group(session: AsyncSession, user: User, account: Account, data: schemas.AssignMany):
+    """"Always use this account for mail from <sender>": link the group's mail sender to the account (flush only: the caller
+    commits with the bookings). The label is the group's own, read from one of its waiting reads."""
+    if data.from_sender_group is None:
+        raise ReviewInvalid("Choose a sender group to link")
+    label = ""
+    for task in (await session.execute(select(AITask).where(AITask.id.in_(data.task_ids), AITask.user_id == user.id))).scalars():
+        if _in_sender_group(task, data.from_sender_group):
+            label = str(task.parsed_result["sender_group"].get("label") or "")
+            break
+    try:
+        group = sender_links.group_from_key(data.from_sender_group, label)
+        return await sender_links.make_link(session, user.id, account, sender=None, group=group)
+    except sender_links.LinkInvalid as exc:
+        raise ReviewInvalid(str(exc)) from exc
+    except sender_links.LinkConflict as exc:
+        raise ReviewConflict(str(exc)) from exc

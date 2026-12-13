@@ -37,6 +37,7 @@ from app.ai.ocr.base import OCRProvider
 from app.ai import card_statement, debit_notice, deposit_advice, reward_credit, sender_links
 from app.ai import deposits
 from app.ai import duplicates as dup
+from app.ai import order_mail
 from app.ai import reverse_link
 from app.ai import transfers
 from app.ai.parsing import ParsedTxn, day_stamp, resolve_when
@@ -663,7 +664,7 @@ async def process_task(
         # After the email's own transaction was flushed, so the receipt can match it.
         chained = await _chain_receipts(session, task, result["attachments"])
         if chained:
-            result["receipt_task_ids"] = chained
+            result["receipt_task_ids"] = [*result.get("receipt_task_ids", []), *chained]
     if is_mail_origin(task) and result.get("attachments"):
         # Names and disk paths of forwarded attachments are private; the sealed Inbox meta keeps them.
         result["attachments"] = [
@@ -932,6 +933,45 @@ class _Origin:
     content_hash: str | None
 
 
+async def _file_order_mail(
+    session: AsyncSession, task: AITask, llm: LLMProvider | None, parsed: ParsedTxn, origin: "_Origin", result: dict,
+    confidence: float, amount: Decimal, *, stored: dict | None, received_at: datetime, received_source: str, body_source: str,
+    raw_description: str, fallback_description: str,
+) -> tuple[dict, float, None] | None:
+    """An order mail (a debit that names no number and found no account) is filed as a receipt-like child task and matched
+    with the 22.19 rules (``app.ai.order_mail``). The mail itself ends as ``receipts`` work: no transaction, no Review item
+    of its own. None when it cannot be filed (the caller keeps the old ``no_account_match``)."""
+    user = (await session.execute(select(User).where(User.id == task.user_id))).scalar_one()
+    currency = parsed.currency or user.default_currency
+    moment = resolve_when(
+        parsed.date, (parsed.time, parsed.time_precision) if parsed.time is not None else None,
+        received_at, received_source, body_source,
+    )
+    if stored is not None:  # a re-check from stored fields: an imported mail keeps only its day
+        moment = _stored_moment(task, moment, received_source)
+    default_id = await _default_category_id(session, task.user_id, "expense")
+    if default_id is None:
+        return None
+    leaf_paths = await load_leaf_paths(session, task.user_id)
+    path, source = await categorize_message(
+        session, llm, task.user_id, leaf_paths, "debit", parsed.merchant, raw_description, use_llm=True, rule_text=origin.subject,
+    )
+    category_id = leaf_paths.get(path)
+    if category_id is None:
+        path, category_id, source = DEFAULT_CATEGORY_PATH, default_id, "fallback"
+    store = (parsed.merchant or fallback_description or "Order")
+    result["category_source"] = source
+    filed = await order_mail.file(
+        session, task, result, store=store, amount=amount, currency=currency, moment=moment[0], precision=moment[1],
+        rrn=parsed.rrn, category_path=path, category_id=category_id, category_source=source, confidence=confidence,
+    )
+    result.update(filed)
+    result["occurred_at"] = moment[0].isoformat()
+    result["time_precision"], result["time_source"] = moment[1], moment[2]
+    result.pop("unlinked_reason", None)
+    return result, confidence, None
+
+
 async def _book_read(
     session: AsyncSession, task: AITask, llm: LLMProvider | None, parsed: ParsedTxn, origin: "_Origin", *,
     sender_payload: dict | None = None, stored: dict | None = None,
@@ -950,13 +990,14 @@ async def _book_read(
             if stored.get(key):
                 result[key] = stored[key]
         sender = trusted.Sender(**stored["sender"]) if stored.get("sender") else None
+        group = trusted.sender_in({"sender": stored.get("sender_group")})
     else:
         sender = trusted.sender_of(task.type, sender_payload) if parsed.source == "llm" else None
         if sender is not None:
             result["sender"] = sender.as_dict()  # keyed hash and label only; learning (Review) reads it back
-        group = trusted.group_sender_of(task.type, sender_payload) if parsed.source == "llm" else None
-        if group is not None:
-            result["sender_group"] = group.as_dict()  # keyed hash and label only; Review groups model reads by it
+        group = trusted.group_sender_of(task.type, sender_payload or {})  # who it came from, for a link as well as for Review
+        if group is not None and parsed.source == "llm":
+            result["sender_group"] = group.as_dict()  # keyed hash, label and the part before the "@"; Review groups model reads by it
 
     def unlinked(reason: str) -> tuple[dict, float, None]:
         if not rematch and model_says_no and reason in ("missing_amount", "no_account_match", "ambiguous_account_match"):
@@ -1008,11 +1049,27 @@ async def _book_read(
     account, reason = await _match_account(session, task.user_id, parsed.last_four)
     via_link = False
     if account is None and not parsed.last_four:  # a number always wins; a link is for a read that has none
-        account = await sender_links.account_for(session, task.user_id, verified)
+        # A live mail needs its DKIM proof; an imported one (the owner's own mailbox export) is looked up by its From (22.21).
+        account = await sender_links.account_for(
+            session, task.user_id, verified, group, imported=task.type == "email" and task.mail_import_id is not None
+        )
         if account is not None:
             reason, via_link = None, True
             result["linked_by_sender"] = True
     if account is None:
+        reward_read = bool(result.get(reward_credit.FLAG))
+        if order_mail.is_order_read(
+            task_type=task.type, direction=parsed.type, last_four=parsed.last_four, reason=reason, model_says_no=model_says_no,
+            reward=reward_read, has_receipt_attachment=parsed.has_receipt_attachment,
+        ):
+            # An order mail names no account: it is the story of a payment some bank or wallet message reports (22.21).
+            filed = await _file_order_mail(
+                session, task, llm, parsed, origin, result, confidence, amount, stored=stored, received_at=received_at,
+                received_source=received_source, body_source=body_source, raw_description=raw_description,
+                fallback_description=fallback_description,
+            )
+            if filed is not None:
+                return filed
         return unlinked(reason)
     currency = parsed.currency or account.currency
     if currency != account.currency:
@@ -1299,13 +1356,14 @@ def candidate_from_stored(
     )
 
 
-async def rematch_task(session: AsyncSession, task: AITask) -> tuple[dict, uuid.UUID] | str | None:
+async def rematch_task(session: AsyncSession, task: AITask) -> tuple[dict, uuid.UUID | None] | str | None:
     """Book a completed SMS/email that waits in Review without an account, from its stored fields (no message text,
     no model). The same steps as a fresh read run (``_book_read``): account resolution, currency, duplicates,
     category rules, confidence and trusted-sender status, the transaction, transfers and deposits. The caller holds
     the user's duplicate lock and a savepoint, and commits.
 
-    Returns (new parsed_result, transaction id) when it was booked, the reason it still is not booked (the account
+    Returns (new parsed_result, transaction id) when it was booked ((new parsed_result, None) for an order mail that was filed
+    as a receipt and matched or waits, Phase 22.21), the reason it still is not booked (the account
     still does not resolve, or another reason applies), or None when the stored reading is not usable."""
     stored = dict(task.parsed_result or {})
     parsed = _parsed_from_stored(stored)
@@ -1319,6 +1377,11 @@ async def rematch_task(session: AsyncSession, task: AITask) -> tuple[dict, uuid.
         raw_description=parsed.merchant or "", content_hash=None,
     )
     result, _confidence, linked = await _book_read(session, task, None, parsed, origin, stored=stored)
+    if linked is None and result.get(order_mail.CHILD):
+        # An order mail (22.21): no transaction, filed as a receipt that matched, waits as a possible match or waits for its payment.
+        merged = {k: v for k, v in stored.items() if k not in ("unlinked_reason", "model_said_not_transaction")}
+        merged.update(result)
+        return merged, None
     if linked is None:
         return result.get("unlinked_reason") or "not_transaction"
     merged = {k: v for k, v in stored.items() if k not in ("unlinked_reason", "model_said_not_transaction")}

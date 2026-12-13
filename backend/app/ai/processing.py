@@ -35,6 +35,7 @@ RETRY_LIMIT = 30
 RETRY_WINDOW = timedelta(hours=1)
 RECHECK_CAP = 200
 RECHECK_BATCH = 25
+ORDER_RECHECK_CAP = 2000  # old no-number mail debits one "Check Review again" moves to the order-mail rule (22.21)
 RECHECK_REASONS = ("no_account_match", "ambiguous_account_match")
 # What a re-check may change a waiting item's reason to (a reading that lacks an amount or type stays as it is).
 RECHECK_REWRITES = (*RECHECK_REASONS, "currency_mismatch", "no_income_category")
@@ -184,6 +185,12 @@ def outcome_reason(task: AITask, outcome: str | None, accounts: frozenset = froz
         return duplicate_text(parsed["duplicate_of"])
     if parsed.get("transfer_pair") and outcome in ("transaction", "review"):
         return transfer_text(parsed["transfer_pair"])
+    order_state = parsed.get("order_state")
+    if order_state:  # an order mail names no account (22.21): it matches its payment, or waits for it
+        return {
+            "merged": "An order mail: matched to its payment automatically",
+            "possible": "An order mail: possibly the payment you made, waiting in Review for your answer",
+        }.get(order_state, "An order mail with no card or account number. It joins its payment when the bank or wallet message arrives")
     if parsed.get("possible_transfer_reason") and outcome in ("transaction", "review"):
         return f"Possibly a transfer between your own accounts; waiting in Review. {parsed.get('possible_transfer_reason') or ''}".strip()
     if outcome == "dismissed":
@@ -863,6 +870,14 @@ async def recheck_review(session: AsyncSession, user_id: uuid.UUID, last_fours: 
     that triggered it already committed and must not fail because of this."""
     try:
         parsed = AITask.parsed_result
+        # A mail debit with no number that found no account (Phase 22.21): an order mail read before order mails existed.
+        # It has its own pass (below), so a backlog of reads that still find no account never crowds it out of RECHECK_CAP.
+        order_read = and_(
+            AITask.type == "email",
+            parsed["type"].astext.is_not_distinct_from("debit"),  # never NULL: the main pass takes ``~order_read``
+            parsed["unlinked_reason"].astext.is_not_distinct_from("no_account_match"),
+            parsed["last_four"].astext.is_(None),
+        )
         eligible = [
             *review_service._unlinked_where(user_id),
             AITask.type.in_(("sms", "email")),
@@ -871,6 +886,7 @@ async def recheck_review(session: AsyncSession, user_id: uuid.UUID, last_fours: 
             # a number to look up, or a verified sender a link may now name (Phase 22.16)
             or_(parsed["last_four"].astext.is_not(None), parsed.has_key("verified_sender")),
             ~or_(*(parsed.has_key(k) for k in (*_CHAINED_KEYS, "duplicate_of"))),
+            ~order_read,
         ]
         if last_fours is not None:
             if not last_fours:
@@ -883,11 +899,43 @@ async def recheck_review(session: AsyncSession, user_id: uuid.UUID, last_fours: 
         booked = 0
         for at in range(0, len(ids), RECHECK_BATCH):
             booked += await _recheck_batch(session, user_id, ids[at : at + RECHECK_BATCH], eligible)
+        if last_fours is None:
+            booked += await _recheck_order_reads(session, user_id, order_read)
         return booked
     except Exception:  # noqa: BLE001 - a recheck is a convenience
         logger.warning("recheck of Review items failed", exc_info=True)
         await session.rollback()
         return 0
+
+
+async def _recheck_order_reads(session: AsyncSession, user_id: uuid.UUID, order_read) -> int:
+    """The one-off of Phase 22.21, run by "Check Review again": old no-number mail debits in Needs account go through the
+    order-mail rule (matched to their payment, a possible match, or waiting for it). Walked newest first by keyset, so a
+    read that stays where it was is passed over, never picked again in this run; ORDER_RECHECK_CAP reads per click at
+    most, RECHECK_BATCH per database transaction. Each one filed leaves the set, so the next click goes on from there."""
+    parsed = AITask.parsed_result
+    eligible = [
+        *review_service._unlinked_where(user_id),
+        AITask.matched_transaction_id.is_(None),
+        order_read,
+        ~or_(*(parsed.has_key(k) for k in (*_CHAINED_KEYS, "duplicate_of"))),
+    ]
+    booked = seen = 0
+    after: tuple | None = None
+    while seen < ORDER_RECHECK_CAP:
+        query = select(AITask.id, AITask.created_at).where(*eligible)
+        if after is not None:
+            query = query.where(or_(AITask.created_at < after[0], and_(AITask.created_at == after[0], AITask.id > after[1])))
+        rows = (
+            await session.execute(query.order_by(AITask.created_at.desc(), AITask.id).limit(min(RECHECK_BATCH, ORDER_RECHECK_CAP - seen)))
+        ).all()
+        await session.commit()
+        if not rows:
+            break
+        seen += len(rows)
+        after = (rows[-1][1], rows[-1][0])
+        booked += await _recheck_batch(session, user_id, [r[0] for r in rows], eligible)
+    return booked
 
 
 async def _recheck_batch(session: AsyncSession, user_id: uuid.UUID, ids: list[uuid.UUID], eligible: list) -> int:
@@ -912,6 +960,125 @@ async def _recheck_batch(session: AsyncSession, user_id: uuid.UUID, ids: list[uu
                 logger.warning("recheck of one Review item failed (%s)", exc.__class__.__name__)
                 continue
             booked += isinstance(outcome, tuple)
+        await session.commit()
+    except BaseException:
+        await session.rollback()
+        raise
+    return booked
+
+
+SENDER_CAP = 5000  # reads one new link books in one go, taken in parts of SENDER_PART
+SENDER_PART = 500
+
+
+class _NotReleased(Exception):
+    """An order mail that did not book after its sender was linked: its savepoint is undone, it waits as it was."""
+
+
+async def recheck_sender(session: AsyncSession, user_id: uuid.UUID, link) -> int:
+    """A sender was just linked to an account (Phase 22.21): the reads that wait for it book to that account through the
+    normal path (duplicate check, ``linked_twin``, receipts). Those are the mail and SMS in Needs account and the order mails
+    that wait for their payment (the mail is read again, with its waiting receipt set aside), whose sender key the link
+    holds and that carry no number (a number always wins). Bounded: SENDER_CAP reads, in parts of SENDER_PART, newest first.
+    Returns how many were booked. Never raises: the link already committed and must not fail because of this."""
+    parsed = AITask.parsed_result
+    mail_keys = []
+    if link.group_hash:
+        # the group key applies to imported mail and to live mail that carries its DKIM proof, never to an unsigned live one
+        mail_keys.append(
+            and_(
+                parsed["sender_group"]["hash"].astext == link.group_hash,
+                or_(AITask.mail_import_id.is_not(None), parsed.has_key("verified_sender")),
+            )
+        )
+    if link.sender_hash:
+        mail_keys.append(and_(parsed["verified_sender"]["kind"].astext == link.kind, parsed["verified_sender"]["hash"].astext == link.sender_hash))
+    if not mail_keys:
+        return 0
+    try:
+        waiting = [
+            *review_service._unlinked_where(user_id),
+            AITask.type.in_(("sms", "email")),
+            AITask.matched_transaction_id.is_(None),
+            parsed["unlinked_reason"].astext == "no_account_match",
+            parsed["last_four"].astext.is_(None),
+            or_(*mail_keys),
+            ~or_(*(parsed.has_key(k) for k in (*_CHAINED_KEYS, "duplicate_of"))),
+        ]
+        orders = [
+            AITask.user_id == user_id,
+            AITask.type == "receipt",
+            AITask.status == "completed",
+            AITask.matched_transaction_id.is_(None),
+            AITask.linked_transaction_id.is_(None),
+            parsed["order_mail"].astext == "true",
+            parsed["unlinked_reason"].astext == "awaiting_payment",
+            parsed["dismissed"].astext.is_(None),
+            or_(*mail_keys),
+        ]
+        mail_ids = (
+            await session.execute(select(AITask.id).where(*waiting).order_by(AITask.created_at.desc(), AITask.id).limit(SENDER_CAP))
+        ).scalars().all()
+        order_ids = (
+            await session.execute(select(AITask.id).where(*orders).order_by(AITask.created_at.desc(), AITask.id).limit(SENDER_CAP))
+        ).scalars().all()
+        await session.commit()
+        booked = 0
+        for at in range(0, len(mail_ids), SENDER_PART):
+            for start in range(at, min(at + SENDER_PART, len(mail_ids)), RECHECK_BATCH):
+                booked += await _recheck_batch(session, user_id, mail_ids[start : min(start + RECHECK_BATCH, at + SENDER_PART)], waiting)
+        for at in range(0, len(order_ids), SENDER_PART):
+            for start in range(at, min(at + SENDER_PART, len(order_ids)), RECHECK_BATCH):
+                booked += await _release_orders(session, user_id, order_ids[start : min(start + RECHECK_BATCH, at + SENDER_PART)], orders)
+        return booked
+    except Exception as exc:  # noqa: BLE001 - a recheck is a convenience
+        logger.warning("recheck of a linked sender failed (%s)", exc.__class__.__name__)  # a DB error's text carries row values
+        await session.rollback()
+        return 0
+
+
+async def _release_orders(session: AsyncSession, user_id: uuid.UUID, ids: list[uuid.UUID], eligible: list) -> int:
+    """Order mails waiting for their payment, whose sender is now linked to an account: each one's waiting receipt is set
+    aside and its mail is read again from the stored fields, so it books as a mail of that account."""
+    booked = 0
+    try:
+        await dup.lock_user(session, user_id)
+        children = (
+            await session.execute(
+                select(AITask).where(AITask.id.in_(ids), *eligible).order_by(AITask.created_at.desc(), AITask.id)
+                .with_for_update(skip_locked=True).execution_options(populate_existing=True)
+            )
+        ).scalars().all()
+        for child in children:
+            try:
+                async with session.begin_nested():
+                    parent_id = uuid.UUID(str((child.parsed_result or {}).get("parent_task_id")))
+                    parent = (
+                        await session.execute(
+                            select(AITask).where(AITask.id == parent_id, AITask.user_id == user_id)
+                            .with_for_update(skip_locked=True).execution_options(populate_existing=True)
+                        )
+                    ).scalar_one_or_none()
+                    if parent is None or parent.type != "email" or parent.status != "completed" or parent.linked_transaction_id is not None:
+                        raise _NotReleased
+                    stored = {
+                        k: v for k, v in (parent.parsed_result or {}).items()
+                        if k not in ("receipt_task_ids", "order_receipt_id", "order_state")
+                    }
+                    stored["unlinked_reason"] = "no_account_match"
+                    parent.parsed_result = stored
+                    await session.delete(child)
+                    await session.flush()
+                    outcome = await service.rematch_task(session, parent)
+                    if not isinstance(outcome, tuple) or outcome[1] is None:  # not booked to the account: it waits as it was
+                        raise _NotReleased
+                    parent.parsed_result, parent.linked_transaction_id = outcome
+                    booked += 1
+            except _NotReleased:
+                continue
+            except Exception as exc:  # noqa: BLE001 - logged without any message content
+                logger.warning("release of one order mail failed (%s)", exc.__class__.__name__)
+                continue
         await session.commit()
     except BaseException:
         await session.rollback()

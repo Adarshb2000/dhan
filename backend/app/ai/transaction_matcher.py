@@ -346,6 +346,7 @@ async def merge_receipt_into(
     await session.refresh(target, with_for_update=True)
     if target.user_id != task.user_id or target.type != "expense" or target.status == "discarded":
         raise MergeConflict("Target is not a mergeable expense")
+    edited = target.updated_at > target.created_at  # read now: a flush below expires the server-set updated_at
     has_splits = (await session.execute(select(exists().where(Split.transaction_id == target.id)))).scalar_one()
     if has_splits:
         raise MergeConflict("Transaction has splits and cannot be merged")
@@ -426,11 +427,24 @@ async def merge_receipt_into(
         session.add(row)
         added.append(row)
     target.category_source = "receipt"  # the receipt's own items now decide the categories
+    renamed: dict = {}
+    if parsed.get("order_mail") and parsed.get("store_name"):
+        # An order mail names the merchant (Phase 22.21): it replaces the bank's words ("UPI-..." or a VPA) but never a
+        # description the owner wrote. Undo gives the old words back while nobody has changed them since.
+        from app.ai import order_mail  # noqa: PLC0415 - it imports this module
+
+        store = str(parsed["store_name"])[:500]
+        if target.description != store and order_mail.describes_bank_words(
+            target, await order_mail.source_merchant_known(session, target), edited=edited
+        ):
+            renamed = {"previous_description": target.description, "description_after": store}
+            target.description = store
     if auto:
         target.status = "confirmed"
     await session.flush()
 
     record = {
+        **renamed,
         "merged": True,
         "auto": auto,
         "merged_at": _iso_now(),
@@ -606,6 +620,8 @@ async def unmerge_receipt(session: AsyncSession, task: AITask) -> Transaction:
         )
     target.status = record["previous_status"]
     target.category_source = record.get("previous_category_source")
+    if "previous_description" in record and target.description == record.get("description_after"):
+        target.description = record["previous_description"]  # an order mail renamed it; nobody changed it since
     restored = None
     if record.get("reverse") and record.get("own_snapshot"):
         restored = await _restore_own_transaction(session, task, record["own_snapshot"])

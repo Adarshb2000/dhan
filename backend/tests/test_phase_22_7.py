@@ -394,8 +394,8 @@ async def test_a_phone_number_is_never_a_group_or_stored(client, maker, user_aut
 async def test_stored_group_has_only_a_hash_and_a_label(client, maker, user_auth, acct):
     task_id = await send_mail(maker, user_auth, 0, dkim=False)
     stored = (await task_of(maker, task_id)).parsed_result["sender_group"]
-    assert set(stored) == {"kind", "hash", "label"} and stored["label"] == "bank.example"
-    assert "alerts" not in str(stored).lower()
+    assert set(stored) == {"kind", "hash", "label", "local"} and stored["label"] == "bank.example"
+    assert stored["local"] == "alerts" and "@" not in str(stored)  # 22.21: the part before the "@" tells two senders of one domain apart
     assert "sender" not in (await task_of(maker, task_id)).parsed_result  # unsigned mail: never a trust key
 
 

@@ -4,7 +4,7 @@ import uuid
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.accounts import service
@@ -191,10 +191,12 @@ class SenderOut(BaseModel):
     id: uuid.UUID
     kind: str
     label: str
+    booked: int = 0  # the waiting reads this link booked when it was added (22.21)
 
 
 class SenderLinkIn(BaseModel):
-    task_id: uuid.UUID  # the Review item whose verified sender is linked
+    task_id: uuid.UUID | None = None  # the Review item whose verified sender is linked, or
+    address: str | None = Field(default=None, max_length=320)  # a mail address typed on the account page
 
 
 _LINK_STATUS = {
@@ -225,10 +227,20 @@ async def add_sender(
     current_user: User = Depends(get_active_user),
     session: AsyncSession = Depends(get_db),
 ):
+    if (data.task_id is None) == (data.address is None):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Give a Review item or a mail address")
     try:
-        return await sender_links.add_link(session, current_user.id, account_id, data.task_id)
+        if data.task_id is not None:
+            link = await sender_links.add_link(session, current_user.id, account_id, data.task_id)
+        else:
+            link = await sender_links.add_address(session, current_user.id, account_id, data.address)
     except sender_links.LinkError as exc:
         raise _link_error(exc) from exc
+    from app.ai.processing import recheck_sender  # noqa: PLC0415 - ai.processing imports review, which imports accounts
+
+    out = SenderOut(id=link.id, kind=link.kind, label=link.label)
+    out.booked = await recheck_sender(session, current_user.id, link)
+    return out
 
 
 @router.delete("/{account_id}/senders/{link_id}", status_code=status.HTTP_204_NO_CONTENT)

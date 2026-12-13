@@ -172,9 +172,11 @@ export async function undismissMany(items) {
 
 // Phase 22.18: book many "Needs account" texts and mails to one account. `group` (a sender group key) says the owner
 // confirmed that this sender's messages belong to the account. The result counts booked, flagged and failed.
-export async function assignMany(accountId, taskIds, group = null) {
+// `alwaysUse` (Phase 22.21) also links that group's mail sender to the account, so later mail from it books by itself.
+export async function assignMany(accountId, taskIds, group = null, alwaysUse = false) {
   const body = { account_id: accountId, task_ids: taskIds }
   if (group) body.from_sender_group = group
+  if (group && alwaysUse) body.always_use = true
   const { data } = await api.post('/review/assign-many', body)
   return data
 }

@@ -7,7 +7,7 @@ import ReviewEditForm from './ReviewEditForm.jsx'
 import DepositReview from './DepositReview.jsx'
 import ReviewSource from './ReviewSource.jsx'
 
-const SOURCE_LABEL = { sms: 'SMS', email: 'Email', receipt: 'Receipt', statement: 'Statement' }
+const SOURCE_LABEL = { sms: 'SMS', email: 'Email', receipt: 'Receipt', order_mail: 'Order mail', statement: 'Statement' }
 
 export function confidenceBand(confidence) {
   // No confidence at all (a manual or statement row) is not "0%": show no badge.
@@ -40,7 +40,7 @@ function MatchGap({ item }) {
   const parts = []
   if (cents > 0) {
     parts.push(
-      `Receipt ${formatMoney(item.amount, item.currency)} · paid ${formatMoney(tx.total_amount, tx.currency)} · ${formatMoney(
+      `${item.parsed?.order_mail ? 'Order' : 'Receipt'} ${formatMoney(item.amount, item.currency)} · paid ${formatMoney(tx.total_amount, tx.currency)} · ${formatMoney(
         cents / 100,
         tx.currency,
       )} ${diff > 0 ? 'more' : 'less'}`,
@@ -223,7 +223,7 @@ export default function ReviewCard({ item, accounts, categories, tags, error: se
   return (
     <article className="review-card glass animate-fade-in">
       <div className="review-card__head">
-        <SourceBadge source={item.source} />
+        <SourceBadge source={item.parsed?.order_mail ? 'order_mail' : item.source} />
         <Confidence confidence={item.confidence} />
         {item.kind === 'unlinked' && item.reason && (
           <span className="review-card__notice">
@@ -233,7 +233,9 @@ export default function ReviewCard({ item, accounts, categories, tags, error: se
                 ? 'Investment document'
                 : item.reason === 'possible_duplicate'
                   ? 'Possible duplicate'
-                  : 'Needs an account'}
+                  : item.reason === 'awaiting_payment'
+                    ? 'Waiting for its payment'
+                    : 'Needs an account'}
           </span>
         )}
       </div>
@@ -485,7 +487,7 @@ export default function ReviewCard({ item, accounts, categories, tags, error: se
           )}
           {item.kind === 'unlinked' && !linksToPortfolio && (
             <button type="button" className="btn btn-primary" disabled={busy} onClick={() => setMode('create')}>
-              {item.reason === 'possible_duplicate' ? 'Different, add it' : 'Create'}
+              {item.reason === 'possible_duplicate' ? 'Different, add it' : item.reason === 'awaiting_payment' ? 'Book it on an account…' : 'Create'}
             </button>
           )}
           {item.kind !== 'transaction' && item.kind !== 'possible_duplicate' && item.kind !== 'possible_transfer' && item.kind !== 'fixed_deposit' && (

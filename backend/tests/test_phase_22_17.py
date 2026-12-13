@@ -235,9 +235,8 @@ async def test_a_waiting_reward_mail_stays_a_credit_when_the_link_is_made_later(
     task = await task_of(maker, tid)
     assert task.linked_transaction_id is None and task.parsed_result["unlinked_reason"] == "no_account_match"
     assert task.parsed_result["type"] == "credit" and task.parsed_result["reward_credit"] is True  # stored for the re-check
-    await link(client, user_auth, wallet, tid)
-    resp = await client.post("/review/recheck", headers=H(user_auth))
-    assert resp.status_code == 200 and resp.json()["matched"] == 1
+    made = await link(client, user_auth, wallet, tid)
+    assert made["booked"] == 1  # 22.21: adding the link books the waiting read at once
     (tx,) = [t for t in await txs(maker) if t.ai_task_id == tid]
     assert tx.type == "income" and tx.destination_account_id == uuid.UUID(wallet["id"]) and tx.category_source == "rule"
     assert [c.category_id for c in await components(maker, tx.id)] == [await reward_leaf(maker, uid(user_auth))]

@@ -1,4 +1,4 @@
-"""Phase 22.16 browser checks: the account form's linked senders and the Review "Always use" offer, at 390 and 1280.
+"""Phase 22.16 browser checks: the account page's linked senders and the Review "Always use" offer, at 390 and 1280.
 
 Run from the repo root:
 
@@ -111,16 +111,14 @@ def run(p, width, height, tag, results):
     def no_overflow():
         return not page.evaluate('document.documentElement.scrollWidth > document.documentElement.clientWidth')
 
-    # the account form lists the linked senders and removes one
+    # the account page lists the linked senders (Mail senders panel, 22.21) and removes one
     page.goto(URL + f'/accounts/{WALLET}')
-    page.wait_for_selector('button:has-text("Edit")')
-    page.get_by_role('button', name='Edit', exact=True).click()
-    page.wait_for_selector('#account-senders')
+    page.wait_for_selector('#account-senders .chip')
     chips = [re.sub(r'\s+', ' ', t).strip() for t in page.locator('#account-senders .chip').all_inner_texts()]
-    check(len(chips) == 2 and chips[0].startswith('Mail · wallet-pay.example') and chips[1].startswith('Text · PAYWLT'), f'{tag}: form lists linked senders {chips}')
+    check(len(chips) == 2 and chips[0].startswith('Mail · wallet-pay.example') and chips[1].startswith('Text · PAYWLT'), f'{tag}: the account page lists linked senders {chips}')
     page.wait_for_timeout(400)
     page.screenshot(path=str(OUT / f'sender-links-form-{tag}.png'))
-    check(no_overflow(), f'{tag}: account form has no horizontal overflow')
+    check(no_overflow(), f'{tag}: account page has no horizontal overflow')
     page.get_by_role('button', name='Remove sender PAYWLT').click()
     page.wait_for_timeout(300)
     check(page.locator('#account-senders .chip').count() == 1 and ('DELETE', f'/accounts/{WALLET}/senders/{tid(71)}') in calls,

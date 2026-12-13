@@ -10,6 +10,9 @@ export default function AutoMergedCard({ item, onUndo, onViewReceipt }) {
   const [error, setError] = useState('')
   const tx = item.transaction
   const receipt = item.receipt
+  // An order mail (Phase 22.21) has no file: the mail itself is the source, opened from the Source line.
+  const orderMail = Boolean(receipt.order_mail)
+  const noun = orderMail ? 'Order mail' : 'Receipt'
 
   async function undo() {
     setBusy(true)
@@ -26,7 +29,7 @@ export default function AutoMergedCard({ item, onUndo, onViewReceipt }) {
   return (
     <article className="review-card glass animate-fade-in">
       <div className="review-card__head">
-        <span className="review-badge-source">Receipt</span>
+        <span className="review-badge-source">{noun}</span>
         <span className="review-card__notice">Auto-merged {item.merged_at ? formatDate(item.merged_at) : ''}</span>
       </div>
       <div className="review-card__target">
@@ -38,10 +41,13 @@ export default function AutoMergedCard({ item, onUndo, onViewReceipt }) {
         )}
       </div>
       <div className="review-card__target">
-        <strong>Receipt: {receipt.store_name || receipt.filename || 'Receipt'}</strong>
+        <strong>
+          {noun}: {receipt.store_name || receipt.filename || noun}
+        </strong>
         <span>
           {receipt.total_amount != null ? formatMoney(receipt.total_amount, receipt.currency || tx?.currency) : '—'}
-          {receipt.date ? ` · ${formatDate(receipt.date)}` : ''} · {(receipt.items || []).length} items
+          {receipt.date ? ` · ${formatDate(receipt.date)}` : ''}
+          {orderMail ? '' : ` · ${(receipt.items || []).length} items`}
         </span>
       </div>
       <ReviewSource origin={item.origin} title={receipt.store_name || receipt.filename} />
@@ -51,9 +57,12 @@ export default function AutoMergedCard({ item, onUndo, onViewReceipt }) {
         </div>
       )}
       <div className="review-card__actions">
-        <button type="button" className="btn btn-secondary" onClick={() => onViewReceipt(item.task_id, tx)}>
-          View receipt
-        </button>
+        {/* An order mail has no file to view: "Open the mail" is on its Source line above. */}
+        {!orderMail && (
+          <button type="button" className="btn btn-secondary" onClick={() => onViewReceipt(item.task_id, tx)}>
+            View receipt
+          </button>
+        )}
         {tx && (
           <button type="button" className="btn btn-secondary" onClick={() => setConfirming(true)}>
             Undo merge
@@ -63,8 +72,9 @@ export default function AutoMergedCard({ item, onUndo, onViewReceipt }) {
       {confirming && (
         <Modal title="Undo merge?" onClose={() => !busy && setConfirming(false)}>
           <p>
-            The transaction goes back to the line items and status it had before the receipt was merged. The
-            receipt returns to the review queue.
+            {orderMail
+              ? 'The transaction goes back to the description, line items and status it had before the order mail was merged. The order mail waits for its payment again.'
+              : 'The transaction goes back to the line items and status it had before the receipt was merged. The receipt returns to the review queue.'}
           </p>
           {error && <div className="form-error">{error}</div>}
           <div className="modal__actions">

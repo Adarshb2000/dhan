@@ -15,7 +15,9 @@ import LockedDocuments from '../components/review/LockedDocuments.jsx'
 import ReceiptViewer from '../components/review/ReceiptViewer.jsx'
 import ReviewCard from '../components/review/ReviewCard.jsx'
 import ReviewRow, { SelectBox, isBulkItem } from '../components/review/ReviewRow.jsx'
-import ReviewSection, { groupLoose, sectionOf } from '../components/review/ReviewSection.jsx'
+import ReviewSection, { WAITING_SECTION, groupLoose, sectionOf } from '../components/review/ReviewSection.jsx'
+import PaymentWaiting from '../components/review/PaymentWaiting.jsx'
+import { buildGroups } from '../components/review/senderGroups.js'
 import StatementGroup from '../components/review/StatementGroup.jsx'
 import EmptyState from '../components/ui/EmptyState.jsx'
 import SegmentedControl from '../components/ui/SegmentedControl.jsx'
@@ -79,9 +81,10 @@ function storedSections() {
 const FOCUS_MS = 3000
 const ASSIGN_MAX = 500 // the server's limit per assign-many call
 
-// A text or mail that found no account: the only kind "Assign to account" takes (Phase 22.18).
+// A text or mail that found no account: the only kind "Assign to account" takes (Phase 22.18). An order mail waiting for
+// its payment (a receipt-like item, Phase 22.21) takes it too: the owner may book it on an account after all.
 function needsAccount(item) {
-  return item.kind === 'unlinked' && (item.source === 'sms' || item.source === 'email')
+  return item.kind === 'unlinked' && (item.source === 'sms' || item.source === 'email' || item.reason === 'awaiting_payment')
 }
 
 function keyOf(item) {
@@ -275,11 +278,12 @@ export default function Review() {
   }, [pending, shownIds, groupedIds, everyCard])
 
   const sections = useMemo(() => groupLoose(loose), [loose])
-  const isOpen = useCallback((id) => sectionsOpen[id] !== false, [sectionsOpen])
+  // Every section starts open except "Waiting for their payment": nothing there needs the owner yet (Phase 22.21).
+  const isOpen = useCallback((id) => (id === WAITING_SECTION ? sectionsOpen[id] === true : sectionsOpen[id] !== false), [sectionsOpen])
 
   const setSectionOpen = useCallback((id, open) => {
     setSectionsOpen((prev) => {
-      if ((prev[id] !== false) === open) return prev
+      if ((id === WAITING_SECTION ? prev[id] === true : prev[id] !== false) === open) return prev
       const next = { ...prev, [id]: open }
       try {
         localStorage.setItem(SECTIONS_KEY, JSON.stringify(next))
@@ -461,19 +465,10 @@ export default function Review() {
 
   // Phase 22.18: texts and mails that wait for an account, and the sender groups they make.
   const selectedNeedsAccount = useMemo(() => selectedItems.filter(needsAccount), [selectedItems])
-  const waitingGroups = useMemo(() => {
-    const byKey = new Map()
-    for (const item of pending || []) {
-      const ref = needsAccount(item) ? item.parsed?.sender_group : null
-      if (!ref?.hash) continue
-      const key = `${ref.kind}:${ref.hash}`
-      if (!byKey.has(key)) byKey.set(key, { key, kind: ref.kind, label: ref.label || 'Sender', count: 0, ids: [] })
-      const group = byKey.get(key)
-      group.count += 1
-      group.ids.push(item.id)
-    }
-    return [...byKey.values()].sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
-  }, [pending])
+  const waitingGroups = useMemo(() => buildGroups((pending || []).filter((i) => needsAccount(i) && i.reason !== 'awaiting_payment')), [pending])
+  // Phase 22.21: order mails that wait for their payment, by sender (their own section, closed until opened).
+  const paymentGroups = useMemo(() => buildGroups((pending || []).filter((i) => i.reason === 'awaiting_payment')), [pending])
+  const [confirmDismissGroup, setConfirmDismissGroup] = useState(null)
 
   // Phase 22.19: possible matches with ONE candidate and no splits can be merged together; a tie needs a choice.
   const mergeable = useMemo(
@@ -511,25 +506,28 @@ export default function Review() {
     }
   }
 
-  async function assignToAccount(accountId) {
+  async function assignToAccount(accountId, alwaysUse = false) {
     const { ids, group } = assignTarget
     setBulkBusy(true)
     try {
       // The server takes at most 500 at a time: a big sender group (months of imported mail) goes in turns.
-      const result = { booked: 0, flagged: 0, failed: [], booked_ids: [], account_name: '' }
+      const result = { booked: 0, flagged: 0, failed: [], booked_ids: [], account_name: '', linked: false, linked_booked: 0 }
       for (let start = 0; start < ids.length; start += ASSIGN_MAX) {
-        const part = await reviewApi.assignMany(accountId, ids.slice(start, start + ASSIGN_MAX), group)
+        const part = await reviewApi.assignMany(accountId, ids.slice(start, start + ASSIGN_MAX), group, alwaysUse)
         result.booked += part.booked
         result.flagged += part.flagged
         result.failed.push(...part.failed)
         result.booked_ids.push(...part.booked_ids)
         result.account_name = part.account_name
+        result.linked = result.linked || part.linked_sender
+        result.linked_booked += part.linked_booked
       }
       setAssignTarget(null)
       const done = new Set(result.booked_ids)
       setSelected((prev) => new Set([...prev].filter((k) => !done.has(k.split(':')[1]))))
       haptic()
       const parts = [`${result.booked} booked to ${result.account_name}`]
+      if (result.linked) parts.push(`mail from ${assignTarget.linkLabel} now goes to ${result.account_name}${result.linked_booked > 0 ? ` (${result.linked_booked} more booked)` : ''}`)
       if (result.flagged > 0) parts.push(`${result.flagged} may be duplicates`)
       if (result.failed.length > 0) parts.push(`${result.failed.length} failed`)
       const message = parts.join(' · ')
@@ -578,6 +576,26 @@ export default function Review() {
     },
     [toast, loadPending, refresh],
   )
+
+  // Dismiss every order mail of one sender that waits for its payment (confirmed first; the server dismisses what it can).
+  async function dismissGroup(group) {
+    setBulkBusy(true)
+    try {
+      const { dismissed, skipped } = await reviewApi.dismissMany(group.ids.map((id) => ({ kind: 'unlinked', id })))
+      const gone = new Set(dismissed.map((d) => `${d.kind}:${d.id}`))
+      setPending((list) => (list || []).filter((i) => !gone.has(keyOf(i))))
+      setConfirmDismissGroup(null)
+      haptic()
+      toast.success(`${dismissed.length} dismissed${skipped.length ? `, ${skipped.length} skipped` : ''}`)
+      refresh()
+    } catch (err) {
+      setConfirmDismissGroup(null)
+      toast.fromError(err, 'Could not dismiss these.')
+      loadPending()
+    } finally {
+      setBulkBusy(false)
+    }
+  }
 
   async function dismissSelected() {
     const batch = selectedItems
@@ -697,11 +715,13 @@ export default function Review() {
             everyCard={everyCard}
             onEveryCard={setEveryCard}
             waiting={waitingGroups}
-            onAssign={(group) => setAssignTarget({ ids: group.ids, group: group.key, title: `Assign ${group.count} from ${group.label}` })}
+            onAssign={(group) => setAssignTarget({ ids: group.ids, group: group.key, title: `Assign ${group.count} from ${group.label}`, linkLabel: group.kind === 'mail' ? group.label : null })}
           />
           {pending && pending.some((i) => i.kind === 'unlinked') && (
             <div className="review-recheck">
-              <p className="review-recheck__hint">Items with no account are matched again when you add an account number.</p>
+              <p className="review-recheck__hint">
+                Items with no account are matched again when you add an account number. Check again to match order mails with their payments.
+              </p>
               <button type="button" className="btn btn-secondary" disabled={rechecking} onClick={recheck}>
                 {rechecking ? 'Checking...' : 'Check Review again'}
               </button>
@@ -795,6 +815,16 @@ export default function Review() {
                     ) : null
                   }
                 >
+                  {section.id === WAITING_SECTION && (
+                    <PaymentWaiting
+                      groups={paymentGroups}
+                      busy={bulkBusy}
+                      onAssign={(group) =>
+                        setAssignTarget({ ids: group.ids, group: group.key, title: `Book ${group.count} from ${group.label}`, linkLabel: group.kind === 'mail' ? group.label : null })
+                      }
+                      onDismiss={setConfirmDismissGroup}
+                    />
+                  )}
                   {section.items.map((item) => renderItem(item))}
                 </ReviewSection>
               )
@@ -910,12 +940,27 @@ export default function Review() {
         </Modal>
       )}
 
+      {confirmDismissGroup && (
+        <Modal title={`Dismiss ${confirmDismissGroup.count} ${confirmDismissGroup.count === 1 ? 'order' : 'orders'}?`} onClose={() => (bulkBusy ? null : setConfirmDismissGroup(null))}>
+          <p>These order mails from {confirmDismissGroup.label} will not join a payment. This cannot be undone.</p>
+          <div style={{ display: 'flex', gap: 'var(--space-3)', marginTop: 'var(--space-4)' }}>
+            <button type="button" className="btn btn-secondary btn-block" disabled={bulkBusy} onClick={() => setConfirmDismissGroup(null)}>
+              Cancel
+            </button>
+            <button type="button" className="btn btn-danger btn-block" disabled={bulkBusy} onClick={() => dismissGroup(confirmDismissGroup)}>
+              {bulkBusy ? 'Dismissing…' : 'Dismiss'}
+            </button>
+          </div>
+        </Modal>
+      )}
+
       {assignTarget && (
         <AssignAccountModal
           title={assignTarget.title}
           count={assignTarget.ids.length}
           accounts={accounts}
           busy={bulkBusy}
+          linkLabel={assignTarget.linkLabel || null}
           onConfirm={assignToAccount}
           onClose={() => setAssignTarget(null)}
         />

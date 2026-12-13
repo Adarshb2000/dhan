@@ -6,10 +6,14 @@ export const SECTIONS = [
   { id: 'potential_match', label: 'Possible matches' },
   { id: 'fixed_deposit', label: 'Fixed deposits' },
   { id: 'transaction', label: 'New' },
+  // An order mail whose payment has not arrived (Phase 22.21): listed apart, closed until opened, never counted.
+  { id: 'awaiting_payment', label: 'Waiting for their payment' },
 ]
 export const OTHER = { id: 'other', label: 'Other' }
+export const WAITING_SECTION = 'awaiting_payment'
 
 export function sectionOf(item) {
+  if (item.kind === 'unlinked' && item.reason === 'awaiting_payment') return WAITING_SECTION
   return (SECTIONS.find((s) => s.id === item.kind) || OTHER).id
 }
 

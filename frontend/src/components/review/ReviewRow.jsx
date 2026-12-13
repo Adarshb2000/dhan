@@ -73,7 +73,7 @@ export default function ReviewRow({ item, currency, selected, onToggle, reveal =
           </span>
         </button>
         <div className="review-row__facts">
-          <span className="review-badge-source">{KIND_LABEL[item.kind] || item.kind}</span>
+          <span className="review-badge-source">{item.reason === 'awaiting_payment' ? 'Waiting for payment' : KIND_LABEL[item.kind] || item.kind}</span>
           <Confidence confidence={item.confidence} />
           <span>{item.date ? formatDate(item.date) : 'No date'}</span>
           <span>{item.account_name || 'No account'}</span>

@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai import duplicates as dup
 from app.ai import receipt_evidence
+from app.ai import reverse_link
 from app.ai import transaction_matcher as matcher
 from app.ai.categorizer import DEFAULT_CATEGORY_PATH
 from app.review import sources
@@ -272,13 +273,19 @@ async def different(session: AsyncSession, user_id: uuid.UUID, tx_id: uuid.UUID)
         await _remember_pair(session, user_id, mine.id, other.id)
         await _clear_flag(ev)
         await _set_status(session, mine, "confirmed")
+        task_id = mine.ai_task_id  # read first: a rolled-back savepoint in link_receipts expires loaded objects
         if mine.ai_source == "receipt":
             await _compare_with_bank(session, user_id, mine)
+        else:
+            # A debit held back as a possible duplicate never met the receipts and order mails waiting for it (Phases
+            # 22.19, 22.21): now that it is its own purchase, they may link to it.
+            await session.flush()
+            await reverse_link.link_receipts(session, mine)
         await session.commit()
     except BaseException:
         await session.rollback()
         raise
-    return schemas.ActionResult(task_id=mine.ai_task_id, transaction=await _summary_of(session, mine))
+    return schemas.ActionResult(task_id=task_id, transaction=await _summary_of(session, mine))
 
 
 async def not_a_purchase(session: AsyncSession, user_id: uuid.UUID, tx_id: uuid.UUID) -> schemas.ActionResult:
@@ -592,8 +599,12 @@ async def undo(session: AsyncSession, user_id: uuid.UUID, evidence_id: uuid.UUID
                 parsed = dict(task.parsed_result or {})
                 parsed["duplicate_undone"] = True
                 task.parsed_result = parsed
+        task_id = ev.task_id  # read first: a rolled-back savepoint in link_receipts expires loaded objects
+        # The restored debit is its own purchase again: a receipt or order mail waiting for it may link to it (22.19, 22.21).
+        await session.flush()
+        await reverse_link.link_receipts(session, restored)
         await session.commit()
     except BaseException:
         await session.rollback()
         raise
-    return schemas.ActionResult(task_id=ev.task_id, transaction=await _summary_of(session, restored))
+    return schemas.ActionResult(task_id=task_id, transaction=await _summary_of(session, restored))

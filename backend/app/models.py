@@ -939,7 +939,9 @@ class AccountSender(Base):
     __tablename__ = "account_senders"
     __table_args__ = (
         UniqueConstraint("user_id", "kind", "sender_hash", name="uq_account_senders_sender"),
+        UniqueConstraint("user_id", "group_hash", name="uq_account_senders_group"),
         CheckConstraint("kind IN ('sms', 'mail')", name="ck_account_senders_kind"),
+        CheckConstraint("sender_hash IS NOT NULL OR group_hash IS NOT NULL", name="ck_account_senders_key"),
         Index("ix_account_senders_user_id", "user_id"),
         Index("ix_account_senders_account_id", "account_id"),
     )
@@ -948,6 +950,9 @@ class AccountSender(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     account_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("accounts.id", ondelete="CASCADE"), nullable=False)
     kind: Mapped[str] = mapped_column(String(4), nullable=False)
-    sender_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    # The DKIM-verified key (22.16) or the SMS sender key; None for a link made from a Review group.
+    sender_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # The Review group key of a mail address (22.21): every read of that sender carries it, signed or imported.
+    group_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     label: Mapped[str] = mapped_column(String(100), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)

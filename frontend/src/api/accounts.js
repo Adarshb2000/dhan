@@ -46,6 +46,12 @@ export async function addSender(accountId, taskId) {
   return data
 }
 
+// Link a mail address typed by the owner (Phase 22.21). The answer says how many waiting items the new link booked.
+export async function addSenderAddress(accountId, address) {
+  const { data } = await api.post(`/accounts/${accountId}/senders`, { address })
+  return data
+}
+
 export async function removeSender(accountId, linkId) {
   await api.delete(`/accounts/${accountId}/senders/${linkId}`)
 }

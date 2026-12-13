@@ -55,6 +55,33 @@
   margin: 0;
 }
 
+/* Mail senders of an account (Phase 22.21) */
+.account-senders {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  margin-bottom: var(--space-5);
+}
+.account-senders .section-title,
+.account-senders .form-hint {
+  margin: 0;
+}
+.account-senders__add {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.account-senders__row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+.account-senders__row input {
+  flex: 1 1 14rem;
+  min-width: 0;
+}
+
 .recent-list {
   display: flex;
   flex-direction: column;

@@ -6,6 +6,7 @@ import { useAuth } from '../context/AuthContext.jsx'
 import AccountForm from '../components/accounts/AccountForm.jsx'
 import CashPanel from '../components/accounts/CashPanel.jsx'
 import DepositPanel from '../components/accounts/DepositPanel.jsx'
+import SendersPanel from '../components/accounts/SendersPanel.jsx'
 import SetBalance from '../components/accounts/SetBalance.jsx'
 import { WAITING_TEXT, accountTypeMeta, fundingWait } from '../components/accounts/accountTypes.js'
 import { formatDate } from '../utils/format.js'
@@ -115,6 +116,8 @@ export default function AccountDetail() {
           </button>
         )}
       </div>
+
+      <SendersPanel account={account} onChanged={load} />
 
       <h2 className="section-title">Recent transactions</h2>
 

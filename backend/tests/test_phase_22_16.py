@@ -109,7 +109,7 @@ def test_a_24_hour_time_with_a_stray_pm_is_read_as_24_hour():
 async def test_an_unlinked_wallet_mail_waits_for_an_account_and_a_link_is_made_only_on_accept(client, user_auth, maker, wallet):
     first = await wallet_mail(maker, user_auth)
     task = await task_of(maker, first)
-    assert task.parsed_result["unlinked_reason"] == "no_account_match"
+    assert task.parsed_result["order_state"] == "waiting" and "unlinked_reason" not in task.parsed_result  # 22.21: an order mail waits for its payment
     assert task.parsed_result["verified_sender"]["kind"] == "mail" and task.parsed_result["verified_sender"]["label"] == "wallet-pay.example"
     assert "payments@" not in json.dumps(task.parsed_result)  # the address is never written down
     assert (await client.get(f"/accounts/{wallet['id']}/senders", headers=H(user_auth))).json() == []  # nothing silent
@@ -137,7 +137,7 @@ async def test_an_unverified_from_never_matches_and_cannot_be_linked(client, use
     await linked_wallet(client, user_auth, maker, wallet)
     forged = await wallet_mail(maker, user_auth, txn="P04-0000004-0000004", dkim=False)
     task = await task_of(maker, forged)
-    assert task.parsed_result["unlinked_reason"] == "no_account_match" and "verified_sender" not in task.parsed_result
+    assert task.parsed_result["order_state"] == "waiting" and "verified_sender" not in task.parsed_result  # 22.21: an order mail
     await link(client, user_auth, wallet, forged, expect=422)
     assert not [t for t in await txs(maker) if t.ai_task_id == forged]
 
@@ -158,7 +158,7 @@ async def test_remove_a_link_and_it_stops_applying(client, user_auth, maker, wal
     (row,) = (await client.get(f"/accounts/{wallet['id']}/senders", headers=H(user_auth))).json()
     assert (await client.delete(f"/accounts/{wallet['id']}/senders/{row['id']}", headers=H(user_auth))).status_code == 204
     task_id = await wallet_mail(maker, user_auth, txn="P04-0000005-0000005")
-    assert (await task_of(maker, task_id)).parsed_result["unlinked_reason"] == "no_account_match"
+    assert (await task_of(maker, task_id)).parsed_result["order_state"] == "waiting"  # 22.21: no number, no link: an order mail
 
 
 async def test_deleting_the_account_removes_its_links(client, user_auth, maker, wallet):
@@ -320,9 +320,10 @@ async def test_same_on_a_wallet_pair_keeps_an_edit_made_after_the_merge_on_undo(
 async def test_a_waiting_item_books_to_the_wallet_when_the_link_is_made_and_rechecked(client, user_auth, maker, wallet):
     first = await wallet_mail(maker, user_auth, txn="P04-0000030-0000030")
     assert (await task_of(maker, first)).linked_transaction_id is None
-    await link(client, user_auth, wallet, first)
+    made = await link(client, user_auth, wallet, first)
+    assert made["booked"] == 1  # 22.21: adding a link books the reads that wait for that sender at once
     resp = await client.post("/review/recheck", headers=H(user_auth))
-    assert resp.status_code == 200 and resp.json()["matched"] == 1
+    assert resp.status_code == 200 and resp.json()["matched"] == 0
     (tx,) = [t for t in await txs(maker) if t.ai_task_id == first]
     assert tx.source_account_id == uuid.UUID(wallet["id"])
 

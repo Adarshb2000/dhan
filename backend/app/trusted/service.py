@@ -58,9 +58,13 @@ class Sender:
     kind: str  # "sms" | "mail"
     hash: str  # 64 hex chars, keyed
     label: str  # SMS sender ID, or mail domain
+    local: str | None = None  # a Review group's mail address before the "@" (22.21), so two addresses of one domain read apart
 
     def as_dict(self) -> dict:
-        return {"kind": self.kind, "hash": self.hash, "label": self.label}
+        out = {"kind": self.kind, "hash": self.hash, "label": self.label}
+        if self.local:
+            out["local"] = self.local
+        return out
 
 
 def _key() -> bytes:
@@ -118,7 +122,8 @@ def group_sender_of(task_type: str, payload: dict) -> Sender | None:
         if not address or domain is None:
             return None
         label = f"{domain} (one sender)" if dkim_check.is_webmail(domain) else domain  # a webmail domain is many people
-        return Sender("mail", _hash("mail-group", address), label[:100])
+        local = None if dkim_check.is_webmail(domain) else address.rpartition("@")[0][:60] or None
+        return Sender("mail", _hash("mail-group", address), label[:100], local)
     return None
 
 

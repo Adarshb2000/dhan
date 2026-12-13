@@ -268,6 +268,7 @@ class AssignMany(BaseModel):
     account_id: uuid.UUID
     task_ids: list[uuid.UUID] = Field(max_length=5000)  # at most 500, checked in the service for a plain 422 message
     from_sender_group: str | None = Field(default=None, max_length=200)
+    always_use: bool = False  # also link that group's mail sender to this account (22.21); needs from_sender_group
 
 
 class MergeMany(BaseModel):
@@ -294,6 +295,8 @@ class AssignManyResult(BaseModel):
     booked_ids: list[uuid.UUID]
     flagged_ids: list[uuid.UUID]
     account_name: str
+    linked_sender: bool = False  # the group's sender is now linked to the account (22.21)
+    linked_booked: int = 0  # other waiting reads of that sender the new link booked
 
 
 class DismissManyResult(BaseModel):

@@ -141,11 +141,12 @@ async def resolve(session: AsyncSession, user_id: uuid.UUID, refs: list[Ref]) ->
                 AITask.created_at,
                 case((AITask.type == "sms", AITask.raw_input), else_=None),
                 Receipt.original_filename,
+                AITask.parsed_result["order_mail"].astext,
             )
             .outerjoin(Receipt, Receipt.ai_task_id == AITask.id)
             .where(AITask.user_id == user_id, AITask.id.in_(task_ids))
         )
-        tasks = {i: (kind, created, raw, filename) for i, kind, created, raw, filename in rows.all()}
+        tasks = {i: (kind, created, raw, filename, order == "true") for i, kind, created, raw, filename, order in rows.all()}
     links = await inbox_links(
         session,
         user_id,
@@ -176,14 +177,14 @@ async def resolve(session: AsyncSession, user_id: uuid.UUID, refs: list[Ref]) ->
             out[ref.key] = ReviewSource(kind="manual")
         elif task[0] == "sms":
             out[ref.key] = ReviewSource(kind="sms", **_sms(task[2], task[1]))
-        elif task[0] == "email" or str(ref.task_id) in links:
+        elif task[0] == "email" or task[4] or str(ref.task_id) in links:
             message_id = links.get(str(ref.task_id))
             out[ref.key] = ReviewSource(
                 kind="mail",
                 inbox_message_id=message_id,
                 gone=message_id is None,
                 filename=task[3],
-                receipt_task_id=ref.task_id if task[0] == "receipt" else None,
+                receipt_task_id=ref.task_id if task[0] == "receipt" and not task[4] else None,  # an order mail has no file (22.21)
             )
         elif task[0] == "receipt":
             out[ref.key] = ReviewSource(kind="receipt", filename=task[3], receipt_task_id=ref.task_id)

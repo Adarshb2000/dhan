@@ -1,0 +1,159 @@
+"""Order mails (Phase 22.21): a mail that reports a payment but names no card or account.
+
+A Swiggy or Zomato mail says what was ordered and paid, but not WITH what. It is not a bank alert to book on an account:
+it is the story of a payment some bank, card or wallet message already reported (or will). So it is read like a receipt: the
+mail files a child receipt task (no file, ``order_mail``) and that task goes through the receipt rules of Phase 22.19 (the
+shared ``transaction_matcher.decide``): obvious matches merge on their own, plausible ones wait in Review as possible
+matches, and one with no payment yet waits as ``awaiting_payment`` until the debit arrives (``reverse_link`` picks it up
+the same way it picks up any receipt that arrived first). The mail itself stays the evidence: Review shows its Inbox message.
+
+A credit (a refund), a read that carries a number no account has, a model that doubted it, and a mail with a receipt
+file attached are never filed here: they keep their old path.
+
+Nothing here logs a merchant, an amount or a message.
+"""
+
+import re
+import uuid
+from datetime import datetime, timezone
+from decimal import Decimal
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.ai import duplicates as dup
+from app.ai import transaction_matcher as matcher
+from app.ai.parsing import IST
+from app.models import AITask, Transaction
+
+FLAG = "order_mail"  # on the child receipt task's result
+PARENT = "parent_task_id"  # the child's mail task
+CHILD = "order_receipt_id"  # the mail task's child
+REASON = "awaiting_payment"
+WAITING_TEXT = (
+    "An order mail with no card or account number. It joins its payment when the bank or wallet message arrives."
+)
+
+# What a bank prints where a merchant's name should be: a UPI handle, a rail prefix.
+_BANK_WORDS = re.compile(r"@|^\s*(?:UPI|IMPS|NEFT|RTGS|NACH|ACH|POS|ECOM|PUR|ATM|IB)\b|^\s*\d{6,}", re.IGNORECASE)
+
+
+def is_order_read(
+    *, task_type: str, direction: str | None, last_four: str | None, reason: str | None, model_says_no: bool, reward: bool,
+    has_receipt_attachment: bool,
+) -> bool:
+    """A debit mail that names no number and found no account: an order mail."""
+    return (
+        task_type == "email"
+        and direction == "debit"
+        and not last_four
+        and reason == "no_account_match"
+        and not model_says_no
+        and not reward
+        and not has_receipt_attachment
+    )
+
+
+def describes_bank_words(tx: Transaction, source_merchant_known: bool, *, edited: bool) -> bool:
+    """The transaction's description is the bank's words (a UPI handle, a rail prefix), or the fallback a message with
+    no merchant got (its subject) on a transaction nobody changed since (``edited``: updated after it was made). Never a
+    description the user wrote: a typed one carries no bank mark, and typing it marks the transaction edited."""
+    if tx.ai_source not in ("sms", "email", "statement"):
+        return False
+    if _BANK_WORDS.search(tx.description or ""):
+        return True
+    return tx.ai_source in ("sms", "email") and not source_merchant_known and not edited
+
+
+async def source_merchant_known(session: AsyncSession, tx: Transaction) -> bool:
+    """Did the message that made this transaction name a merchant? (When it did not, the description is a fallback.)"""
+    if tx.ai_task_id is None:
+        return True
+    parsed = (await session.execute(select(AITask.parsed_result).where(AITask.id == tx.ai_task_id))).scalar_one_or_none()
+    return bool((parsed or {}).get("merchant"))
+
+
+def _printed_time(moment: datetime, precision: str) -> str | None:
+    if precision not in matcher.TIMED:
+        return None
+    return moment.astimezone(IST).strftime("%H:%M")
+
+
+async def file(
+    session: AsyncSession, task: AITask, result: dict, *, store: str, amount: Decimal, currency: str, moment: datetime,
+    precision: str, rrn: str | None, category_path: str, category_id: uuid.UUID, category_source: str, confidence: float,
+) -> dict:
+    """File the order mail's child receipt and match it. Returns the fields to add to the mail's own result:
+    ``receipt_task_ids``, ``order_receipt_id`` and ``order_state`` (merged | possible | waiting). Flushes only. The caller
+    holds the user's duplicate lock and a savepoint."""
+    if task.status != "completed":  # a re-check from Review holds the user's lock already
+        await dup.lock_task(session, task)
+    day = moment.astimezone(IST).date()
+    child_result: dict = {
+        FLAG: True,
+        PARENT: str(task.id),
+        "store_name": store[:500],
+        "date": day.isoformat(),
+        "total_amount": str(amount),
+        "currency": currency,
+        "confidence": confidence,
+        "category_source": category_source,
+        "items": [{"description": store[:255], "category_path": category_path, "category_id": str(category_id), "amount": str(amount)}],
+    }
+    printed = _printed_time(moment, precision)
+    if printed is not None:
+        child_result["printed_time"] = printed
+    if rrn:
+        child_result["rrn"] = rrn
+    for key in ("sender_group", "verified_sender"):
+        if result.get(key):
+            child_result[key] = result[key]
+
+    child = AITask(
+        id=uuid.uuid4(), user_id=task.user_id, type="receipt", status="completed", model="text", priority=task.priority,
+        confidence=confidence, processed_at=datetime.now(timezone.utc), mail_import_id=task.mail_import_id,
+        parsed_result=dict(child_result),  # a copy: the dict below is changed in place, and the task must see that as a change
+    )
+    session.add(child)
+    await session.flush()
+
+    candidates = await matcher.find_candidates(session, task.user_id, amount, day, currency=currency)
+    decision = matcher.decide(matcher.facts_from_result(child_result, amount, day), candidates)
+    state = "waiting"
+    if decision.action == "auto_merge":
+        target = (await session.execute(select(Transaction).where(Transaction.id == decision.candidate.transaction_id))).scalar_one()
+        try:
+            await matcher.merge_receipt_into(session, child, target, auto=True, score=decision.score)
+            _note_why(child.parsed_result, decision)
+            child.confidence = float(decision.score)
+            state = "merged"
+        except matcher.MergeConflict:  # lost a race: the owner decides
+            decision = matcher.MatchDecision(
+                "potential", decision.candidate, decision.score, code="race", why="the transaction changed", diff=decision.diff,
+                day_gap=decision.day_gap,
+            )
+    if decision.action == "potential":
+        child.matched_transaction_id = decision.candidate.transaction_id
+        child_result["merge"] = {
+            "merged": False,
+            "score": str(decision.score),
+            "tie": bool(decision.tied_ids),
+            "candidate_ids": [str(i) for i in decision.tied_ids],
+            "has_splits": decision.candidate.has_splits,
+        }
+        _note_why(child_result, decision)
+        child.parsed_result = dict(child_result)
+        child.confidence = float(decision.score)
+        state = "possible"
+    elif decision.action == "none":
+        child.parsed_result = {**child_result, "unlinked_reason": REASON}
+    await session.flush()
+    return {"receipt_task_ids": [str(child.id)], CHILD: str(child.id), "order_state": state}
+
+
+def _note_why(result: dict | None, decision: matcher.MatchDecision) -> None:
+    merge = (result or {}).get("merge")
+    if isinstance(merge, dict) and decision.code:
+        merge["why_code"], merge["why"] = decision.code, decision.why
+    if isinstance(merge, dict) and decision.candidate is not None:
+        merge["diff"], merge["day_gap"] = str(decision.diff), decision.day_gap
