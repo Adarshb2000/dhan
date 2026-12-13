@@ -1018,3 +1018,105 @@ Frontend, Playwright at 390 and 1280:
 - Select, then Assign to account, then the summary toast.
 - The sender group "Assign all".
 - No overflow; `check:tokens` passes.
+
+---
+
+# 22.19 Looser receipt matching, receipts picked up when Review books, Amazon Pay pairs by day
+
+## Why (owner)
+
+- Receipt matching is exact to the paisa. Real cases break:
+  - a COD order: the receipt says ₹113.57 and the driver was paid ₹114;
+  - Rapido rides: several rides close together, and the mails arrive late.
+  - An amount that is close never matches, not even as a possible match. The owner calls "no match at all" broken.
+  - Time vetoes based on a mail's arrival time reject real pairs when the mail is delayed.
+- Owner: loosen significantly. Obvious matches merge directly; everything plausible goes to Review.
+- Bug: a transaction booked from Review never looks for waiting receipts. `reverse_link.link_receipts` runs only in
+  the worker's `_book_read` and in statements, not in `review.service.create_from_task` (single Create and 22.18
+  assign-many). Imported Amazon Pay mails assigned in bulk therefore never pick up their receipts.
+- Amazon Pay pairs: the owner wants the `linked_twin` window widened to the same Indian day, going to Review. A
+  ±15 min window misses delayed mail and imported mail (day precision). Obvious pairs should still merge by
+  themselves.
+
+## Design
+
+1. **Receipt matcher** (`ai/transaction_matcher.py`; the forward path and `reverse_link` share `judge` and
+   `decide`).
+   - Auto-merge (obvious) requires exactly one candidate and no splits, and one of:
+     - a shared reference (unchanged);
+     - an amount that is exact or differs by rounding only (`|diff| < ₹1`), on the same Indian day, with a printed
+       time and a bank time within the existing 60-minutes-before / 5-minutes-after window, and no payment-line
+       conflict.
+   - Possible match (Review):
+     - the amount is within `max(₹10, 5% of the receipt total)`;
+     - the Indian day is within ±2 days;
+     - any other mismatch: no printed time, no bank time, outside the window, another day, cash, another card, a
+       tie, or splits.
+     - Remove the 3h/4h time veto entirely. Delayed mail makes arrival times unreliable, and Review decides.
+   - The candidate query (`find_candidates`) widens to the amount band and ±2 days, still restricted to expenses
+     not already carrying a receipt and not paisa's own cash rollup line.
+   - Ranking within a tie: the exact amount first, then the smallest amount difference, then nearness in time,
+     then nearness in day.
+   - The Review possible-match card shows the difference ("Receipt ₹113.57 · paid ₹114.00 · ₹0.43 more") and the
+     day gap.
+   - On merge with a different amount, the bank transaction's amount stays (it is what was paid). The difference
+     becomes a "Tax/fees/rounding" component (`BALANCING_DESCRIPTION` already exists): positive or negative, in
+     the category of the largest line item. `build_components` may already do this; check it, and that undo
+     restores everything.
+2. **Receipts picked up when Review books.**
+   - `create_from_task` (single and assign-many) calls `reverse_link.link_receipts(session, tx)` for debit
+     mail/SMS reads, after the 22.18 duplicate check, in the same DB transaction, as the worker does. It is skipped
+     when the duplicate check flagged the new transaction.
+   - Also check every other path that creates a bank debit: manual transaction create, statement rows (already
+     done), and Review undo-duplicate. List them in the report and wire them where it is sensible.
+3. **Amazon Pay pairs** (`ai/duplicates.py` `_is_linked_twin`).
+   - The window becomes the same Indian day, and any precision is allowed, including day-only. It stays a
+     possible duplicate in Review.
+   - The `find()` candidate query must cover the whole IST day for `via_sender` candidates and counterparts. Do not
+     widen the other rules' windows.
+   - Obvious pair, merged automatically: exactly one counterpart on that day, both sides timed to the minute or
+     better, within 10 minutes, same amount, direction and currency.
+     - The merge uses the same code path as Review "Same" (22.16 `_wallet_yields`: the card or bank leg survives
+       and takes the wallet mail's merchant). It is recorded so that undo works, and it is shown under Review's
+       auto-added list so the owner can check it.
+     - Two or more counterparts: Review, never automatic.
+   - The same-account `twin` rule (10 min) is unchanged.
+4. **Merge all.** Review's Possible matches section gets "Merge all with one candidate". It lists how many will
+   merge, asks for confirmation, then merges each item through the existing single merge path in its own
+   savepoint, and reports merged / failed. Items with ties are skipped.
+
+## Tests
+
+Receipt matcher:
+- ₹113.57 against ₹114: a possible match, not none. Merging gives two components (items plus +₹0.43
+  Tax/fees/rounding), and undo restores everything.
+- ₹113.60 against ₹114 with a timed same-day single candidate: auto (rounding).
+- A receipt one day later with no time, exact amount: a possible match.
+- Two days apart: a possible match. Three days: none.
+- ₹100 against ₹111: none (outside the band). ₹1,000 against ₹1,040: a possible match (within 5%).
+- A tie of exact and near candidates ranks the exact one first and stays in Review.
+- The old veto case (print 5 hours after the bank time): now a possible match.
+
+Review booking:
+- A single Create and assign-many of a mail debit pick up a receipt waiting in Review (auto or possible, by the
+  same rules).
+- A flagged duplicate does not.
+
+linked_twin:
+- Same day, 6 hours apart: Review.
+- Day-precision imported read against a timed card debit on the same day: Review.
+- The next day: none.
+- One timed counterpart within 10 minutes: merged automatically, card leg kept with the wallet merchant, undo
+  works.
+- Two counterparts: Review.
+- Same-account twin unchanged.
+
+Merge all:
+- Merges only single-candidate items.
+- One failure does not undo the others.
+- Owner-scoped.
+
+Playwright at 390 and 1280:
+- The difference line on the possible-match card.
+- Merge all, with its confirmation and result.
+- No overflow; `check:tokens` passes.
