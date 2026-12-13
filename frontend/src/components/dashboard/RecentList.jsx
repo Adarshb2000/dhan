@@ -21,7 +21,7 @@ export default function RecentList({ items, defaultCurrency }) {
               <li key={tx.id}>
                 <Link to={`/transactions/${tx.id}`} className="recent__row">
                   <span className="recent__main">
-                    <span className="recent__desc">{tx.description}</span>
+                    <span className="recent__desc">{tx.title || tx.description}</span>
                     <span className="recent__meta">
                       {formatDate(tx.date)}
                       {tx.category_name ? ` · ${tx.category_name}` : ''}

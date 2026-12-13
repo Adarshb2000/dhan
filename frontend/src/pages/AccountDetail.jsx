@@ -127,7 +127,7 @@ export default function AccountDetail() {
             return (
               <Link key={tx.id} to={`/transactions/${tx.id}`} className="recent-row">
                 <span className="recent-row__date">{formatDate(tx.date)}</span>
-                <span className="recent-row__desc">{tx.description}</span>
+                <span className="recent-row__desc">{tx.title || tx.description}</span>
                 <span className={`amount recent-row__amount ${isInflow ? 'recent-row__amount--in' : 'recent-row__amount--out'}`}>
                   {isInflow ? '+' : '−'}
                   {formatMoney(tx.total_amount, tx.currency)}

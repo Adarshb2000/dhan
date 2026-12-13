@@ -294,7 +294,8 @@ _BANK_NAME = re.compile(
 )
 # Linear on purpose: no nested quantifiers, bounded captures, horizontal whitespace only.
 _MERCHANT_PATTERNS = (
-    re.compile(r"\bto[ \t]+VPA[ \t]+(\S+)(?:[ \t]+([A-Z][A-Z0-9 ]{1,30}))?"),
+    # "to VPA x@bank NAME" and HDFC's "towards VPA x@bank (NAME)": the payee's name wins over the VPA.
+    re.compile(r"\b(?:to|towards)[ \t]+VPA[ \t]+([^\s()]+)(?:[ \t]+(?:\(([A-Z][A-Z0-9 ]{1,30})\)|([A-Z][A-Z0-9 ]{1,30})))?"),
     re.compile(r"Info:[ \t]*([^.\n]+)"),
     re.compile(r"\bat[ \t]+([A-Z0-9][A-Za-z0-9 &'.-]{2,40}?)(?:[ \t]+on\b|\.|$)", re.MULTILINE),
     re.compile(r"\bto[ \t]+([A-Z][A-Za-z .]{2,40}?)(?:\.|[ \t]+on\b|[ \t]+Avl)"),
@@ -308,7 +309,8 @@ def extract_merchant(text: str | None) -> str | None:
         match = pattern.search(text)
         if match is None:
             continue
-        value = (match.group(2) if index == 0 and match.group(2) else match.group(1)) or ""
+        value = (match.group(2) or match.group(3) or match.group(1)) if index == 0 else match.group(1)
+        value = value or ""
         cleaned = clean_text(value.strip(" .,;:()"))
         if cleaned:
             return cleaned

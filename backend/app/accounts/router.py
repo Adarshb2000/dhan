@@ -21,6 +21,8 @@ from app.deposits.service import deposits_by_account
 from app.investments.service import account_holdings_values
 from app.dependencies import get_active_user
 from app.models import Account, User
+from app.transactions.schemas import display_title
+from app.transactions.service import account_names
 
 router = APIRouter()
 
@@ -119,10 +121,14 @@ async def get_account(
     held = await _holdings(session, current_user.id, [account])
     deposits = await deposits_by_account(session, current_user.id, [account.id] if account.type == "deposit" else [])
     out = _to_out(account, balance, in_default[account.id], held.get(account.id), deposits.get(account.id))
-    return AccountDetailOut(
-        **out.model_dump(),
-        recent_transactions=[TransactionSummary.model_validate(tx) for tx in recent],
-    )
+    names = await account_names(session, [aid for tx in recent for aid in (tx.source_account_id, tx.destination_account_id) if aid])
+    summaries = [
+        TransactionSummary.model_validate(tx).model_copy(update={
+            "title": display_title(tx, names.get(tx.source_account_id), names.get(tx.destination_account_id), account.id)
+        })
+        for tx in recent
+    ]
+    return AccountDetailOut(**out.model_dump(), recent_transactions=summaries)
 
 
 @router.put("/{account_id}", response_model=AccountOut)

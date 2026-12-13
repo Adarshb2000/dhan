@@ -91,6 +91,7 @@ class TransactionOut(BaseModel):
     time_source: str | None = None
     category_source: str | None = None  # who chose the categories: history | rule | llm | llm_abstain | fallback | receipt | manual
     system_note: str | None = None  # set on a line paisa keeps up to date itself (Cash spent, not itemised)
+    title: str = ""  # what to show as the heading: see ``display_title``
 
 
 class TransactionDetailOut(TransactionOut):
@@ -107,6 +108,21 @@ class TransactionPage(BaseModel):
     per_page: int
     total: int
     total_pages: int
+
+
+def display_title(tx, source_name: str | None, destination_name: str | None, viewing_account_id=None) -> str:
+    """The heading to show for a transaction.
+
+    A transfer paisa made from a message (a card bill payment, a wallet top-up, cash from an ATM) carries the
+    bank's own words as its description ("CRED Club"), which statement matching still reads, so the description
+    is left alone and the heading names the account the money went to instead. On an account's own page the
+    heading names the other side. A transfer the user made by hand (or a split settlement) keeps its description.
+    """
+    if tx.type != "transfer" or tx.ai_source == "manual":
+        return tx.description
+    if viewing_account_id is not None and tx.destination_account_id == viewing_account_id:
+        return source_name or tx.description
+    return destination_name or tx.description
 
 
 def tx_out(
@@ -146,4 +162,5 @@ def tx_out(
         time_source=tx.time_source,
         category_source=tx.category_source,
         system_note=cash.SYSTEM_NOTE if cash.is_rollup(tx) else None,
+        title=display_title(tx, source_account_name, destination_account_name),
     )

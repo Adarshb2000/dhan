@@ -119,6 +119,7 @@ class TransactionSummary(BaseModel):
     destination_account_id: uuid.UUID | None
     status: str
     notes: str | None
+    title: str = ""  # the heading to show: transactions.schemas.display_title, from this account's side
 
 
 class AccountDetailOut(AccountOut):

@@ -144,8 +144,9 @@ export default function TransactionDetail() {
             {formatDefaultEquivalent(tx.amount_in_default, tx.currency, user?.default_currency)} @ {tx.exchange_rate}
           </div>
         )}
-        <h1 className="txn-detail__desc">{tx.description}</h1>
+        <h1 className="txn-detail__desc">{tx.title || tx.description}</h1>
         <div className="txn-detail__meta">
+          {tx.title && tx.title !== tx.description ? `${tx.description} · ` : ''}
           {formatDate(tx.date)}{formatTime(tx.date, tx.time_precision) ? ` ${formatTime(tx.date, tx.time_precision)}` : ''} · {legs}
         </div>
       </div>

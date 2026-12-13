@@ -48,7 +48,7 @@ export default function TransactionList({ transactions, defaultCurrency, onEdit,
                   {TYPE_GLYPHS[tx.type]}
                 </span>
                 <div className="transaction-row__body">
-                  <div className="transaction-row__desc">{tx.description}</div>
+                  <div className="transaction-row__desc">{tx.title || tx.description}</div>
                   <div className="transaction-row__meta">
                     {tx.category_name && <span className="chip" title={tx.category_name}>
                         {tx.category_icon && <span className="icon-emoji" aria-hidden="true">{tx.category_icon}</span>}
