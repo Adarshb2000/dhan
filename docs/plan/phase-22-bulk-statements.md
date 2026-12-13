@@ -1120,3 +1120,99 @@ Playwright at 390 and 1280:
 - The difference line on the possible-match card.
 - Merge all, with its confirmation and result.
 - No overflow; `check:tokens` passes.
+
+---
+
+# 22.20 Transfer headings and HDFC payee names (done by the architect)
+
+- A transfer paisa made from a message (card bill payment, wallet top-up, ATM cash, FD funding) is headed by the
+  account the money went to, not the bank's words ("CRED Club"). The description is not rewritten: statement matching
+  reads it. `transactions.schemas.display_title` gives a `title` on `TransactionOut` and on the account page's
+  `TransactionSummary` (there it names the other side). Manual transfers and split settlements keep their words.
+  The detail page shows the description in the meta line when the heading differs.
+- HDFC's UPI mail says "towards VPA x@paytm (NAME)". The deterministic payee pattern knew only "to VPA x NAME", so
+  the description fell back to the mail subject ("You have done a UPI txn"). The pattern now takes "towards" and a
+  name in brackets; "(UPI Ref 1)" is still not a name.
+
+---
+
+# 22.21 Order mails match their payment; accounts take senders
+
+## Why (owner)
+
+- Review's Needs-account section lists mail from swiggy.in and zomato.com with "Assign all to account…". The owner
+  never wants to put Swiggy or Zomato on an account: these are order mails for a payment made on a card, a bank
+  account or Amazon Pay. They should find that payment, like a receipt does, and never sit in Needs account.
+- Today every mail goes through `_book_read` (the bank-alert path). A read with no card or account number and no
+  sender link stops at `unlinked("no_account_match")`. It is never compared with existing transactions, and
+  `reverse_link` (which only looks at receipt tasks, `UNLINKED_REASONS = ("no_account", …)`) never picks it up when
+  the debit arrives later. The 22.19 receipt matching therefore never applies to mail-body order mails.
+- The owner wants to set "mail from amazonpay.in goes to the Amazon Pay account" on the account itself, and have it
+  apply to the mail already imported. 22.16 links work only on live DKIM-checked mail and are created only from a
+  Review toast; imported mail is never DKIM-checked, so 83 imported Amazon Pay reads sit in Needs account forever.
+
+## Design
+
+1. **Order mail = receipt-like read.** In `_book_read`, a debit read with no `last_four` that finds no account (no
+   number, no sender link) is matched against existing transactions with the 22.19 receipt rules
+   (`transaction_matcher.find_candidates` with `account_id=None`, `facts`, `decide`): same band
+   `max(₹10, 5%)`, ±2 IST days, same auto-merge conditions (shared reference, or `|diff| < ₹1` with a timed same-day
+   single candidate in the window).
+   - Auto-merge: the mail becomes evidence on the bank/card/wallet transaction (`via` the existing merge path, with
+     undo, listed under Review's auto-added). The transaction takes the order mail's merchant as description when
+     its current description is the bank's words (a VPA, "UPI-…", the fallback subject); never over a description
+     the user typed. Any amount difference becomes the Tax/fees/rounding component as in 22.19. Undo restores all.
+   - Possible match: Review's Possible matches section, same card as receipts (difference line, day gap), same
+     Merge / Not this one actions, included in "Merge all with one candidate".
+   - No candidate: the read waits with a new reason `awaiting_payment`, not `no_account_match`. It is not in Needs
+     account and not in the Review badge count. Review shows it in its own collapsed section "Waiting for their
+     payment" (count, per-sender groups like today), each with "Book it on an account…" (the existing assign) and
+     Dismiss. Copy: "An order mail with no card or account number. It joins its payment when the bank or wallet
+     message arrives."
+   - Reverse path: when a debit is booked (worker `_book_read`, Review create/assign-many, manual create, statement
+     rows: every place 22.19 calls `link_receipts`), waiting `awaiting_payment` reads are judged with the same rules
+     as waiting receipts. Extend `reverse_link` rather than adding a second matcher.
+   - Credits (refund mails with no number) keep today's behaviour (`no_account_match`), so do reads that carry a
+     number no account has: those genuinely need an account.
+   - Existing data: a one-off re-check (the 22.9 Review re-check path, from stored fields) moves current
+     `no_account_match` debit reads without `last_four` through the new rule, so the owner's waiting Swiggy/Zomato
+     reads match or move to "Waiting for their payment" after upgrade. Run it at startup once per user or from the
+     existing "Re-check" action; say which in the report. Imported mail keeps day precision (22.18
+     `_stored_moment`).
+2. **Senders on the account.**
+   - Account page (wallet, bank, credit card only, `LINKABLE`): a "Mail senders" list (label, remove) plus
+     "Add a sender": a mail address field. The server lower-cases and hashes it exactly as `trusted` does; the address
+     itself is never stored (label = domain, as today).
+   - Review's sender-group "Assign all to account…" modal gets a checkbox "Always use this account for mail from
+     <label>" (off by default). When checked, the assign also creates the link for that group's sender.
+   - A link created by the user applies to:
+     - live mail only when DKIM-aligned (unchanged: a spoofed live From never books);
+     - imported mail (`source == "import"`) by its From address, unsigned. The owner chose to upload their own
+       mailbox export; the link is explicit. Store which key a link holds so both paths look it up; migration 0024
+       if the table needs a column or a wider kind check.
+   - Adding a link re-checks the reads waiting in Needs account (and `awaiting_payment`) from that sender: they book
+     to the account through the normal path (duplicate check, `linked_twin`, receipts). Report how many were booked.
+     Bound the work (in parts of 500, like assign-many).
+   - 22.18's rule "assign-many never creates account_senders" is replaced by the checkbox.
+   - Sender links still never apply when the read has a number (a number wins), and never to a non-LINKABLE account.
+3. **Why two amazonpay.in groups.** Groups are per From address (domain label). Two addresses show as two groups with
+   the same label. Show the address's local part in the group label when two groups share a domain label (for example
+   "amazonpay.in (no-reply)"), from data already stored at grouping time; if the local part is not stored, store it
+   for new reads only and leave old groups as they are. No address goes into logs.
+
+## Tests
+
+- A Swiggy order mail (no number, debit ₹250) with an HDFC UPI debit of ₹250 the same day, timed, within the window:
+  auto-merged, description takes "Swiggy", undo restores. With the debit 1 day later: possible match.
+- Same order mail with no debit yet: `awaiting_payment`, not in Needs account, not in the badge count. The HDFC debit
+  arriving later (worker), or booked from Review, picks it up.
+- A COD-style ₹113.57 order mail against ₹114: possible match.
+- A read with an unknown card number still goes to Needs account. A no-number refund mail: unchanged.
+- The one-off re-check moves an old `no_account_match` no-number debit read to matched / `awaiting_payment`.
+- Account senders: add by address (stored hashed, label = domain); live unsigned mail from it is not booked; live DKIM
+  mail and imported mail are booked to the account; adding the link books the waiting reads from that sender
+  (bounded); remove works; refused for a deposit, cash or splits account; owner-scoped.
+- Assign-all with the checkbox creates the link; without it, no link.
+- Two groups with one domain label show distinct labels.
+- Playwright 390/1280: Waiting-for-payment section, account Mail senders list and add, the checkbox; no overflow;
+  `check:tokens` passes.
