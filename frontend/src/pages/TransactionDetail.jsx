@@ -85,7 +85,7 @@ export default function TransactionDetail() {
     try {
       const result = await undoDuplicate(evidenceId)
       toast.success('Kept as its own transaction. Check it in Review.')
-      if (result?.transaction?.id) navigate('/review')
+      if (result?.transaction?.id) navigate(`/review?focus=${encodeURIComponent(`transaction:${result.transaction.id}`)}`)
       else load()
     } catch (err) {
       toast.fromError(err, 'Could not undo that.')

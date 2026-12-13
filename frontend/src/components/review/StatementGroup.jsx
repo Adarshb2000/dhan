@@ -1,4 +1,4 @@
-import { Children, useState } from 'react'
+import { Children, useEffect, useState } from 'react'
 import Modal from '../ui/Modal.jsx'
 import '../statements/Statements.css'
 
@@ -7,7 +7,7 @@ const PAGE = 50
 // One bank statement import in Review: "HDFC statement, 312 rows". Collapsed by default (a statement can be
 // hundreds of rows) and shown 50 rows at a time; Approve all is one server-side request for this import's
 // pending rows only. ``unsaved`` is how many of its rows have an edit form with changes not yet saved.
-export default function StatementGroup({ group, unsaved = 0, onApproveAll, children }) {
+export default function StatementGroup({ group, unsaved = 0, onApproveAll, revealIndex = null, children }) {
   const [open, setOpen] = useState(false)
   const [shown, setShown] = useState(PAGE)
   const [confirming, setConfirming] = useState(false)
@@ -15,6 +15,13 @@ export default function StatementGroup({ group, unsaved = 0, onApproveAll, child
   const [error, setError] = useState('')
   const count = group.items.length
   const rows = Children.toArray(children)
+
+  // A link to one of its rows opens the group far enough to show that row.
+  useEffect(() => {
+    if (revealIndex === null || revealIndex < 0) return
+    setOpen(true)
+    setShown((n) => Math.max(n, revealIndex + 1))
+  }, [revealIndex])
 
   async function approve() {
     setBusy(true)

@@ -54,7 +54,8 @@ async def get(session: AsyncSession, user_id: uuid.UUID, fd_id: uuid.UUID, *, lo
     return fd
 
 
-def _out(fd: FixedDeposit, source_name: str | None, funding_pending: bool = False) -> schemas.DepositOut:
+def _out(fd: FixedDeposit, source_name: str | None, funding_pending: bool = False, keys: dict[uuid.UUID, str] | None = None) -> schemas.DepositOut:
+    keys = keys or {}
     days = (fd.maturity_date - today_ist()).days if fd.status == "open" and fd.maturity_date is not None else None
     return schemas.DepositOut(
         id=fd.id, account_id=fd.account_id, status=fd.status, bank_name=fd.bank_name, number_last4=fd.number_last4,
@@ -65,6 +66,9 @@ def _out(fd: FixedDeposit, source_name: str | None, funding_pending: bool = Fals
         can_undo_renew=fd.status == "open" and bool((fd.undo_state or {}).get("renews")),
         can_reopen=fd.status == "closed" and fd.maturity_tx_id is None and bool((fd.undo_state or {}).get("closed")),
         funding_pending=funding_pending,
+        funding_review_key=keys.get(fd.funding_tx_id) if funding_pending else None,
+        # The closure question is asked on the deposit's own Review card (see _review_where), whatever the credit's status.
+        closure_review_key=f"fixed_deposit:{fd.id}" if fd.closure_tx_id is not None and fd.status in ("open", "closed") else None,
     )
 
 
@@ -78,6 +82,43 @@ async def _pending_funding(session: AsyncSession, fds) -> set[uuid.UUID]:
     )
 
 
+async def _review_keys(session: AsyncSession, user_id: uuid.UUID, fds) -> dict[uuid.UUID, str]:
+    """{transaction id: "<kind>:<id>"} of the Review card that holds each of these deposits' funding debit.
+
+    A pending transaction sits in exactly one card: a possible duplicate, a possible transfer, or the plain one. A
+    transaction not waiting in Review (or waiting only as a receipt's reverse match) has no entry.
+    """
+    from app.review import duplicates as review_dup  # noqa: PLC0415 - the review modules import this one
+    from app.review import service as review_service  # noqa: PLC0415
+
+    ids = {f.funding_tx_id for f in fds if f.funding_tx_id is not None}
+    if not ids:
+        return {}
+    keys: dict[uuid.UUID, str] = {}
+    flagged = set(
+        (await session.execute(select(Transaction.id).where(*review_dup.flagged_where(user_id), Transaction.id.in_(ids)))).scalars()
+    )
+    keys.update({i: f"possible_duplicate:{i}" for i in flagged})
+    plain = set(
+        (await session.execute(select(Transaction.id).where(*review_service._pending_tx_where(user_id), Transaction.id.in_(ids)))).scalars()
+    )
+    keys.update({i: f"transaction:{i}" for i in plain})
+    rest = ids - keys.keys()
+    if rest:
+        pair = set(
+            (
+                await session.execute(
+                    select(Transaction.id).where(
+                        Transaction.user_id == user_id, Transaction.status == "pending_review", Transaction.id.in_(rest),
+                        transfers.open_suggestion_clause(), transfers.pairable_clause(Transaction),
+                    )
+                )
+            ).scalars()
+        )
+        keys.update({i: f"possible_transfer:{i}" for i in pair})
+    return keys
+
+
 async def deposits_by_account(session: AsyncSession, user_id: uuid.UUID, account_ids: list[uuid.UUID]) -> dict[uuid.UUID, schemas.DepositOut]:
     if not account_ids:
         return {}
@@ -86,13 +127,14 @@ async def deposits_by_account(session: AsyncSession, user_id: uuid.UUID, account
     ).scalars().all()
     names = await tx_service.account_names(session, [f.source_account_id for f in fds if f.source_account_id])
     pending = await _pending_funding(session, fds)
-    return {f.account_id: _out(f, names.get(f.source_account_id), f.funding_tx_id in pending) for f in fds}
+    keys = await _review_keys(session, user_id, fds)
+    return {f.account_id: _out(f, names.get(f.source_account_id), f.funding_tx_id in pending, keys) for f in fds}
 
 
 async def get_out(session: AsyncSession, user_id: uuid.UUID, fd_id: uuid.UUID) -> schemas.DepositOut:
     fd = await get(session, user_id, fd_id)
     names = await tx_service.account_names(session, [fd.source_account_id] if fd.source_account_id else [])
-    return _out(fd, names.get(fd.source_account_id), bool(await _pending_funding(session, [fd])))
+    return _out(fd, names.get(fd.source_account_id), bool(await _pending_funding(session, [fd])), await _review_keys(session, user_id, [fd]))
 
 
 def _positive(value: Decimal | None) -> Decimal | None:

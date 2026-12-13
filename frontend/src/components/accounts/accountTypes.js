@@ -34,3 +34,32 @@ export function maturesText(deposit) {
   if (days === 0) return 'Matures today'
   return `Matured ${-days} day${days === -1 ? '' : 's'} ago`
 }
+
+// A deposit whose funding debit still waits in Review has a 0 balance: show what was deposited instead, with
+// "Debit waiting in Review" under it. Used by the account card and the detail hero.
+export function fundingWait(account) {
+  const deposit = account?.deposit
+  return deposit?.funding_pending && deposit.principal ? deposit.principal : null
+}
+
+export const WAITING_TEXT = 'Debit waiting in Review'
+
+// Accounts page sections, in order. A type that is in none of them lands in "Other".
+export const ACCOUNT_SECTIONS = [
+  { id: 'bank', label: 'Bank accounts', types: ['bank'] },
+  { id: 'credit_card', label: 'Credit cards', types: ['credit_card'] },
+  { id: 'wallet', label: 'Wallets and cash', types: ['wallet', 'cash'] },
+  { id: 'deposit', label: 'Fixed deposits', types: ['deposit'] },
+  { id: 'brokerage', label: 'Brokerage', types: ['brokerage'] },
+  { id: 'splits', label: 'Splits', types: ['splits'] },
+]
+
+export function groupAccounts(accounts) {
+  const sections = ACCOUNT_SECTIONS.map((s) => ({ ...s, accounts: [] }))
+  const other = { id: 'other', label: 'Other', types: [], accounts: [] }
+  for (const account of accounts) {
+    const section = sections.find((s) => s.types.includes(account.type)) || other
+    section.accounts.push(account)
+  }
+  return [...sections, other].filter((s) => s.accounts.length > 0)
+}

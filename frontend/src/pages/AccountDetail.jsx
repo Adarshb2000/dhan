@@ -6,7 +6,7 @@ import { useAuth } from '../context/AuthContext.jsx'
 import AccountForm from '../components/accounts/AccountForm.jsx'
 import CashPanel from '../components/accounts/CashPanel.jsx'
 import DepositPanel from '../components/accounts/DepositPanel.jsx'
-import { accountTypeMeta } from '../components/accounts/accountTypes.js'
+import { WAITING_TEXT, accountTypeMeta, fundingWait } from '../components/accounts/accountTypes.js'
 import { formatDate } from '../utils/format.js'
 import { formatDefaultEquivalent, formatMoney } from '../utils/money.js'
 import { shownIcon } from '../components/ui/emojiData.js'
@@ -64,6 +64,7 @@ export default function AccountDetail() {
   }
 
   const meta = accountTypeMeta(account.type)
+  const waiting = fundingWait(account)
 
   return (
     <div className="page-container page-container--narrow">
@@ -77,9 +78,9 @@ export default function AccountDetail() {
             {shownIcon(account.icon) || meta.glyph}
           </div>
           <div className="amount account-hero__balance">
-            {formatMoney(account.balance, account.currency)}
+            {formatMoney(waiting ?? account.balance, account.currency)}
             <span className="account-card__secondary">
-              {formatDefaultEquivalent(account.balance_in_default, account.currency, user?.default_currency)}
+              {waiting ? WAITING_TEXT : formatDefaultEquivalent(account.balance_in_default, account.currency, user?.default_currency)}
             </span>
           </div>
         </div>

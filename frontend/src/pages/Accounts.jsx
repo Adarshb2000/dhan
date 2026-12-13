@@ -9,6 +9,7 @@ import EmptyState from '../components/ui/EmptyState.jsx'
 import { useToast } from '../context/ToastContext.jsx'
 import PullToRefresh from '../components/ui/PullToRefresh.jsx'
 import { useAuth } from '../context/AuthContext.jsx'
+import { groupAccounts } from '../components/accounts/accountTypes.js'
 import { formatMoney } from '../utils/money.js'
 import '../components/accounts/Accounts.css'
 
@@ -54,10 +55,10 @@ export default function Accounts() {
   // Accounts whose rate is unavailable (null) are excluded from the total.
   const rated = (accounts || []).filter((account) => account.balance_in_default != null)
   const unrated = (accounts || []).length - rated.length
-  const totalCents = rated.reduce(
-    (sum, account) => sum + Math.round(Number(account.balance_in_default) * 100),
-    0,
-  )
+  const sumCents = (list) =>
+    list.reduce((sum, account) => sum + (account.balance_in_default == null ? 0 : Math.round(Number(account.balance_in_default) * 100)), 0)
+  const totalCents = sumCents(rated)
+  const sections = groupAccounts(accounts || [])
 
   return (
     <div className="page-container accounts-page">
@@ -96,21 +97,37 @@ export default function Accounts() {
         )}
 
         {accounts && accounts.length > 0 && (
-          <div className="accounts-grid">
-            {accounts.map((account) => {
-              const system = account.type === 'splits'
-              return (
-                <SwipeActions
-                  key={account.id}
-                  layout="card"
-                  onEdit={system ? undefined : () => setEditing(account)}
-                  onDelete={system ? undefined : () => handleDelete(account)}
-                >
-                  <AccountCard account={account} defaultCurrency={defaultCurrency} />
-                </SwipeActions>
-              )
-            })}
-          </div>
+          sections.map((section) => {
+            const missing = section.accounts.filter((a) => a.balance_in_default == null).length
+            return (
+              <section key={section.id} className="accounts-section" aria-labelledby={`accounts-section-${section.id}`}>
+                <h2 id={`accounts-section-${section.id}`} className="accounts-section__head">
+                  <span>
+                    {section.label} <span className="accounts-section__count">{section.accounts.length}</span>
+                  </span>
+                  <span className="amount accounts-section__total">
+                    {formatMoney(sumCents(section.accounts) / 100, defaultCurrency)}
+                    {missing > 0 && <small className="accounts-header__note"> (excl. {missing} without a rate)</small>}
+                  </span>
+                </h2>
+                <div className="accounts-grid">
+                  {section.accounts.map((account) => {
+                    const system = account.type === 'splits'
+                    return (
+                      <SwipeActions
+                        key={account.id}
+                        layout="card"
+                        onEdit={system ? undefined : () => setEditing(account)}
+                        onDelete={system ? undefined : () => handleDelete(account)}
+                      >
+                        <AccountCard account={account} defaultCurrency={defaultCurrency} />
+                      </SwipeActions>
+                    )
+                  })}
+                </div>
+              </section>
+            )
+          })
         )}
       </PullToRefresh>
 

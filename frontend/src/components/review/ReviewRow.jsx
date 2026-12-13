@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { formatDate } from '../../utils/format.js'
 import { formatMoney } from '../../utils/money.js'
 import { Confidence } from './ReviewCard.jsx'
@@ -33,11 +33,19 @@ export function SelectBox({ item, selected, onToggle }) {
 // One compact row of the list view. The expand button opens the ordinary review card (``children``) in place,
 // so every action is the card's own. Once opened the card stays mounted, hidden when closed, so an edit in
 // progress is not lost by closing the row.
-export default function ReviewRow({ item, currency, selected, onToggle, children }) {
+export default function ReviewRow({ item, currency, selected, onToggle, reveal = false, children }) {
   const [open, setOpen] = useState(false)
   const [everOpened, setEverOpened] = useState(false)
   const bodyId = `review-row-${item.kind}-${item.id}`
   const name = item.description || 'No description'
+
+  // A link to this very item opens its row.
+  useEffect(() => {
+    if (reveal) {
+      setEverOpened(true)
+      setOpen(true)
+    }
+  }, [reveal])
 
   function toggle() {
     setEverOpened(true)
@@ -45,7 +53,7 @@ export default function ReviewRow({ item, currency, selected, onToggle, children
   }
 
   return (
-    <div className={`review-row glass${open ? ' review-row--open' : ''}`}>
+    <div className={`review-row glass${open ? ' review-row--open' : ''}`} data-review-key={`${item.kind}:${item.id}`} tabIndex={-1}>
       <div className="review-row__line">
         <SelectBox item={item} selected={selected} onToggle={onToggle} />
         <span className="review-row__name" title={item.description || undefined}>

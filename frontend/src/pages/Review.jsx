@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import Modal from '../components/ui/Modal.jsx'
 import * as reviewApi from '../api/review.js'
 import * as depositsApi from '../api/deposits.js'
@@ -13,6 +14,7 @@ import LockedDocuments from '../components/review/LockedDocuments.jsx'
 import ReceiptViewer from '../components/review/ReceiptViewer.jsx'
 import ReviewCard from '../components/review/ReviewCard.jsx'
 import ReviewRow, { SelectBox, isBulkItem } from '../components/review/ReviewRow.jsx'
+import ReviewSection, { groupLoose, sectionOf } from '../components/review/ReviewSection.jsx'
 import StatementGroup from '../components/review/StatementGroup.jsx'
 import EmptyState from '../components/ui/EmptyState.jsx'
 import SegmentedControl from '../components/ui/SegmentedControl.jsx'
@@ -60,6 +62,20 @@ function undoableKind(item) {
   return item.kind === 'unlinked' && (item.source === 'sms' || item.source === 'email')
 }
 
+const SECTIONS_KEY = 'paisa.review.sections'
+
+// {section id: false} for the sections the user collapsed; the rest are open. Remembered on this device.
+function storedSections() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(SECTIONS_KEY) || '{}')
+    return parsed && typeof parsed === 'object' ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+const FOCUS_MS = 3000
+
 function keyOf(item) {
   return `${item.kind}:${item.id}`
 }
@@ -69,6 +85,13 @@ export default function Review() {
   const toast = useToast()
   const { user } = useAuth()
   const [view, setViewState] = useState(storedView) // 'grid' | 'list', remembered on this device
+  const [searchParams, setSearchParams] = useSearchParams()
+  const focusParam = searchParams.get('focus') // "<kind>:<id>": the one item a link wants shown
+  const [target, setTarget] = useState(null) // the focus key being brought into view
+  const highlightTimer = useRef(null)
+  const handledFocus = useRef(null)
+  const [readsReady, setReadsReady] = useState(false) // the sender groups are known, so a hidden card can be told
+  const [sectionsOpen, setSectionsOpen] = useState(storedSections)
   const [selected, setSelected] = useState(() => new Set()) // keys of ticked cards
   const [confirmBulk, setConfirmBulk] = useState(false)
   const [bulkBusy, setBulkBusy] = useState(false)
@@ -99,7 +122,11 @@ export default function Review() {
   }, [])
 
   const loadModelReads = useCallback(() => {
-    reviewApi.getModelReadGroups().then(setModelReads).catch(() => {})
+    reviewApi
+      .getModelReadGroups()
+      .then(setModelReads)
+      .catch(() => {})
+      .finally(() => setReadsReady(true))
   }, [])
 
   const loadPending = useCallback(async () => {
@@ -219,6 +246,77 @@ export default function Review() {
     return { groups: [...byImport.values()], loose: rest }
   }, [pending, shownIds, groupedIds, everyCard])
 
+  const sections = useMemo(() => groupLoose(loose), [loose])
+  const isOpen = useCallback((id) => sectionsOpen[id] !== false, [sectionsOpen])
+
+  const setSectionOpen = useCallback((id, open) => {
+    setSectionsOpen((prev) => {
+      if ((prev[id] !== false) === open) return prev
+      const next = { ...prev, [id]: open }
+      try {
+        localStorage.setItem(SECTIONS_KEY, JSON.stringify(next))
+      } catch {
+        // storage blocked: the choice lasts for this visit only
+      }
+      return next
+    })
+  }, [])
+
+  // ?focus=<kind>:<id>: make that item visible (clear a sender filter, open its section), then the effect below
+  // scrolls to it. An item that is not waiting any more says so.
+  useEffect(() => {
+    if (!focusParam) handledFocus.current = null
+    if (!focusParam || pending === null || !readsReady || tab !== 'pending' || handledFocus.current === focusParam) return
+    handledFocus.current = focusParam
+    const item = pending.find((i) => keyOf(i) === focusParam)
+    if (!item) {
+      toast.info('That item is no longer waiting in Review.')
+    } else {
+      // The "Show all" of a sender group hides every other card, not only other transactions.
+      const inShown = item.kind === 'transaction' && shownIds?.has(item.id)
+      if (shownIds && !inShown) setShownGroup(null)
+      // A model read inside a sender group has no card until every card is listed (also after leaving another group).
+      if (!inShown && item.kind === 'transaction' && groupedIds.has(item.id)) setEveryCard(true)
+      setSectionOpen(sectionOf(item), true)
+      setTarget(focusParam)
+    }
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev)
+        next.delete('focus')
+        return next
+      },
+      { replace: true },
+    )
+  }, [focusParam, pending, readsReady, tab, shownIds, groupedIds, toast, setSearchParams, setSectionOpen])
+
+  // Scroll to the target once it is on screen (a closed group or section needs a render first), mark it for about
+  // 3 s and move keyboard focus to it. Gives up after about two seconds.
+  useEffect(() => {
+    if (!target) return undefined
+    let tries = 0
+    let timer
+    const find = () => {
+      const el = [...document.querySelectorAll('[data-review-key]')].find((e) => e.dataset.reviewKey === target)
+      if (!el) {
+        if (++tries < 40) timer = setTimeout(find, 50)
+        else setTarget(null)
+        return
+      }
+      const calm = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+      el.scrollIntoView({ block: 'center', behavior: calm ? 'auto' : 'smooth' })
+      el.focus({ preventScroll: true })
+      el.classList.add('review-focus')
+      clearTimeout(highlightTimer.current)
+      highlightTimer.current = setTimeout(() => el.classList.remove('review-focus'), FOCUS_MS)
+      setTarget(null)
+    }
+    find()
+    return () => clearTimeout(timer)
+  }, [target])
+
+  useEffect(() => () => clearTimeout(highlightTimer.current), [])
+
   // Approve one sender's plain pending model reads (or all of them): one request, the server decides which.
   const approveModelReads = useCallback(async (group) => {
     try {
@@ -300,6 +398,20 @@ export default function Review() {
   // "Select all shown": the plain cards in the list. The rows inside a statement group stay behind its own header.
   const selectable = useMemo(() => loose.filter(isBulkItem), [loose])
   const allShownSelected = selectable.length > 0 && selectable.every((i) => selected.has(keyOf(i)))
+
+  // "Select all" of one section: its bulk-dismissable items, ticked or (when all are) cleared.
+  function selectSection(section) {
+    const items = section.items.filter(isBulkItem)
+    const all = items.every((i) => selected.has(keyOf(i)))
+    setSelected((prev) => {
+      const next = new Set(prev)
+      for (const i of items) {
+        if (all) next.delete(keyOf(i))
+        else next.add(keyOf(i))
+      }
+      return next
+    })
+  }
 
   function selectAllShown() {
     setSelected((prev) => {
@@ -408,13 +520,14 @@ export default function Review() {
           currency={item.currency || user?.default_currency || 'INR'}
           selected={isSelected}
           onToggle={toggleSelected}
+          reveal={target === keyOf(item)}
         >
           {body}
         </ReviewRow>
       )
     }
     return (
-      <div key={keyOf(item)} className={`review-cell${isSelected ? ' review-cell--selected' : ''}`}>
+      <div key={keyOf(item)} className={`review-cell${isSelected ? ' review-cell--selected' : ''}`} data-review-key={keyOf(item)} tabIndex={-1}>
         <SelectBox item={item} selected={isSelected} onToggle={toggleSelected} />
         {body}
       </div>
@@ -496,7 +609,7 @@ export default function Review() {
               </button>
             </div>
           )}
-          {pending && pending.length > 0 && (
+          {pending && pending.length > 0 && groups.length > 0 && (
             <div className={`review-list review-list--${view}`}>
               {groups.map((group) => (
                 <StatementGroup
@@ -504,13 +617,31 @@ export default function Review() {
                   group={group}
                   unsaved={group.items.filter((i) => dirty[keyOf(i)]).length}
                   onApproveAll={approveStatement}
+                  revealIndex={target ? group.items.findIndex((i) => keyOf(i) === target) : null}
                 >
                   {group.items.map((item) => renderItem(item))}
                 </StatementGroup>
               ))}
-              {loose.map((item) => renderItem(item))}
             </div>
           )}
+          {pending &&
+            sections.map((section) => {
+              const bulk = section.items.filter(isBulkItem)
+              return (
+                <ReviewSection
+                  key={section.id}
+                  section={section}
+                  open={isOpen(section.id)}
+                  onToggle={(id) => setSectionOpen(id, !isOpen(id))}
+                  bulkCount={bulk.length}
+                  allSelected={bulk.length > 0 && bulk.every((i) => selected.has(keyOf(i)))}
+                  onSelectAll={selectSection}
+                  view={view}
+                >
+                  {section.items.map((item) => renderItem(item))}
+                </ReviewSection>
+              )
+            })}
         </>
       )}
 

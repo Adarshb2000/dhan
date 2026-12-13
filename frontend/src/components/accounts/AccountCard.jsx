@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom'
-import { accountTypeMeta, maturesText } from './accountTypes.js'
+import { WAITING_TEXT, accountTypeMeta, fundingWait, maturesText } from './accountTypes.js'
 import { formatDate } from '../../utils/format.js'
 import { formatDefaultEquivalent, formatMoney } from '../../utils/money.js'
 import { shownIcon } from '../ui/emojiData.js'
@@ -8,8 +8,7 @@ export default function AccountCard({ account, defaultCurrency }) {
   const meta = accountTypeMeta(account.type)
   const deposit = account.deposit
   const matures = maturesText(deposit)
-  // A deposit whose funding debit still waits in Review has a 0 balance: show what was deposited instead.
-  const waiting = deposit?.funding_pending && deposit.principal
+  const waiting = fundingWait(account)
   return (
     <Link to={`/accounts/${account.id}`} className={`account-card glass account-card--${account.type}`}>
       <div className="account-card__icon" aria-hidden="true">
@@ -37,10 +36,10 @@ export default function AccountCard({ account, defaultCurrency }) {
             <span>Holdings {formatMoney(account.holdings_value ?? 0, 'INR')}</span>
           </span>
         ) : (
-          formatMoney(waiting ? deposit.principal : account.balance, account.currency)
+          formatMoney(waiting ?? account.balance, account.currency)
         )}
         <span className="account-card__secondary">
-          {waiting ? 'Debit waiting in Review' : formatDefaultEquivalent(account.balance_in_default, account.currency, defaultCurrency)}
+          {waiting ? WAITING_TEXT : formatDefaultEquivalent(account.balance_in_default, account.currency, defaultCurrency)}
         </span>
       </div>
     </Link>

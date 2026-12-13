@@ -742,3 +742,76 @@
   color: var(--text-2);
   font-size: var(--fs-sm);
 }
+
+/* ---------- Sections by kind ---------- */
+
+.review-section {
+  margin-bottom: var(--space-5);
+}
+
+.review-section__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-bottom: var(--space-2);
+}
+
+.review-section__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 var(--space-2);
+  color: var(--text-1);
+  font-size: var(--fs-base);
+  text-align: left;
+}
+
+.review-section__count {
+  min-width: 24px;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  text-align: center;
+}
+
+.review-section__all {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 44px;
+  padding: 0 var(--space-2);
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.review-section__all input {
+  width: 20px;
+  height: 20px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+/* The item that a link ("Go to it in Review") brought you to. Static outline; the pulse only when motion is fine. */
+.review-focus {
+  outline: 3px solid var(--accent);
+  outline-offset: 3px;
+  border-radius: var(--radius-lg);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .review-focus {
+    animation: review-focus-pulse 1s ease-in-out 2;
+  }
+}
+
+@keyframes review-focus-pulse {
+  50% {
+    outline-offset: 7px;
+  }
+}

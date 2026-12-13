@@ -33,6 +33,8 @@ class DepositOut(BaseModel):
     can_undo_renew: bool = False
     can_reopen: bool = False  # closed by hand and not paid out: it can be opened again
     funding_pending: bool = False  # linked to its bank debit, which still waits for approval (the balance is 0 until then)
+    funding_review_key: str | None = None  # "<kind>:<id>" of the Review card holding that debit
+    closure_review_key: str | None = None  # "fixed_deposit:<id>": the card asking whether a credit is this deposit paying out
 
 
 class DepositFields(BaseModel):

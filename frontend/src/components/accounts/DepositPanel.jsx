@@ -1,9 +1,23 @@
 import { useState } from 'react'
+import { Link } from 'react-router-dom'
 import { closeDeposit, findDebit, renewDeposit, reopenDeposit, undoRenewal } from '../../api/deposits.js'
 import { useToast } from '../../context/ToastContext.jsx'
 import { formatDate } from '../../utils/format.js'
 import { formatMoney } from '../../utils/money.js'
 import { maturesText } from './accountTypes.js'
+
+// "Go to it in Review": opens Review at that very item (the server gives the key, "<kind>:<id>").
+function ReviewLink({ reviewKey }) {
+  if (!reviewKey) return null
+  return (
+    <>
+      {' '}
+      <Link to={`/review?focus=${encodeURIComponent(reviewKey)}`} className="link-btn">
+        Go to it in Review
+      </Link>
+    </>
+  )
+}
 
 const STATUS = {
   review: 'Waiting for you in Review',
@@ -123,9 +137,17 @@ export default function DepositPanel({ account, onChanged }) {
         </div>
       )}
       {deposit.funding_pending && (
-        <div className="review-card__notice">The bank debit that paid for this deposit waits for approval in Review. The balance counts it once approved.</div>
+        <div className="review-card__notice">
+          The bank debit that paid for this deposit waits for approval in Review. The balance counts it once approved.
+          <ReviewLink reviewKey={deposit.funding_review_key} />
+        </div>
       )}
-      {deposit.closure_pending && <div className="review-card__notice">A credit that may be this deposit paying out waits in Review.</div>}
+      {deposit.closure_pending && (
+        <div className="review-card__notice">
+          A credit that may be this deposit paying out waits in Review.
+          <ReviewLink reviewKey={deposit.closure_review_key} />
+        </div>
+      )}
       {error && <div className="form-error" role="alert">{error}</div>}
       {notice && <div className="review-card__notice" role="status">{notice}</div>}
 
