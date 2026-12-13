@@ -4,8 +4,8 @@ import { useToast } from '../../context/ToastContext.jsx'
 import { formatMoney } from '../../utils/money.js'
 
 // "Set balance" (Phase 22.17): say what the balance is today; paisa moves the opening balance to match. No transaction
-// is made, so budgets and reports do not change. A credit card is entered as the amount owed (the account page shows
-// it with a minus sign). A brokerage account sets its cash only; holdings are valued from snapshots, apart from it.
+// is made, so budgets and reports do not change. A credit card is entered as an amount owed (the account page shows
+// it with a minus sign) or, after an overpayment, an amount in credit (shown plus). A brokerage account sets its cash only; holdings are valued from snapshots, apart from it.
 const DERIVED = ['splits', 'deposit', 'cash']
 
 function cents(value) {
@@ -20,6 +20,7 @@ export default function SetBalance({ account, onChanged }) {
   const [value, setValue] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [inCredit, setInCredit] = useState(false) // a card paid beyond its bill holds money: a plus balance
   const isCard = account.type === 'credit_card'
 
   if (DERIVED.includes(account.type)) return null
@@ -28,6 +29,7 @@ export default function SetBalance({ account, onChanged }) {
     setOpen(true)
     setError('')
     setValue('')
+    setInCredit(false)
     try {
       setInfo(await setBalancePreview(account.id))
     } catch (err) {
@@ -36,7 +38,7 @@ export default function SetBalance({ account, onChanged }) {
   }
 
   const typed = value === '' ? null : cents(value)
-  const target = typed == null ? null : isCard ? -Math.abs(typed) : typed
+  const target = typed == null ? null : isCard ? (inCredit ? Math.abs(typed) : -Math.abs(typed)) : typed
   const current = info ? cents(info.balance) : null
   const diff = target != null && current != null ? target - current : null
   const money = (c) => formatMoney((c / 100).toFixed(2), account.currency)
@@ -67,7 +69,20 @@ export default function SetBalance({ account, onChanged }) {
   const pending = info?.pending_count || 0
   return (
     <section className="set-balance glass" aria-label="Set balance">
-      <label htmlFor="set-balance-value">{isCard ? 'Amount owed today' : account.type === 'brokerage' ? 'Cash balance today' : 'Balance today'}</label>
+      {isCard && (
+        <fieldset className="set-balance__side">
+          <legend>Today the card is</legend>
+          <label>
+            <input type="radio" name="set-balance-side" checked={!inCredit} onChange={() => setInCredit(false)} /> Owed
+          </label>
+          <label>
+            <input type="radio" name="set-balance-side" checked={inCredit} onChange={() => setInCredit(true)} /> In credit (overpaid)
+          </label>
+        </fieldset>
+      )}
+      <label htmlFor="set-balance-value">
+        {isCard ? (inCredit ? 'Amount in credit today' : 'Amount owed today') : account.type === 'brokerage' ? 'Cash balance today' : 'Balance today'}
+      </label>
       <input
         id="set-balance-value"
         type="number"

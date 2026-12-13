@@ -136,10 +136,23 @@ def run(p, width, height, tag, results):
     page.wait_for_timeout(500)
     check(POSTS[-1] == (tid(63), '-4200.50'), f'{tag}: card posts a negative balance {POSTS[-1]}', results)
 
+    # an overpaid card: "In credit" saves a plus balance
+    page.get_by_role('button', name='Set balance').click()
+    page.get_by_label('In credit (overpaid)').check()
+    page.get_by_label('Amount in credit today').fill('3100')
+    page.wait_for_timeout(200)
+    panel = re.sub(r'\s+', ' ', page.locator('.set-balance').inner_text())
+    check('New balance ₹3,100.00' in panel, f'{tag}: card in credit shows a plus balance ({panel[:140]!r})', results)
+    check(not overflow(page), f'{tag}: no overflow with the owed / in credit choice', results)
+    page.screenshot(path=str(OUT / f'set-balance-card-credit-{tag}.png'), full_page=True)
+    page.get_by_role('button', name='Save balance').click()
+    page.wait_for_timeout(500)
+    check(POSTS[-1] == (tid(63), '3100.00'), f'{tag}: card in credit posts a positive balance {POSTS[-1]}', results)
+
     # cancel leaves things alone; a cash account has no action
     page.get_by_role('button', name='Set balance').click()
     page.get_by_role('button', name='Cancel').click()
-    check(page.locator('.set-balance').count() == 0 and len(POSTS) == 2, f'{tag}: cancel posts nothing', results)
+    check(page.locator('.set-balance').count() == 0 and len(POSTS) == 3, f'{tag}: cancel posts nothing', results)
     page.goto(URL + f'/accounts/{tid(64)}')
     page.wait_for_selector('.account-hero')
     check(page.get_by_role('button', name='Set balance').count() == 0, f'{tag}: cash account has no Set balance', results)

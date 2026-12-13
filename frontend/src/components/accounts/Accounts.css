@@ -335,6 +335,23 @@
   display: grid;
   gap: var(--space-2);
 }
+.set-balance__side {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+}
+.set-balance__side legend {
+  padding: 0;
+  margin-bottom: var(--space-1);
+}
+.set-balance__side label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
 .set-balance__rows {
   display: grid;
   gap: var(--space-1);
