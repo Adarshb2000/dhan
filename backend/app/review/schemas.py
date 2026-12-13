@@ -234,6 +234,7 @@ class RecheckResult(BaseModel):
 class ActionResult(BaseModel):
     task_id: uuid.UUID | None
     transaction: TransactionSummary | None
+    possible_duplicate: bool = False  # a mail or SMS booked from Review that looks like another transaction (22.18)
     evidence_id: uuid.UUID | None = None  # a Same answer: the copy's evidence, so it can be undone
 
 
@@ -257,6 +258,26 @@ class BulkSkipped(BaseModel):
     kind: str
     id: uuid.UUID
     reason: str
+
+
+class AssignMany(BaseModel):
+    account_id: uuid.UUID
+    task_ids: list[uuid.UUID] = Field(max_length=5000)  # at most 500, checked in the service for a plain 422 message
+    from_sender_group: str | None = Field(default=None, max_length=200)
+
+
+class AssignFailed(BaseModel):
+    task_id: uuid.UUID
+    reason: str
+
+
+class AssignManyResult(BaseModel):
+    booked: int
+    flagged: int  # booked, but looks like another transaction: waits in Duplicates
+    failed: list[AssignFailed]
+    booked_ids: list[uuid.UUID]
+    flagged_ids: list[uuid.UUID]
+    account_name: str
 
 
 class DismissManyResult(BaseModel):

@@ -39,7 +39,7 @@ from app.ai import deposits
 from app.ai import duplicates as dup
 from app.ai import reverse_link
 from app.ai import transfers
-from app.ai.parsing import ParsedTxn, resolve_when
+from app.ai.parsing import ParsedTxn, day_stamp, resolve_when
 from app.ai.receipt_processor import StageDone, detect_file_type, password_candidates, process_receipt
 from app.ai.schemas import EmailIn, SmsIn
 from app.ai.sms_parser import parse_sms, regex_parse
@@ -49,6 +49,7 @@ from app.investments import statement_parser
 from app.models import Account, AITask, Category, HoldingImport, Receipt, User
 from app.secrets import crypto as secrets_crypto
 from app.secrets import service as secrets_service
+from app.timeutil import IST
 from app.transactions import service as tx_service
 from app.trusted import service as trusted
 from app.transactions.schemas import ComponentCreate, TransactionCreate
@@ -1023,6 +1024,8 @@ async def _book_read(
         parsed.date, (parsed.time, parsed.time_precision) if parsed.time is not None else None,
         received_at, received_source, body_source,
     )
+    if rematch:  # a re-check from stored fields: its arrival may be only the task's creation time
+        moment = _stored_moment(task, moment, received_source)
     result["occurred_at"] = moment[0].isoformat()
     result["time_precision"], result["time_source"] = moment[1], moment[2]
     content_hash = origin.content_hash
@@ -1209,6 +1212,71 @@ def _stored_arrival(task: AITask) -> tuple[datetime, str]:
         except (ValueError, TypeError):
             pass
     return _aware(task.created_at), source
+
+
+def _stored_moment(task: AITask, moment: tuple[datetime, str, str], received_source: str) -> tuple[datetime, str, str]:
+    """A moment worked out from a stored read (``_stored_arrival``), made safe for imported mail. Its own Date went with
+    the erased input, and the task's creation time is when it was IMPORTED, not when it arrived. Every mail of one
+    import shares that minute, so a time taken from it would make unrelated same-amount reads look like twins. Only the
+    day is kept: a day-precision moment never twins. Live mail keeps its minute (the task was made when it arrived)."""
+    if task.mail_import_id is not None and moment[2] == received_source:
+        return day_stamp(moment[0].astimezone(IST).date()), "day", moment[2]
+    return moment
+
+
+def candidate_from_stored(
+    task: AITask, account: Account, *, amount: Decimal, currency: str, direction: str, via_sender: bool = False,
+) -> dup.Candidate | None:
+    """The duplicate Candidate of a mail or SMS read that waits in Review and is booked there (Phase 22.18), built from
+    what the task kept: its stored reading (date, time, precision, rrn, last four, merchant) and when it arrived.
+    A read without an account has no ``occurred_at`` stored, so the moment is worked out again exactly as the worker does
+    (``resolve_when``). Missing once the raw input is erased: the content hash (kept only while an SMS or non-mail
+    input is still stored), the text-derived figures (``distinguished`` falls back to a reference or a to-the-second
+    time) and the pay marker / named last four. None when the stored reading is not usable."""
+    stored = dict(task.parsed_result or {})
+    parsed = _parsed_from_stored(stored)
+    if parsed is None or task.type not in ("sms", "email"):
+        return None
+    received_at, received_source = _stored_arrival(task)
+    moment = resolve_when(
+        parsed.date, (parsed.time, parsed.time_precision) if parsed.time is not None else None,
+        received_at, received_source, "sms_body" if task.type == "sms" else "mail_body",
+    )
+    moment = _stored_moment(task, moment, received_source)
+    content_hash = None
+    if task.raw_input and not is_mail_origin(task):
+        try:
+            payload = load_raw_input(task.raw_input)
+            content_hash = (
+                dup.sms_hash(payload["sender"], payload["body"]) if task.type == "sms"
+                else dup.mail_hash(payload.get("subject", ""), strip_html(payload.get("body", "")))
+            )
+        except (KeyError, TypeError, ValueError):
+            content_hash = None
+    return dup.Candidate(
+        user_id=task.user_id,
+        kind=task.type,
+        amount=amount,
+        currency=currency,
+        direction=direction,
+        account_id=account.id,
+        occurred_at=moment[0],
+        precision=moment[1],
+        time_source=moment[2],
+        last_four=parsed.last_four,
+        received_at=received_at if task.type == "sms" else None,
+        merchant=parsed.merchant,
+        rrn=parsed.rrn,
+        content_hash=content_hash,
+        via_sender=via_sender,
+        task_id=task.id,
+        tx_type="expense" if direction == "debit" else "income",
+        source_account_id=account.id if direction == "debit" else None,
+        destination_account_id=None if direction == "debit" else account.id,
+        description=(parsed.merchant or ("SMS" if task.type == "sms" else "Email"))[:500],
+        ai_confidence=None if task.confidence is None else Decimal(str(task.confidence)),
+        distinguished=bool(parsed.rrn or (parsed.time is not None and parsed.time_precision == "second")),
+    )
 
 
 async def rematch_task(session: AsyncSession, task: AITask) -> tuple[dict, uuid.UUID] | str | None:

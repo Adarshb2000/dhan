@@ -9,6 +9,7 @@ import { listCategories } from '../api/categories.js'
 import { listTags } from '../api/tags.js'
 import AutoAddedCard from '../components/review/AutoAddedCard.jsx'
 import AutoMergedCard from '../components/review/AutoMergedCard.jsx'
+import AssignAccountModal from '../components/review/AssignAccountModal.jsx'
 import ModelReadGroups from '../components/review/ModelReadGroups.jsx'
 import LockedDocuments from '../components/review/LockedDocuments.jsx'
 import ReceiptViewer from '../components/review/ReceiptViewer.jsx'
@@ -76,6 +77,12 @@ function storedSections() {
 }
 
 const FOCUS_MS = 3000
+const ASSIGN_MAX = 500 // the server's limit per assign-many call
+
+// A text or mail that found no account: the only kind "Assign to account" takes (Phase 22.18).
+function needsAccount(item) {
+  return item.kind === 'unlinked' && (item.source === 'sms' || item.source === 'email')
+}
 
 function keyOf(item) {
   return `${item.kind}:${item.id}`
@@ -96,6 +103,7 @@ export default function Review() {
   const [selected, setSelected] = useState(() => new Set()) // keys of ticked cards
   const [confirmBulk, setConfirmBulk] = useState(false)
   const [bulkBusy, setBulkBusy] = useState(false)
+  const [assignTarget, setAssignTarget] = useState(null) // { ids, group, title }: the items being assigned to an account
   const [tab, setTab] = useState('pending')
   const [pending, setPending] = useState(null)
   const [autoMerged, setAutoMerged] = useState(null)
@@ -444,6 +452,67 @@ export default function Review() {
     })
   }
 
+  // Phase 22.18: texts and mails that wait for an account, and the sender groups they make.
+  const selectedNeedsAccount = useMemo(() => selectedItems.filter(needsAccount), [selectedItems])
+  const waitingGroups = useMemo(() => {
+    const byKey = new Map()
+    for (const item of pending || []) {
+      const ref = needsAccount(item) ? item.parsed?.sender_group : null
+      if (!ref?.hash) continue
+      const key = `${ref.kind}:${ref.hash}`
+      if (!byKey.has(key)) byKey.set(key, { key, kind: ref.kind, label: ref.label || 'Sender', count: 0, ids: [] })
+      const group = byKey.get(key)
+      group.count += 1
+      group.ids.push(item.id)
+    }
+    return [...byKey.values()].sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
+  }, [pending])
+
+  async function assignToAccount(accountId) {
+    const { ids, group } = assignTarget
+    setBulkBusy(true)
+    try {
+      // The server takes at most 500 at a time: a big sender group (months of imported mail) goes in turns.
+      const result = { booked: 0, flagged: 0, failed: [], booked_ids: [], account_name: '' }
+      for (let start = 0; start < ids.length; start += ASSIGN_MAX) {
+        const part = await reviewApi.assignMany(accountId, ids.slice(start, start + ASSIGN_MAX), group)
+        result.booked += part.booked
+        result.flagged += part.flagged
+        result.failed.push(...part.failed)
+        result.booked_ids.push(...part.booked_ids)
+        result.account_name = part.account_name
+      }
+      setAssignTarget(null)
+      const done = new Set(result.booked_ids)
+      setSelected((prev) => new Set([...prev].filter((k) => !done.has(k.split(':')[1]))))
+      haptic()
+      const parts = [`${result.booked} booked to ${result.account_name}`]
+      if (result.flagged > 0) parts.push(`${result.flagged} may be duplicates`)
+      if (result.failed.length > 0) parts.push(`${result.failed.length} failed`)
+      const message = parts.join(' · ')
+      if (result.flagged > 0) {
+        toast.withAction(message, {
+          label: 'See duplicates',
+          onClick: () => {
+            setSectionOpen('possible_duplicate', true)
+            setTimeout(() => document.querySelector('.review-section[aria-label="Duplicates"]')?.scrollIntoView({ block: 'start' }), 100)
+          },
+        })
+      } else if (result.failed.length > 0) {
+        toast.error(`${message}: ${[...new Set(result.failed.map((f) => f.reason))].join('; ')}`)
+      } else {
+        toast.success(message)
+      }
+      await Promise.all([loadPending(), refresh()])
+    } catch (err) {
+      setAssignTarget(null)
+      toast.fromError(err, 'Could not assign these.')
+      loadPending()
+    } finally {
+      setBulkBusy(false)
+    }
+  }
+
   const cannotUndo = useMemo(() => {
     const discards = selectedItems.filter((i) => i.kind === 'transaction').length
     const receipts = selectedItems.filter((i) => i.kind !== 'transaction' && !undoableKind(i)).length
@@ -584,6 +653,8 @@ export default function Review() {
             onApprove={approveModelReads}
             everyCard={everyCard}
             onEveryCard={setEveryCard}
+            waiting={waitingGroups}
+            onAssign={(group) => setAssignTarget({ ids: group.ids, group: group.key, title: `Assign ${group.count} from ${group.label}` })}
           />
           {pending && pending.some((i) => i.kind === 'unlinked') && (
             <div className="review-recheck">
@@ -621,6 +692,22 @@ export default function Review() {
           {selectedItems.length > 0 && (
             <div className="review-bulkbar glass" role="region" aria-label="Selected items">
               <span className="review-bulkbar__count">{selectedItems.length} selected</span>
+              {selectedNeedsAccount.length > 0 && (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={bulkBusy}
+                  onClick={() =>
+                    setAssignTarget({
+                      ids: selectedNeedsAccount.map((i) => i.id),
+                      group: null,
+                      title: `Assign ${selectedNeedsAccount.length} to an account`,
+                    })
+                  }
+                >
+                  Assign to account…
+                </button>
+              )}
               <button type="button" className="btn btn-danger" disabled={bulkBusy} onClick={() => setConfirmBulk(true)}>
                 Dismiss
               </button>
@@ -754,6 +841,17 @@ export default function Review() {
             </button>
           </div>
         </Modal>
+      )}
+
+      {assignTarget && (
+        <AssignAccountModal
+          title={assignTarget.title}
+          count={assignTarget.ids.length}
+          accounts={accounts}
+          busy={bulkBusy}
+          onConfirm={assignToAccount}
+          onClose={() => setAssignTarget(null)}
+        />
       )}
 
       {viewer && (

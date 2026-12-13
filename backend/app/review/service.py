@@ -20,7 +20,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.accounts import cash
 from app.ai import transaction_matcher as matcher
 from app.ai.parsing import LLM_MAX_CONFIDENCE, day_stamp
-from app.ai.service import _default_category_id
+from app.ai import sender_links
+from app.ai.service import _default_category_id, candidate_from_stored
 from app.ai import duplicates as dup
 from app.ai import transfers as ai_transfers
 from app.categories.kinds import category_kind
@@ -1377,10 +1378,17 @@ def _category_source_of(task: AITask, receipt: bool, *, supplied: bool) -> str |
 
 
 async def create_from_task(
-    session: AsyncSession, user: User, task_id: uuid.UUID, data: schemas.CreateFromTask
+    session: AsyncSession, user: User, task_id: uuid.UUID, data: schemas.CreateFromTask, *,
+    commit: bool = True, via_sender: bool = False,
 ) -> schemas.ActionResult:
     """Build a confirmed transaction from the parsed result + overrides, through
-    ``create_transaction`` (commit=False), and link the task, in one commit."""
+    ``create_transaction`` (commit=False), and link the task, in one commit.
+
+    A mail or SMS read also leaves its primary evidence and goes through the same duplicate check the worker runs
+    (Phase 22.18): a hit of any kind books the transaction as pending_review, marked as a possible duplicate (an exact
+    duplicate is not merged from here: the owner is acting and should see it). ``commit=False`` is for the bulk
+    caller, which holds a savepoint and commits; ``via_sender`` marks the evidence as coming from a sender the owner
+    confirmed (so ``linked_twin`` compares it with debits on other accounts)."""
     try:
         await dup.lock_user(session, user.id)  # a receipt booked here leaves evidence: same lock order as the worker
         task, _ = await _lock_task(session, user.id, task_id)
@@ -1418,6 +1426,14 @@ async def create_from_task(
         else:
             components = [ComponentCreate(**c) if isinstance(c, dict) else c for c in components]
         is_expense = tx_type == "expense"
+        cand = hit = None
+        if not receipt and task.type in ("sms", "email") and tx_type in ("expense", "income"):
+            cand = candidate_from_stored(
+                task, account, amount=total, currency=o.get("currency") or parsed.get("currency") or account.currency,
+                direction="debit" if is_expense else "credit", via_sender=via_sender,
+            )
+            if cand is not None:
+                hit = await dup.find(session, cand)  # under the user's lock taken above
         create = TransactionCreate(
             date=when,
             description=description[:500],
@@ -1435,7 +1451,7 @@ async def create_from_task(
             user.id,
             create,
             user.default_currency,
-            status="confirmed",
+            status="pending_review" if hit is not None else "confirmed",
             ai_source=task.type,
             ai_confidence=task.confidence,
             ai_task_id=task.id,
@@ -1443,6 +1459,8 @@ async def create_from_task(
             commit=False,
         )
         task.linked_transaction_id = tx.id
+        if cand is not None:
+            await dup.record_primary(session, tx.id, cand, hit)
         if receipt and tx_type == "expense":
             # So a later copy of this receipt is recognised: its file hash, printed time and payment line.
             from app.ai import receipt_evidence  # noqa: PLC0415
@@ -1457,17 +1475,92 @@ async def create_from_task(
 
             await session.flush()
             await review_dup._compare_with_bank(session, user.id, tx)
-        if not receipt:
+        if not receipt and hit is None:  # a possible duplicate waits for the owner's answer first, as at read time
             await session.flush()
             await ai_transfers.settle(session, tx.id, allow_auto=False)  # a possible transfer only, never automatic
         merge = (task.parsed_result or {}).get("merge")
         if merge and merge.get("reverse"):  # a reverse possible match without its own transaction: now it has one
             task.parsed_result = {**task.parsed_result, "merge": {k: v for k, v in merge.items() if k != "reverse"}}
-        await session.commit()
+        if commit:
+            await session.commit()
+        else:
+            await session.flush()
     except tx_service.TransactionError as exc:  # includes TransactionValidationError
-        await session.rollback()
+        if commit:
+            await session.rollback()
         raise ReviewInvalid(str(exc)) from exc
+    except BaseException:
+        if commit:
+            await session.rollback()
+        raise
+    return schemas.ActionResult(
+        task_id=task_id, transaction=await _summary_of(session, tx), possible_duplicate=hit is not None
+    )
+
+
+# ------------------------------------------------------------------ assign many (Phase 22.18)
+
+
+def _in_sender_group(task: AITask, key: str) -> bool:
+    ref = (task.parsed_result or {}).get("sender_group")
+    return isinstance(ref, dict) and f"{ref.get('kind')}:{ref.get('hash')}" == key
+
+
+async def assign_many(
+    session: AsyncSession, user: User, data: schemas.AssignMany
+) -> schemas.AssignManyResult:
+    """Book many "Needs account" mail and SMS items to one account, each through ``create_from_task`` in its own
+    savepoint (so a refused or failing one is reported and never undoes the rest). From a sender group the owner has
+    said the sender's mail belongs to this account: the evidence is marked ``via_sender``. No sender link is made:
+    imported mail is not verified."""
+    if len(data.task_ids) > BULK_MAX:
+        raise ReviewInvalid(f"At most {BULK_MAX} items at a time")
+    account = (
+        await session.execute(
+            select(Account).where(Account.id == data.account_id, Account.user_id == user.id, Account.is_active.is_(True))
+        )
+    ).scalar_one_or_none()
+    if account is None:
+        raise ReviewNotFound("Account not found")
+    if account.type not in sender_links.LINKABLE:
+        raise ReviewInvalid("Choose a wallet, bank or card account")
+    account_id, account_name = account.id, account.name
+    booked: list[uuid.UUID] = []
+    flagged: list[uuid.UUID] = []
+    failed: list[schemas.AssignFailed] = []
+    seen: set[uuid.UUID] = set()
+    try:
+        await dup.lock_user(session, user.id)  # once, before any task row lock: the same order as the worker
+        for task_id in data.task_ids:
+            if task_id in seen:
+                continue
+            seen.add(task_id)
+            try:
+                async with session.begin_nested():
+                    task = (
+                        await session.execute(select(AITask).where(AITask.id == task_id, AITask.user_id == user.id))
+                    ).scalar_one_or_none()
+                    if task is None:
+                        raise ReviewNotFound("Task not found")
+                    if task.type not in ("sms", "email") or _classify(task) != "unlinked":
+                        raise ReviewConflict("Only a text or mail that is waiting for an account")
+                    if data.from_sender_group is not None and not _in_sender_group(task, data.from_sender_group):
+                        raise ReviewConflict("Not from that sender")
+                    result = await create_from_task(
+                        session, user, task_id, schemas.CreateFromTask(account_id=account_id), commit=False,
+                        via_sender=data.from_sender_group is not None,
+                    )
+            except ReviewError as exc:
+                failed.append(schemas.AssignFailed(task_id=task_id, reason=str(exc)))
+            except Exception:  # noqa: BLE001 - one item failing must not stop the others
+                failed.append(schemas.AssignFailed(task_id=task_id, reason="Could not be booked"))
+            else:
+                (flagged if result.possible_duplicate else booked).append(task_id)
+        await session.commit()
     except BaseException:
         await session.rollback()
         raise
-    return schemas.ActionResult(task_id=task_id, transaction=await _summary_of(session, tx))
+    return schemas.AssignManyResult(
+        booked=len(booked) + len(flagged), flagged=len(flagged), failed=failed,
+        booked_ids=[*booked, *flagged], flagged_ids=flagged, account_name=account_name,
+    )

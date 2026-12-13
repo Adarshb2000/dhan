@@ -39,14 +39,47 @@ function Sample({ tx }) {
   )
 }
 
+// Phase 22.18: the senders of the items that wait for an account, with one button to book them all to one account.
+// The owner confirms the account, so the server treats these messages as that sender's.
+function WaitingGroups({ waiting, onAssign }) {
+  if (!waiting || waiting.length === 0) return null
+  return (
+    <section className="model-groups model-groups--waiting" aria-label="Waiting for an account, by sender">
+      <h2 className="model-groups__title">Waiting for an account</h2>
+      <ul className="model-groups__list">
+        {waiting.map((group) => (
+          <li key={group.key} className="model-group glass">
+            <div className="model-group__head">
+              <span className="model-group__name">
+                {groupName(group)} · {reads(group.count)}
+              </span>
+            </div>
+            <div className="model-group__actions">
+              <button
+                type="button"
+                className="btn btn-primary"
+                aria-label={`Assign all ${group.count} from ${groupName(group)} to an account`}
+                onClick={() => onAssign(group)}
+              >
+                Assign all to account…
+              </button>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
+}
+
 // Phase 22.7: the plain model reads of Review, grouped by who sent the message. One group is approved with its own
 // ids (the server refuses if they moved). "Show all" lists just that group's cards below. Imported mail never makes
 // a sender trusted, and a group counts once per sender whatever its size.
-export default function ModelReadGroups({ groups, shown, onShow, onApprove, everyCard, onEveryCard }) {
+export default function ModelReadGroups({ groups, shown, onShow, onApprove, everyCard, onEveryCard, waiting = [], onAssign }) {
   const [confirm, setConfirm] = useState(null) // the group (or 'all') being confirmed
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  if (!groups || groups.length === 0) return null
+  if ((!groups || groups.length === 0) && waiting.length === 0) return null
+  if (!groups || groups.length === 0) return <WaitingGroups waiting={waiting} onAssign={onAssign} />
   const total = groups.reduce((n, g) => n + g.count, 0)
   const target = confirm === 'all' ? null : confirm
   const count = confirm === 'all' ? total : confirm?.count
@@ -123,6 +156,7 @@ export default function ModelReadGroups({ groups, shown, onShow, onApprove, ever
           )
         })}
       </ul>
+      <WaitingGroups waiting={waiting} onAssign={onAssign} />
       {confirm && (
         <Modal title={target ? `Approve ${count} from ${groupName(target)}?` : 'Approve all model reads?'} onClose={() => !busy && setConfirm(null)}>
           <p>
