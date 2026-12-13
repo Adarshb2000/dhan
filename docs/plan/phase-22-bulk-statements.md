@@ -898,3 +898,56 @@ Frontend, Playwright at 390 and 1280:
 - The account form sender list.
 - The Review "always use" offer.
 - No overflow; `check:tokens` passes.
+
+---
+
+# 22.17 Reward credits, and "Set balance" on an account
+
+## Why (owner)
+
+- Amazon Pay mails a reward credit: "Thank you for using Amazon Pay ICICI Bank Credit Card. We have added reward
+  points ... to your Amazon Pay balance 'Gifts and Credits'. Received / Amount / Amazon Pay eGift Card ₹3,895.00 /
+  Reference ID ...". The mail has no number.
+  - Nothing deterministic says it is a credit. "Thank you for using ... Credit Card" can lead the model to read it
+    as a ₹3,895 card spend.
+  - The category is left to the model.
+  - With 22.16 the sender link puts it on the wallet, but the direction and category still need to be right.
+- After importing six months of mail, an account's balance can differ from the bank's. The owner asked for an
+  adjustment option, but only if it is really needed.
+- Architect's decision: no new adjustment transaction type.
+  - A plain transaction would count as spend or income in budgets, categories and reports.
+  - Accounts already have `opening_balance` (in the form, and used by `_balance_stmt`).
+  - What is missing is a way to say "the balance today is X" without doing the arithmetic.
+
+## Design
+
+1. **Reward and gift-card credits.**
+   - `backend/app/ai/reward_credit.py` gets `is_reward_credit(text)`. It matches when the text has:
+     - a credit phrase: "added ... to your (Amazon Pay|wallet|...) balance", "reward points ... (added|credited)",
+       "cashback (of ...)? (credited|added)", or "Received" together with "eGift|gift card";
+     - and no spend phrase. Reuse the 22.15 money-moved veto idea, but note that "Thank you for using" alone must not
+       veto.
+   - When it matches, the read is forced to `type=credit` and the category to `income/refunds-and-cashback`
+     (`category_source="rule"`).
+   - It also never becomes a card statement or debit notice.
+   - Place it where the 22.11 and 22.15 checks run. The model still extracts the amount and the merchant.
+   - Fixtures: the Amazon Pay reward mail above (sanitised), a bank cashback credit SMS, and a CRED reward. As
+     negatives: a card spend that mentions "earn reward points", and a statement that lists reward points earned.
+2. **Set balance.**
+   - The account detail gets a "Set balance" action. The owner enters the real balance today. For a credit card,
+     that is the amount owed, entered as the bank shows it; follow the existing card sign convention.
+   - The server sets `opening_balance` so the computed confirmed balance equals the figure:
+     `POST /accounts/{id}/set-balance {balance}` sets `opening_balance += balance − current_balance`, returns the
+     new balance, and is owner-scoped. It is refused for splits, deposit and cash-rollup accounts where the balance
+     is derived.
+   - The form shows the current computed balance and the difference before saving.
+   - If the account has items pending in Review, it warns: "N items still wait in Review; approving them will move
+     the balance again. Clear Review first for an exact figure."
+   - No transaction is created, so budgets and reports are untouched.
+
+## Tests
+
+- The reward rule matches the fixtures and not the negatives; a forced credit gets the Refunds & Cashback category.
+- set-balance: the arithmetic for bank and credit card, owner scoping, refused types, and the pending-count warning
+  data.
+- Playwright at 390 and 1280: the Set balance flow and the warning; no overflow; `check:tokens` passes.
