@@ -694,3 +694,74 @@ tags; migration 0022; evidence rows carry origin (mail, receipt, statement, gone
 for history, rule, llm, fallback and manual edit; subscription keywords map to Subscriptions; the categories header
 text. Playwright at 360 and 1280: the picker (search, pick, type), icons shown on cards, chips and rows, the Sources
 mail popup, the caret target size, no overflow.
+
+---
+
+# 22.14 Review sections, go to the exact item, FD balance, grouped Accounts
+
+## Why (owner)
+
+- Review mixes "Needs account", "Duplicate", "Transfer" and "New" items in one list sorted by date. The owner wants
+  them grouped by kind.
+- An FD whose funding debit waits in Review says so, but there is no way to reach that debit: finding it by hand in
+  a long queue is not possible. Any "go to Review" link should scroll to the item and highlight it.
+- The FD detail page header shows ₹0.00 while the debit waits. The account card already shows the principal; the
+  detail hero does not.
+- Accounts is one flat grid. The owner wants sections: bank accounts, credit cards, FDs, brokerage and so on.
+  (There is no loan account type today; none is added here.)
+
+## Design
+
+1. **Review sections by kind.**
+   - Loose items, the ones not in a statement group or a sender group, are split into sections in this order:
+     Needs account (`unlinked`), Duplicates (`possible_duplicate`), Transfers (`possible_transfer`), Possible
+     matches (`potential_match`), Fixed deposits (`fixed_deposit`), New (`transaction`). Any unknown kind falls into
+     a last "Other" section, so nothing is ever hidden.
+   - Each section has a header showing the label and the count, collapsible with a 44px target. Its open state is
+     stored in localStorage (`paisa.review.sections`). Inside a section, items keep their current order.
+   - The header has "Select all" for its bulk-dismissable items when the section has any (BULK_KINDS).
+   - Sections are used in both the grid view and the list view. Statement groups and sender groups stay as they
+     are, above the sections. Empty sections are not shown.
+2. **Go to the exact Review item.**
+   - Review accepts `?focus=<kind>:<id>`, the same key the page already uses per item (`keyOf`).
+   - On load:
+     1. Find the item.
+     2. If it is hidden, make it visible: clear a "Show all" sender filter or show every card if it sits in a sender
+        group, open its statement group, open its kind section, and expand its row in list view.
+     3. Scroll it into view (`block: 'center'`).
+     4. Highlight it for about 3 s with a token-based outline that respects `prefers-reduced-motion`.
+     5. Move focus to the card for keyboard and screen-reader users.
+   - If the item is not pending any more, show a toast: "That item is no longer waiting in Review." Then remove the
+     param with `replace`.
+   - Expose the key a deposit needs: `DepositOut` gains `funding_review_key` and `closure_review_key`
+     (`"<kind>:<id>"` or null). The server computes them from the pending item that holds the funding or closure
+     transaction, which may be a plain pending `transaction` or a transfer/duplicate pair item. Check which item kind
+     actually carries an FD funding debit today, and resolve to that.
+   - DepositPanel: the funding and closure notices each get a "Go to it in Review" link to `/review?focus=<key>`
+     when the key is set.
+   - Other existing "go to Review" links should pass `focus` too where they know the item. List the ones changed in
+     the report.
+3. **FD detail balance.** While `funding_pending` is set, the AccountDetail hero shows the principal with "Debit
+   waiting in Review" as its secondary line, the same as AccountCard. Factor the rule into one helper used by both.
+4. **Accounts grouped by type.**
+   - Sections in this order: Bank accounts (`bank`), Credit cards (`credit_card`), Wallets and cash (`wallet`,
+     `cash`), Fixed deposits (`deposit`), Brokerage (`brokerage`), then Splits (`splits`) and any unknown type under
+     "Other".
+   - Each section heading shows its count and its total in the default currency, using the same conversion and the
+     same "without a rate" exclusion as the page's Net total.
+   - Empty sections are hidden. The grid layout inside a section is unchanged, and swipe edit/delete still works.
+
+## Tests
+
+Backend: `funding_review_key` points at the pending item holding the funding debit, for each kind it can sit in. It
+is null once approved, owner-scoped, and the same for the closure key.
+
+Frontend, Playwright at 360 and 1280:
+- Review shows the sections in order with their counts, collapses them, and remembers that.
+- Select all inside a section works.
+- `?focus=` on an item inside a collapsed section, inside a statement group, and inside a sender group scrolls to it
+  and highlights it.
+- A stale `?focus=` shows the toast.
+- The FD detail hero shows the principal while the debit waits.
+- Accounts shows the sections with their totals.
+- No horizontal overflow; `check-tokens` passes.
