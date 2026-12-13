@@ -9,7 +9,7 @@ import EmptyState from '../components/ui/EmptyState.jsx'
 import { useToast } from '../context/ToastContext.jsx'
 import PullToRefresh from '../components/ui/PullToRefresh.jsx'
 import { useAuth } from '../context/AuthContext.jsx'
-import { groupAccounts } from '../components/accounts/accountTypes.js'
+import { fundingWait, groupAccounts } from '../components/accounts/accountTypes.js'
 import { formatMoney } from '../utils/money.js'
 import '../components/accounts/Accounts.css'
 
@@ -58,6 +58,13 @@ export default function Accounts() {
   const sumCents = (list) =>
     list.reduce((sum, account) => sum + (account.balance_in_default == null ? 0 : Math.round(Number(account.balance_in_default) * 100)), 0)
   const totalCents = sumCents(rated)
+  // A section shows what its cards show: a deposit whose funding debit waits in Review counts at its principal
+  // (default currency only). Net does not: the bank's balance still holds that money until the debit is approved.
+  const waitingCents = (list) =>
+    list.reduce((sum, account) => {
+      const principal = fundingWait(account)
+      return principal && account.currency === defaultCurrency ? sum + Math.round(Number(principal) * 100) : sum
+    }, 0)
   const sections = groupAccounts(accounts || [])
 
   return (
@@ -99,6 +106,7 @@ export default function Accounts() {
         {accounts && accounts.length > 0 && (
           sections.map((section) => {
             const missing = section.accounts.filter((a) => a.balance_in_default == null).length
+            const waiting = waitingCents(section.accounts)
             return (
               <section key={section.id} className="accounts-section" aria-labelledby={`accounts-section-${section.id}`}>
                 <h2 id={`accounts-section-${section.id}`} className="accounts-section__head">
@@ -106,7 +114,8 @@ export default function Accounts() {
                     {section.label} <span className="accounts-section__count">{section.accounts.length}</span>
                   </span>
                   <span className="amount accounts-section__total">
-                    {formatMoney(sumCents(section.accounts) / 100, defaultCurrency)}
+                    {formatMoney((sumCents(section.accounts) + waiting) / 100, defaultCurrency)}
+                    {waiting > 0 && <small className="accounts-header__note"> (incl. {formatMoney(waiting / 100, defaultCurrency)} waiting in Review)</small>}
                     {missing > 0 && <small className="accounts-header__note"> (excl. {missing} without a rate)</small>}
                   </span>
                 </h2>
