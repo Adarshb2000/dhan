@@ -11,7 +11,7 @@ from app.models import User
 from app.review import duplicates as duplicates_service
 from app.review import service
 from app.review import transfers as transfers_service
-from app.review.schemas import ActionResult, AssignMany, AssignManyResult, BulkItems, DismissManyResult, UndismissManyResult, ApproveAllResult, ApproveModelReads, AutoAddedItem, AutoMergedItem, ModelReadGroups, ModelReads, EvidenceOut, CreateFromTask, PairInfo, PickCard, RecheckResult, ReviewCount, ReviewItem
+from app.review.schemas import ActionResult, AssignMany, AssignManyResult, MergeMany, MergeManyResult, BulkItems, DismissManyResult, UndismissManyResult, ApproveAllResult, ApproveModelReads, AutoAddedItem, AutoMergedItem, ModelReadGroups, ModelReads, EvidenceOut, CreateFromTask, PairInfo, PickCard, RecheckResult, ReviewCount, ReviewItem
 from app.transactions.schemas import TransactionUpdate
 
 router = APIRouter()
@@ -130,6 +130,11 @@ async def dismiss_many(data: BulkItems, current_user: User = Depends(get_active_
 @router.post("/assign-many", response_model=AssignManyResult)
 async def assign_many(data: AssignMany, current_user: User = Depends(get_active_user), session: AsyncSession = Depends(get_db)):
     return await _run(service.assign_many(session, current_user, data))
+
+
+@router.post("/merge-many", response_model=MergeManyResult)
+async def merge_many(data: MergeMany, current_user: User = Depends(get_active_user), session: AsyncSession = Depends(get_db)):
+    return await _run(service.merge_many(session, current_user.id, data))
 
 
 @router.post("/undismiss-many", response_model=UndismissManyResult)

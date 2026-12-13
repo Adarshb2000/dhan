@@ -257,6 +257,8 @@ async def _compare_with_bank(session: AsyncSession, user_id: uuid.UUID, mine: Tr
         "reverse": True,  # the receipt keeps its own transaction while it waits
         "why_code": decision.code,
         "why": decision.why,
+        "diff": str(decision.diff),
+        "day_gap": decision.day_gap,
     }
     task.parsed_result = parsed
     task.matched_transaction_id = decision.candidate.transaction_id
@@ -353,86 +355,111 @@ async def same(session: AsyncSession, user_id: uuid.UUID, tx_id: uuid.UUID) -> s
     the copy under review goes; of two receipts, the one with fewer items goes."""
     try:
         await dup.lock_user(session, user_id)
-        mine, ev, other = await _lock_pair(session, user_id, tx_id)
-        drop, keep = mine, other
-        if await _keeps_the_other(session, mine, other) or await _wallet_yields(session, mine, other):
-            drop, keep = other, mine
-            ev.possible_of = ev.possible_reason = None  # the flag belongs to the survivor now, and is answered
-        if keep.status == "discarded":
-            raise ReviewConflict("The other transaction was discarded")
-        if (await session.execute(select(exists().where(Split.transaction_id == drop.id)))).scalar_one():
-            raise ReviewConflict("This copy has splits; remove them first")
-        if (
-            await session.execute(
-                select(exists().where(AITask.matched_transaction_id == drop.id, AITask.user_id == user_id))
-            )
-        ).scalar_one():
-            raise ReviewConflict("A receipt is attached to this copy; undo that first")
-        snapshot = await matcher.snapshot_transaction(session, drop)
-        snapshot.update(
-            destination_account_id=None if drop.destination_account_id is None else str(drop.destination_account_id),
-            ai_source=drop.ai_source,
-            ai_task_id=None if drop.ai_task_id is None else str(drop.ai_task_id),
-            statement_import_id=None if drop.statement_import_id is None else str(drop.statement_import_id),
-            time_precision=drop.time_precision,
-            time_source=drop.time_source,
-        )
-        rows = (
-            await session.execute(select(TransactionEvidence).where(TransactionEvidence.transaction_id == drop.id).with_for_update())
-        ).scalars().all()
-        # A wallet read merged into the card or bank debit that paid for it: the card side often names only the wallet
-        # ("AMAZON PAY INDIA"), the wallet's mail names the merchant. The survivor takes that merchant; undo puts it back.
-        wallet_row = next((r for r in rows if r.link == "primary" and r.via_sender), None)
-        renamed = None
-        if wallet_row is not None and wallet_row.merchant and not await _via_sender(session, keep.id):
-            merchant = wallet_row.merchant[:500]
-            if merchant != keep.description:
-                renamed = {"kept_description": keep.description, "merged_description": merchant}
-                keep.description = merchant
-        earlier_tasks = []
-        undoable = None
-        for row in rows:
-            row.transaction_id = keep.id
-            row.possible_of = row.possible_reason = None
-            if row.link == "primary":
-                undoable = undoable or row
-                row.link = "duplicate"
-                row.merge = {
-                    "duplicate_of": str(keep.id), "rule": "user", "reason": SAME_REASON, "auto": False, "snapshot": snapshot,
-                    **(renamed or {}),
-                }
-            else:
-                # A copy that was merged into this one earlier keeps its own undo snapshot; it now points at the survivor.
-                if row.merge and row.merge.get("duplicate_of"):
-                    row.merge = {**row.merge, "duplicate_of": str(keep.id)}
-                if row.task_id is not None:
-                    earlier_tasks.append(row)
-        await session.flush()
-        for row in earlier_tasks:
-            task = (
-                await session.execute(select(AITask).where(AITask.id == row.task_id, AITask.user_id == user_id).with_for_update())
-            ).scalar_one_or_none()
-            if task is not None and (task.parsed_result or {}).get("duplicate_of"):
-                old = task.parsed_result["duplicate_of"]
-                task.linked_transaction_id = keep.id
-                dup.mark_task(task, {**dup.duplicate_record(keep, old.get("rule", "user"), old.get("reason", ""), auto=bool(old.get("auto")), evidence_id=row.id)})
-        record = dup.duplicate_record(keep, "user", SAME_REASON, auto=False, evidence_id=(undoable or ev).id)
-        if drop.ai_task_id is not None:
-            task = (
-                await session.execute(
-                    select(AITask).where(AITask.id == drop.ai_task_id, AITask.user_id == user_id).with_for_update()
-                )
-            ).scalar_one_or_none()
-            if task is not None:
-                task.linked_transaction_id = keep.id
-                dup.mark_task(task, record)
-        await session.flush()
-        await session.delete(drop)
+        keep, undoable, ev, _record = await _merge_pair(session, user_id, tx_id)
         await session.commit()
     except BaseException:
         await session.rollback()
         raise
     return schemas.ActionResult(task_id=(undoable or ev).task_id, transaction=await _summary_of(session, keep), evidence_id=(undoable or ev).id)
+
+
+async def auto_same(session: AsyncSession, user_id: uuid.UUID, tx_id: uuid.UUID) -> tuple[uuid.UUID, dict] | None:
+    """Phase 22.19: the same merge Review's "Same" does, for an obvious wallet pair, in the CALLER's DB transaction (the
+    caller holds the user's duplicate lock and commits). ``tx_id`` is the transaction just booked, flagged as a possible
+    duplicate of the other side. Returns (survivor id, the ``duplicate_of`` record for the task), or None when it could
+    not be merged (it then stays a possible duplicate for the owner). Never raises for a conflict: a savepoint undoes it."""
+    try:
+        async with session.begin_nested():
+            keep, _undoable, _ev, record = await _merge_pair(session, user_id, tx_id, auto=True)
+            return keep.id, record
+    except (ReviewConflict, ReviewNotFound):
+        return None
+
+
+async def _merge_pair(
+    session: AsyncSession, user_id: uuid.UUID, tx_id: uuid.UUID, *, auto: bool = False
+) -> tuple[Transaction, TransactionEvidence | None, TransactionEvidence, dict]:
+    """Merge a possible duplicate with the transaction it is flagged against: (survivor, the undoable evidence row, this
+    transaction's flagged evidence, the ``duplicate_of`` record). Flushes only; the caller commits. ``auto`` records it as the system's own merge."""
+    mine, ev, other = await _lock_pair(session, user_id, tx_id)
+    reason = ev.possible_reason or SAME_REASON
+    drop, keep = mine, other
+    if await _keeps_the_other(session, mine, other) or await _wallet_yields(session, mine, other):
+        drop, keep = other, mine
+        ev.possible_of = ev.possible_reason = None  # the flag belongs to the survivor now, and is answered
+    if keep.status == "discarded":
+        raise ReviewConflict("The other transaction was discarded")
+    if (await session.execute(select(exists().where(Split.transaction_id == drop.id)))).scalar_one():
+        raise ReviewConflict("This copy has splits; remove them first")
+    if (
+        await session.execute(
+            select(exists().where(AITask.matched_transaction_id == drop.id, AITask.user_id == user_id))
+        )
+    ).scalar_one():
+        raise ReviewConflict("A receipt is attached to this copy; undo that first")
+    snapshot = await matcher.snapshot_transaction(session, drop)
+    snapshot.update(
+        destination_account_id=None if drop.destination_account_id is None else str(drop.destination_account_id),
+        ai_source=drop.ai_source,
+        ai_task_id=None if drop.ai_task_id is None else str(drop.ai_task_id),
+        statement_import_id=None if drop.statement_import_id is None else str(drop.statement_import_id),
+        time_precision=drop.time_precision,
+        time_source=drop.time_source,
+    )
+    rows = (
+        await session.execute(select(TransactionEvidence).where(TransactionEvidence.transaction_id == drop.id).with_for_update())
+    ).scalars().all()
+    # A wallet read merged into the card or bank debit that paid for it: the card side often names only the wallet
+    # ("AMAZON PAY INDIA"), the wallet's mail names the merchant. The survivor takes that merchant; undo puts it back.
+    wallet_row = next((r for r in rows if r.link == "primary" and r.via_sender), None)
+    renamed = None
+    if wallet_row is not None and wallet_row.merchant and not await _via_sender(session, keep.id):
+        merchant = wallet_row.merchant[:500]
+        if merchant != keep.description:
+            renamed = {"kept_description": keep.description, "merged_description": merchant}
+            keep.description = merchant
+    earlier_tasks = []
+    undoable = None
+    for row in rows:
+        row.transaction_id = keep.id
+        row.possible_of = row.possible_reason = None
+        if row.link == "primary":
+            undoable = undoable or row
+            row.link = "duplicate"
+            row.merge = {
+                "duplicate_of": str(keep.id), "rule": "linked_twin" if auto else "user",
+                "reason": reason if auto else SAME_REASON, "auto": auto, "snapshot": snapshot,
+                **(renamed or {}),
+            }
+        else:
+            # A copy that was merged into this one earlier keeps its own undo snapshot; it now points at the survivor.
+            if row.merge and row.merge.get("duplicate_of"):
+                row.merge = {**row.merge, "duplicate_of": str(keep.id)}
+            if row.task_id is not None:
+                earlier_tasks.append(row)
+    await session.flush()
+    for row in earlier_tasks:
+        task = (
+            await session.execute(select(AITask).where(AITask.id == row.task_id, AITask.user_id == user_id).with_for_update())
+        ).scalar_one_or_none()
+        if task is not None and (task.parsed_result or {}).get("duplicate_of"):
+            old = task.parsed_result["duplicate_of"]
+            task.linked_transaction_id = keep.id
+            dup.mark_task(task, {**dup.duplicate_record(keep, old.get("rule", "user"), old.get("reason", ""), auto=bool(old.get("auto")), evidence_id=row.id)})
+    record = dup.duplicate_record(keep, "linked_twin" if auto else "user", reason if auto else SAME_REASON, auto=auto, evidence_id=(undoable or ev).id)
+    if drop.ai_task_id is not None:
+        task = (
+            await session.execute(
+                select(AITask).where(AITask.id == drop.ai_task_id, AITask.user_id == user_id).with_for_update()
+            )
+        ).scalar_one_or_none()
+        if task is not None:
+            task.linked_transaction_id = keep.id
+            dup.mark_task(task, record)
+    await session.flush()
+    await session.delete(drop)
+    await session.flush()
+    return keep, undoable, ev, record
 
 
 # ------------------------------------------------------------------ undo

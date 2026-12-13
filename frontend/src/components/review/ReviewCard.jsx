@@ -28,6 +28,35 @@ export function Confidence({ confidence }) {
   return band ? <span className={`review-conf review-conf--${band.tone}`}>{band.label}</span> : null
 }
 
+// How far a possible match is from the receipt (Phase 22.19): "Receipt Rs 113.57 · paid Rs 114.00 · Rs 0.43 more", and the
+// gap in days. Nothing when the amount and the day are the same.
+function MatchGap({ item }) {
+  const tx = item.transaction
+  if (!tx || item.amount == null) return null
+  const diff = Number(tx.total_amount) - Number(item.amount)
+  const days = Number(item.parsed?.merge?.day_gap || 0)
+  const cents = Math.round(Math.abs(diff) * 100)
+  if (cents === 0 && days === 0) return null
+  const parts = []
+  if (cents > 0) {
+    parts.push(
+      `Receipt ${formatMoney(item.amount, item.currency)} · paid ${formatMoney(tx.total_amount, tx.currency)} · ${formatMoney(
+        cents / 100,
+        tx.currency,
+      )} ${diff > 0 ? 'more' : 'less'}`,
+    )
+  }
+  if (days !== 0) {
+    const n = Math.abs(days)
+    parts.push(`paid ${n} day${n === 1 ? '' : 's'} ${days > 0 ? 'after' : 'before'} the receipt`)
+  }
+  return (
+    <div className="review-card__notice" data-testid="match-gap">
+      {parts.join(' · ')}
+    </div>
+  )
+}
+
 function TargetSummary({ tx }) {
   if (!tx) return null
   return (
@@ -231,6 +260,7 @@ export default function ReviewCard({ item, accounts, categories, tags, error: se
       {item.kind === 'potential_match' && (
         <>
           <div className="review-card__notice">This may match an existing transaction</div>
+          <MatchGap item={item} />
           <TargetSummary tx={item.transaction} />
         </>
       )}

@@ -23,6 +23,7 @@ from app.ai.parsing import LLM_MAX_CONFIDENCE, day_stamp
 from app.ai import sender_links
 from app.ai.service import _default_category_id, candidate_from_stored
 from app.ai import duplicates as dup
+from app.ai import reverse_link
 from app.ai import transfers as ai_transfers
 from app.categories.kinds import category_kind
 from app.models import (
@@ -1030,7 +1031,46 @@ async def list_auto_added(session: AsyncSession, user_id: uuid.UUID, days: int) 
                 origin=origins[tx.id],
             )
         )
+    out.extend(await _auto_paired(session, user_id, cutoff))
+    out.sort(key=lambda item: item.added_at, reverse=True)
     return out
+
+
+async def _auto_paired(session: AsyncSession, user_id: uuid.UUID, cutoff: datetime) -> list[schemas.AutoAddedItem]:
+    """Wallet pairs merged by themselves (Phase 22.19): the survivor, with the evidence row that undoes the merge."""
+    rows = (
+        await session.execute(
+            select(TransactionEvidence, Transaction)
+            .join(Transaction, Transaction.id == TransactionEvidence.transaction_id)
+            .where(
+                TransactionEvidence.user_id == user_id,
+                TransactionEvidence.link == "duplicate",
+                TransactionEvidence.merge["rule"].astext == "linked_twin",
+                TransactionEvidence.merge["auto"].as_boolean().is_(True),
+                TransactionEvidence.created_at >= cutoff,
+                Transaction.status != "discarded",
+            )
+            .order_by(TransactionEvidence.created_at.desc(), TransactionEvidence.id)
+        )
+    ).all()
+    if not rows:
+        return []
+    summaries = await _summaries(session, [t for _, t in rows])
+    origins = await sources.resolve(session, user_id, [sources.Ref(t.id, t.ai_task_id, t.statement_import_id, t) for _, t in rows])
+    return [
+        schemas.AutoAddedItem(
+            transaction=summaries[tx.id],
+            sender_label=None,
+            reason="Merged by itself: " + str((ev.merge or {}).get("reason") or "a wallet payment and the card or bank debit that paid for it"),
+            added_at=ev.created_at,
+            can_undo=bool((ev.merge or {}).get("snapshot")),
+            note=None,
+            origin=origins[tx.id],
+            kind="wallet_pair",
+            evidence_id=ev.id,
+        )
+        for ev, tx in rows
+    ]
 
 
 async def undo_auto_added(session: AsyncSession, user_id: uuid.UUID, tx_id: uuid.UUID) -> schemas.ActionResult:
@@ -1062,7 +1102,10 @@ async def undo_auto_added(session: AsyncSession, user_id: uuid.UUID, tx_id: uuid
 # ------------------------------------------------------------------ task actions
 
 
-async def merge_task(session: AsyncSession, user_id: uuid.UUID, task_id: uuid.UUID) -> schemas.ActionResult:
+async def merge_task(
+    session: AsyncSession, user_id: uuid.UUID, task_id: uuid.UUID, *, commit: bool = True
+) -> schemas.ActionResult:
+    """Merge a potential match. ``commit=False`` is for ``merge_many``, which holds a savepoint per item and commits."""
     try:
         await dup.lock_user(session, user_id)  # first, before any row lock: merging writes receipt evidence
         task, target = await _lock_task(session, user_id, task_id, with_target=True)
@@ -1139,11 +1182,59 @@ async def merge_task(session: AsyncSession, user_id: uuid.UUID, task_id: uuid.UU
             await session.flush()
             await session.execute(delete(Transaction).where(Transaction.id == own_id, Transaction.user_id == user_id))
             session.expunge(own)
+        if commit:
+            await session.commit()
+        else:
+            await session.flush()
+    except BaseException:
+        if commit:
+            await session.rollback()
+        raise
+    return schemas.ActionResult(task_id=task_id, transaction=await _summary_of(session, target))
+
+
+async def merge_many(session: AsyncSession, user_id: uuid.UUID, data: schemas.MergeMany) -> schemas.MergeManyResult:
+    """Merge every listed possible match that has ONE candidate (Phase 22.19), each through ``merge_task`` in its own
+    savepoint: one that fails is reported and never undoes the others. A tie or a split-bearing target is skipped (the
+    owner picks the transaction there). Owner-scoped: another user's id is simply not found."""
+    if len(data.task_ids) > BULK_MAX:
+        raise ReviewInvalid(f"At most {BULK_MAX} items at a time")
+    merged: list[uuid.UUID] = []
+    skipped: list[uuid.UUID] = []
+    failed: list[schemas.AssignFailed] = []
+    seen: set[uuid.UUID] = set()
+    try:
+        await dup.lock_user(session, user_id)  # once, before any row lock: the same order as every other action
+        for task_id in data.task_ids:
+            if task_id in seen:
+                continue
+            seen.add(task_id)
+            try:
+                async with session.begin_nested():
+                    task = (
+                        await session.execute(select(AITask).where(AITask.id == task_id, AITask.user_id == user_id))
+                    ).scalar_one_or_none()
+                    if task is None:
+                        raise ReviewNotFound("Task not found")
+                    merge = (task.parsed_result or {}).get("merge") or {}
+                    if _classify(task) != "potential":
+                        raise ReviewConflict("Task is not a potential match")
+                    if merge.get("tie") or merge.get("has_splits"):
+                        skipped.append(task_id)
+                        continue
+                    await merge_task(session, user_id, task_id, commit=False)
+            except ReviewError as exc:
+                failed.append(schemas.AssignFailed(task_id=task_id, reason=str(exc)))
+            except Exception:  # noqa: BLE001 - one item failing must not stop the others
+                failed.append(schemas.AssignFailed(task_id=task_id, reason="Could not be merged"))
+            else:
+                if task_id not in skipped:
+                    merged.append(task_id)
         await session.commit()
     except BaseException:
         await session.rollback()
         raise
-    return schemas.ActionResult(task_id=task_id, transaction=await _summary_of(session, target))
+    return schemas.MergeManyResult(merged=len(merged), merged_ids=merged, skipped=len(skipped), skipped_ids=skipped, failed=failed)
 
 
 async def unmerge_task(session: AsyncSession, user_id: uuid.UUID, task_id: uuid.UUID) -> schemas.ActionResult:
@@ -1434,6 +1525,8 @@ async def create_from_task(
             )
             if cand is not None:
                 hit = await dup.find(session, cand)  # under the user's lock taken above
+                if not o.get("date"):
+                    when = cand.occurred_at  # the moment the worker would book (with its time of day), not a bare date
         create = TransactionCreate(
             date=when,
             description=description[:500],
@@ -1455,12 +1548,26 @@ async def create_from_task(
             ai_source=task.type,
             ai_confidence=task.confidence,
             ai_task_id=task.id,
+            # What the read says about WHEN (a minute or a second), as the worker books it: the receipt matcher needs it.
+            **({"time_precision": cand.precision, "time_source": cand.time_source} if cand is not None and "date" not in o else {}),
             category_source=_category_source_of(task, receipt, supplied=o.get("components") is not None),
             commit=False,
         )
         task.linked_transaction_id = tx.id
+        paired = False
         if cand is not None:
             await dup.record_primary(session, tx.id, cand, hit)
+            if hit is not None and hit.rule == "linked_twin" and hit.obvious:
+                # An obvious wallet pair merges as Review's "Same" would (Phase 22.19), and is listed under Auto-added.
+                from app.review import duplicates as review_dup  # noqa: PLC0415
+
+                await session.flush()
+                merged = await review_dup.auto_same(session, user.id, tx.id)
+                if merged is not None:
+                    paired, hit = True, None
+                    tx = (
+                        await session.execute(select(Transaction).where(Transaction.id == merged[0]).execution_options(populate_existing=True))
+                    ).scalar_one()
         if receipt and tx_type == "expense":
             # So a later copy of this receipt is recognised: its file hash, printed time and payment line.
             from app.ai import receipt_evidence  # noqa: PLC0415
@@ -1475,9 +1582,16 @@ async def create_from_task(
 
             await session.flush()
             await review_dup._compare_with_bank(session, user.id, tx)
-        if not receipt and hit is None:  # a possible duplicate waits for the owner's answer first, as at read time
+        if not receipt and hit is None and not paired:  # a possible duplicate waits for the owner's answer first, as at read time
             await session.flush()
             await ai_transfers.settle(session, tx.id, allow_auto=False)  # a possible transfer only, never automatic
+        if not receipt and hit is None and not paired and tx_type == "expense" and task.type in ("sms", "email"):
+            # A receipt that was read before this debit links to it now, as the worker does (Phase 22.19): after the
+            # duplicate check, in this same DB transaction. A flagged duplicate waits for the owner's answer first.
+            tx_id = tx.id
+            await session.flush()
+            await reverse_link.link_receipts(session, tx)
+            tx = (await session.execute(select(Transaction).where(Transaction.id == tx_id).execution_options(populate_existing=True))).scalar_one()
         merge = (task.parsed_result or {}).get("merge")
         if merge and merge.get("reverse"):  # a reverse possible match without its own transaction: now it has one
             task.parsed_result = {**task.parsed_result, "merge": {k: v for k, v in merge.items() if k != "reverse"}}

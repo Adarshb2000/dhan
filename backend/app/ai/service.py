@@ -1142,6 +1142,26 @@ async def _book_read(
     tx_id = tx.id  # read before the lookup: a failed attempt expires loaded objects
     tx_status = status
     await dup.record_primary(session, tx_id, cand, hit)
+    if hit is not None and hit.rule == "linked_twin" and hit.obvious:
+        # An obvious wallet pair (one counterpart that day, timed, within 10 minutes): merged as Review's "Same" would,
+        # recorded so it can be undone from Sources and listed under Review's Auto-added (Phase 22.19).
+        from app.review import duplicates as review_dup  # noqa: PLC0415 - it imports the review service
+
+        merged = await review_dup.auto_same(session, task.user_id, tx_id)
+        if merged is not None:
+            keep_id, record = merged
+            result.pop("possible_duplicate_of", None)
+            if keep_id != tx_id:  # this read was the wallet's copy: it now lives on the card or bank debit
+                result["duplicate_of"] = record
+                return result, confidence, keep_id
+            # The wallet's read came first and yielded: this read's own transaction is the survivor, not a copy (the
+            # wallet's task carries the duplicate_of record). It is booked as itself; receipts may still link to it.
+            await session.refresh(tx)  # the merge renamed it (the wallet's merchant)
+            if is_debit:
+                merged_receipt = await reverse_link.link_receipts(session, tx)
+                if merged_receipt is not None:
+                    result["receipt_merged_task_id"] = str(merged_receipt)
+            return result, confidence, tx_id
     if hit is None:
         # Under the same lock: is this the other side of a move between the user's own accounts?
         settled = await transfers.settle(session, tx_id, text=raw_description)

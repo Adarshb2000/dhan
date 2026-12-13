@@ -104,8 +104,9 @@ def test_a7_validity_time_not_accepted_as_print_time():
 
 # A8: slip RRN equals bank RRN but amount differs -> no match.
 def test_a8_rrn_different_amount_no_match():
+    # 22.19: a reference inside the amount band (Rs 10) merges; one outside it is still no match.
     f = matcher.ReceiptFacts(total=D("250.00"), day=date(2025, 12, 5), rrn="123456789012")
-    c = matcher.MatchCandidate(uuid.uuid4(), D("251.00"), datetime(2025, 12, 5, 20, 50, tzinfo=IST), False, "minute", None, frozenset({"123456789012"}))
+    c = matcher.MatchCandidate(uuid.uuid4(), D("300.00"), datetime(2025, 12, 5, 20, 50, tzinfo=IST), False, "minute", None, frozenset({"123456789012"}))
     assert matcher.decide(f, [c]).action == "none"
 
 
@@ -116,8 +117,8 @@ def test_a9_rrn_unique_beats_tie():
     c2 = matcher.MatchCandidate(uuid.uuid4(), D("250.00"), datetime(2025, 12, 5, 20, 49, tzinfo=IST), False, "minute", None, frozenset())
     d = matcher.decide(f, [c1, c2])
     assert d.action == "auto_merge" and d.candidate.transaction_id == c1.transaction_id
-    # no print time + other day still auto by reference? only within 1 day
-    c3 = matcher.MatchCandidate(uuid.uuid4(), D("250.00"), datetime(2025, 12, 7, 20, 50, tzinfo=IST), False, "minute", None, frozenset({"123456789012"}))
+    # 22.19: a reference holds up to 2 days; three days is no match
+    c3 = matcher.MatchCandidate(uuid.uuid4(), D("250.00"), datetime(2025, 12, 8, 20, 50, tzinfo=IST), False, "minute", None, frozenset({"123456789012"}))
     assert matcher.decide(f, [c3]).action == "none"
 
 

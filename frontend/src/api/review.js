@@ -142,6 +142,12 @@ export async function approveModelReads(ids, group = null) {
   return data
 }
 
+// Phase 22.19: merge many possible matches that have one candidate each. Ties and split targets come back as skipped.
+export async function mergeMany(taskIds) {
+  const { data } = await api.post('/review/merge-many', { task_ids: taskIds })
+  return data
+}
+
 export async function listAutoAdded(days = 30, { signal } = {}) {
   const { data } = await api.get('/review/auto-added', { params: { days }, signal })
   return data

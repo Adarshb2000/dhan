@@ -362,6 +362,13 @@ export default function Review() {
 
   const undoAdded = useCallback(
     async (item) => {
+      if (item.kind === 'wallet_pair') {
+        await reviewApi.undoDuplicate(item.evidence_id)
+        setAutoAdded((list) => list.filter((i) => i.evidence_id !== item.evidence_id))
+        toast.success('Merge undone. The two stay separate.')
+        refresh()
+        return
+      }
       await reviewApi.undoAutoAdded(item.transaction.id)
       setAutoAdded((list) => list.filter((i) => i.transaction.id !== item.transaction.id))
       toast.success('Sent back to Review. That sender is no longer trusted.')
@@ -467,6 +474,42 @@ export default function Review() {
     }
     return [...byKey.values()].sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
   }, [pending])
+
+  // Phase 22.19: possible matches with ONE candidate and no splits can be merged together; a tie needs a choice.
+  const mergeable = useMemo(
+    () => (pending || []).filter((i) => i.kind === 'potential_match' && i.transaction && !i.parsed?.merge?.tie && !i.parsed?.merge?.has_splits),
+    [pending],
+  )
+  const [confirmMergeAll, setConfirmMergeAll] = useState(false)
+
+  async function mergeAll() {
+    setBulkBusy(true)
+    try {
+      const ids = mergeable.map((i) => i.task_id)
+      const result = { merged: 0, skipped: 0, failed: [] }
+      for (let start = 0; start < ids.length; start += ASSIGN_MAX) {
+        const part = await reviewApi.mergeMany(ids.slice(start, start + ASSIGN_MAX))
+        result.merged += part.merged
+        result.skipped += part.skipped
+        result.failed.push(...part.failed)
+      }
+      setConfirmMergeAll(false)
+      haptic()
+      const parts = [`${result.merged} merged`]
+      if (result.skipped > 0) parts.push(`${result.skipped} skipped`)
+      if (result.failed.length > 0) parts.push(`${result.failed.length} failed`)
+      const message = parts.join(' · ')
+      if (result.failed.length > 0) toast.error(`${message}: ${[...new Set(result.failed.map((f) => f.reason))].join('; ')}`)
+      else toast.success(message)
+      await Promise.all([loadPending(), refresh()])
+    } catch (err) {
+      setConfirmMergeAll(false)
+      toast.fromError(err, 'Could not merge these.')
+      loadPending()
+    } finally {
+      setBulkBusy(false)
+    }
+  }
 
   async function assignToAccount(accountId) {
     const { ids, group } = assignTarget
@@ -744,6 +787,13 @@ export default function Review() {
                   allSelected={bulk.length > 0 && bulk.every((i) => selected.has(keyOf(i)))}
                   onSelectAll={selectSection}
                   view={view}
+                  headExtra={
+                    section.id === 'potential_match' && mergeable.length > 0 ? (
+                      <button type="button" className="btn btn-secondary btn-sm review-section__merge-all" disabled={bulkBusy} onClick={() => setConfirmMergeAll(true)}>
+                        Merge all with one candidate ({mergeable.length})
+                      </button>
+                    ) : null
+                  }
                 >
                   {section.items.map((item) => renderItem(item))}
                 </ReviewSection>
@@ -780,7 +830,7 @@ export default function Review() {
           {autoAdded && autoAdded.length > 0 && (
             <div className="review-list">
               {autoAdded.map((item) => (
-                <AutoAddedCard key={item.transaction.id} item={item} onUndo={undoAdded} onViewReceipt={openViewer} />
+                <AutoAddedCard key={item.evidence_id || item.transaction.id} item={item} onUndo={undoAdded} onViewReceipt={openViewer} />
               ))}
             </div>
           )}
@@ -788,6 +838,23 @@ export default function Review() {
       )}
 
       </PullToRefresh>
+
+      {confirmMergeAll && (
+        <Modal title="Merge all with one candidate?" onClose={() => !bulkBusy && setConfirmMergeAll(false)}>
+          <p>
+            {mergeable.length} possible match{mergeable.length === 1 ? '' : 'es'} will merge, each receipt into the one
+            transaction it fits. Matches with more than one candidate are left for you. Each merge can be undone.
+          </p>
+          <div style={{ display: 'flex', gap: 'var(--space-3)', marginTop: 'var(--space-4)' }}>
+            <button type="button" className="btn btn-secondary btn-block" disabled={bulkBusy} onClick={() => setConfirmMergeAll(false)}>
+              Cancel
+            </button>
+            <button type="button" className="btn btn-primary btn-block" disabled={bulkBusy} onClick={mergeAll}>
+              {bulkBusy ? 'Merging…' : `Merge ${mergeable.length}`}
+            </button>
+          </div>
+        </Modal>
+      )}
 
       {confirmDiscard && (
         <Modal title="Discard transaction?" onClose={() => setConfirmDiscard(null)}>

@@ -687,7 +687,10 @@ async def process_receipt(
             return task.parsed_result, float(decision.score), None
         except matcher.MergeConflict:
             # Lost a race (target merged/discarded meanwhile): fall back to review.
-            decision = matcher.MatchDecision("potential", decision.candidate, decision.score, code="race", why="the transaction changed")
+            decision = matcher.MatchDecision(
+                "potential", decision.candidate, decision.score, code="race", why="the transaction changed",
+                diff=decision.diff, day_gap=decision.day_gap,
+            )
     if decision.action == "potential":
         task.matched_transaction_id = decision.candidate.transaction_id
         result["merge"] = {
@@ -748,6 +751,8 @@ def _note_why(result: dict | None, decision: matcher.MatchDecision) -> None:
     merge = (result or {}).get("merge")
     if isinstance(merge, dict) and decision.code:
         merge["why_code"], merge["why"] = decision.code, decision.why
+    if isinstance(merge, dict) and decision.candidate is not None:
+        merge["diff"], merge["day_gap"] = str(decision.diff), decision.day_gap  # the Review card shows how far off it is
 
 
 async def _file_sha256(receipt: Receipt) -> str | None:

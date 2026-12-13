@@ -1,6 +1,7 @@
 """Phase 22.16 - accounts linked to senders (a wallet's mails carry no account number) and the cross-account twin rule.
 
-Made-up names and ids only. A linked read is booked to its account at once; the card or bank debit that paid for it is a
+Made-up names and ids only. Phase 22.19: the twin window is the Indian day, and one timed counterpart within 10 minutes
+merges by itself (see test_phase_22_19); these tests keep the pairs in Review by putting them more than 10 minutes apart. A linked read is booked to its account at once; the card or bank debit that paid for it is a
 possible duplicate (rule ``linked_twin``), in either order, never merged on its own."""
 
 import json
@@ -185,7 +186,7 @@ async def test_links_are_owner_scoped(client, user_auth, maker, wallet):
 
 async def test_the_leg_first_then_the_linked_read_is_a_possible_duplicate(client, user_auth, maker, wallet, card):
     await linked_wallet(client, user_auth, maker, wallet)
-    await leg(maker, user_auth)
+    await leg(maker, user_auth, clock="17:40:00")
     mail_task = await wallet_mail(maker, user_auth, txn="P04-0000010-0000010")
     all_tx = [t for t in await txs(maker) if t.total_amount == D("109.95")]
     assert len(all_tx) == 2
@@ -202,7 +203,7 @@ async def test_the_leg_first_then_the_linked_read_is_a_possible_duplicate(client
 async def test_the_linked_read_first_then_the_leg_is_a_possible_duplicate(client, user_auth, maker, wallet, card):
     await linked_wallet(client, user_auth, maker, wallet)
     await wallet_mail(maker, user_auth, txn="P04-0000011-0000011")
-    await leg(maker, user_auth)
+    await leg(maker, user_auth, clock="17:40:00")
     all_tx = [t for t in await txs(maker) if t.total_amount == D("109.95")]
     assert len(all_tx) == 2
     card_tx = next(t for t in all_tx if t.source_account_id == uuid.UUID(card["id"]))
@@ -216,7 +217,7 @@ async def test_the_linked_read_first_then_the_leg_is_a_possible_duplicate(client
 async def test_an_old_bulk_import_gives_the_same_answer_in_either_order(client, user_auth, maker, wallet, card, leg_first):
     """Payment times in the past (a mail import): the time of the mail text decides, never the import time."""
     await linked_wallet(client, user_auth, maker, wallet)
-    kw = dict(day="2025-03-02")
+    kw = dict(day="2025-03-02", clock="17:40:00")
     if leg_first:
         await sms(maker, user_auth, leg_body(**kw), received="2025-03-02T11:40:00+00:00")
         await drain(maker)
@@ -227,12 +228,12 @@ async def test_an_old_bulk_import_gives_the_same_answer_in_either_order(client, 
     assert len(flagged(await evidence(maker))) == 1, task_id
 
 
-async def test_sixteen_minutes_apart_is_not_flagged_and_fifteen_is(client, user_auth, maker, wallet, card):
+async def test_the_same_day_is_flagged_and_the_next_day_is_not(client, user_auth, maker, wallet, card):
     await linked_wallet(client, user_auth, maker, wallet)
     await wallet_mail(maker, user_auth, txn="P04-0000014-0000014")  # 17:02:16
-    await leg(maker, user_auth, clock="17:18:30")
+    await leg(maker, user_auth, clock="17:18:30", day="2026-12-03")
     assert not flagged(await evidence(maker))
-    await leg(maker, user_auth, clock="17:17:00")
+    await leg(maker, user_auth, clock="23:17:00")  # 22.19: the whole Indian day
     assert flagged(await evidence(maker))
 
 
@@ -245,7 +246,7 @@ async def test_a_different_amount_is_not_flagged(client, user_auth, maker, walle
 
 async def test_the_flight_receipt_and_its_card_debit_are_flagged(client, user_auth, maker, wallet, card):
     await linked_wallet(client, user_auth, maker, wallet)
-    await leg(maker, user_auth, amount="13796.00", clock="17:05:00")
+    await leg(maker, user_auth, amount="13796.00", clock="17:45:00")
     task_id = await wallet_mail(maker, user_auth, txn="403-0000000-1111111", amount="13796.00", body=FLIGHT, merchant="Air Booking")
     rows = flagged(await evidence(maker))
     assert len(rows) == 1 and rows[0].task_id == task_id
@@ -273,11 +274,11 @@ async def test_two_cards_alone_are_not_a_linked_twin(client, user_auth, maker, c
 async def test_same_keeps_the_card_leg_and_the_mails_evidence(client, user_auth, maker, wallet, card, leg_first):
     await linked_wallet(client, user_auth, maker, wallet)
     if leg_first:
-        await leg(maker, user_auth)
+        await leg(maker, user_auth, clock="17:40:00")
         mail_task = await wallet_mail(maker, user_auth, txn="P04-0000020-0000020")
     else:
         mail_task = await wallet_mail(maker, user_auth, txn="P04-0000020-0000020")
-        await leg(maker, user_auth)
+        await leg(maker, user_auth, clock="17:40:00")
     (item,) = await possible(client, user_auth)
     resp = await client.post(f"/review/duplicates/{item['id']}/same", headers=H(user_auth))
     assert resp.status_code == 200, resp.text
@@ -297,7 +298,7 @@ async def test_same_keeps_the_card_leg_and_the_mails_evidence(client, user_auth,
 
 async def test_same_on_a_wallet_pair_keeps_an_edit_made_after_the_merge_on_undo(client, user_auth, maker, wallet, card):
     await linked_wallet(client, user_auth, maker, wallet)
-    await leg(maker, user_auth)
+    await leg(maker, user_auth, clock="17:40:00")
     await wallet_mail(maker, user_auth, txn="P04-0000021-0000021", merchant="Food Delivery Limited")
     (item,) = await possible(client, user_auth)
     resp = await client.post(f"/review/duplicates/{item['id']}/same", headers=H(user_auth))

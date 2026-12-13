@@ -751,6 +751,7 @@
 
 .review-section__head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
@@ -777,6 +778,11 @@
   color: var(--text-2);
   font-size: var(--fs-xs);
   text-align: center;
+}
+
+.review-section__merge-all {
+  min-height: 44px;
+  margin-left: auto;
 }
 
 .review-section__all {

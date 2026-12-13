@@ -209,6 +209,10 @@ class AutoAddedItem(BaseModel):
     can_undo: bool = True
     note: str | None = None
     origin: ReviewSource | None = None
+    # Phase 22.19: a wallet mail and the card or bank debit that paid for it, merged by themselves ("wallet_pair"). The
+    # undo is the duplicate undo of this evidence row (the pair is separated again), not "send back to Review".
+    kind: str = "trusted_sender"
+    evidence_id: uuid.UUID | None = None
 
 
 class CreateOverrides(BaseModel):
@@ -264,6 +268,18 @@ class AssignMany(BaseModel):
     account_id: uuid.UUID
     task_ids: list[uuid.UUID] = Field(max_length=5000)  # at most 500, checked in the service for a plain 422 message
     from_sender_group: str | None = Field(default=None, max_length=200)
+
+
+class MergeMany(BaseModel):
+    task_ids: list[uuid.UUID] = Field(max_length=5000)  # at most 500, checked in the service for a plain 422 message
+
+
+class MergeManyResult(BaseModel):
+    merged: int
+    merged_ids: list[uuid.UUID]
+    skipped: int  # a tie or a split-bearing target: the owner chooses the transaction
+    skipped_ids: list[uuid.UUID]
+    failed: list["AssignFailed"]
 
 
 class AssignFailed(BaseModel):

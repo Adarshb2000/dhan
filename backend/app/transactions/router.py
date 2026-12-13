@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status as http_sta
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai import duplicates as dup
+from app.ai import reverse_link
 from app.ai import transfers as ai_transfers
 from app.database import get_db
 from app.dependencies import get_active_user
@@ -104,6 +105,10 @@ async def create_transaction(
         if tx.type in ("expense", "income"):
             # A possible transfer between the user's own accounts is only ever suggested for a manual entry.
             await ai_transfers.settle(session, tx.id, allow_auto=False)
+        if tx.type == "expense" and tx.source_account_id is not None:
+            # A receipt read before this entry links to it now (a possible match: a typed entry has no time of day).
+            await session.flush()
+            await reverse_link.link_receipts(session, tx)
         await session.commit()
         await session.refresh(tx)
     except service.TransactionValidationError as exc:

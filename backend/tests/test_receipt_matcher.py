@@ -1,4 +1,4 @@
-"""Pure matching decision / component math (no DB). Phase 18.2: exact amount, the time gate, payment-line conflicts."""
+"""Pure matching decision / component math (no DB). Phase 18.2 time gate and payment-line conflicts; 22.19 amount band, no veto."""
 
 import uuid
 from datetime import date, datetime, timedelta, timezone
@@ -22,9 +22,11 @@ def cand(amount="100", when=None, precision="minute", splits=False, **kw):
     return MatchCandidate(uuid.uuid4(), D(amount), when or ist(20, 52), splits, precision, **kw)
 
 
-def test_amount_must_be_equal_to_the_paisa_never_close():
-    assert decide(facts("100"), [cand("103")]).action == "none"
-    assert decide(facts("100"), [cand("99.99")]).action == "none"
+def test_amount_must_be_inside_the_band_to_match():
+    # 22.19: a close amount is a possible match (band max(Rs 10, 5%)); only a far one is none
+    assert decide(facts("100"), [cand("103")]).action == "potential"
+    assert decide(facts("100"), [cand("99.99")]).action == "potential"
+    assert decide(facts("100"), [cand("150")]).action == "none"
     assert decide(facts("100"), [cand("100.004")]).action == "potential"  # equal after 2 dp (no printed time: only possible)
     assert decide(facts("100", ist(20, 30)), [cand("100.00")]).action == "auto_merge"
     assert decide(facts("100"), []).action == "none"
@@ -40,9 +42,9 @@ def test_12_hour_print_0847_pm_against_bank_2052_is_auto():
     assert decide(facts(printed=printed), [cand(when=ist(20, 52))]).action == "auto_merge"
 
 
-def test_12_hour_misread_0847_am_against_2052_is_vetoed():
+def test_12_hour_misread_0847_am_against_2052_is_possible_only():
     printed = datetime(2025, 12, 10, 8, 47, tzinfo=IST)
-    assert decide(facts(printed=printed), [cand(when=ist(20, 52))]).action == "none"  # 12 h apart: not even possible
+    assert decide(facts(printed=printed), [cand(when=ist(20, 52))]).action == "potential"  # 22.19: no veto
 
 
 def test_time_gate_edges():
@@ -52,10 +54,10 @@ def test_time_gate_edges():
     assert ok(bank + timedelta(minutes=5)).action == "auto_merge"
     assert ok(bank - timedelta(minutes=61)).action == "potential"
     assert ok(bank + timedelta(minutes=6)).action == "potential"
-    assert ok(bank - timedelta(hours=3)).action == "potential"  # exactly 3 h before: still possible
-    assert ok(bank - timedelta(hours=3, minutes=1)).action == "none"
+    assert ok(bank - timedelta(hours=3)).action == "potential"
+    assert ok(bank - timedelta(hours=3, minutes=1)).action == "potential"  # 22.19: the 3 h veto is gone
     assert ok(bank + timedelta(hours=4)).action == "potential"
-    assert ok(bank + timedelta(hours=4, minutes=1)).action == "none"
+    assert ok(bank + timedelta(hours=4, minutes=1)).action == "potential"  # and the 4 h one
 
 
 def test_no_printed_time_is_potential_never_auto():
@@ -67,13 +69,14 @@ def test_bank_transaction_without_a_time_is_potential():
     d = decide(facts(printed=ist(20, 50)), [cand(precision="day", when=ist(12))])
     assert d.action == "potential" and d.code == "no_bank_time"
     far = decide(facts(printed=ist(2, 0)), [cand(precision="day", when=ist(12))])
-    assert far.action == "potential"  # a veto needs both sides timed
+    assert far.action == "potential"
 
 
 def test_one_day_apart_is_potential_even_with_a_close_time():
     d = decide(facts(printed=ist(23, 58)), [cand(when=ist(0, 3, day=11))])
     assert d.action == "potential" and d.code == "other_day"
-    assert decide(facts(), [cand(when=ist(12, day=12))]).action == "none"  # two days: no match
+    assert decide(facts(), [cand(when=ist(12, day=12))]).action == "potential"  # 22.19: two days is still possible
+    assert decide(facts(), [cand(when=ist(12, day=13))]).action == "none"  # three days: no match
 
 
 def test_receipt_reference_equal_to_the_bank_reference_is_auto_even_two_hours_apart():
@@ -96,7 +99,7 @@ def test_reference_names_the_payment_even_among_twins():
 def test_reference_does_not_beat_a_split_or_the_amount():
     rrn = "123456789012"
     assert decide(facts(rrn=rrn), [cand(splits=True, rrns=frozenset({rrn}))]).action == "potential"
-    assert decide(facts("100", rrn=rrn), [cand("101", rrns=frozenset({rrn}))]).action == "none"
+    assert decide(facts("100", rrn=rrn), [cand("150", rrns=frozenset({rrn}))]).action == "none"  # outside the band
 
 
 def test_cash_receipt_is_never_auto():
@@ -111,8 +114,8 @@ def test_card_last_four_mismatch_is_never_auto():
     assert decide(facts(printed=ist(20, 50), last_four="1111"), [cand()]).action == "auto_merge"
 
 
-def test_conflicts_do_not_lift_the_veto():
-    assert decide(facts(printed=ist(8, 0), method="cash"), [cand(when=ist(20, 52))]).action == "none"
+def test_a_cash_receipt_far_in_time_is_possible_only():
+    assert decide(facts(printed=ist(8, 0), method="cash"), [cand(when=ist(20, 52))]).action == "potential"
 
 
 def test_two_coffees_five_minutes_apart_are_never_cross_merged():
@@ -123,9 +126,9 @@ def test_two_coffees_five_minutes_apart_are_never_cross_merged():
     # An hour apart the earlier payment is the only one inside the window of a print at 09:00.
     late = cand("180", ist(11, 0))
     only = decide(facts("180", ist(9, 0)), [first, late])
-    assert only.action == "potential" and only.code == "tie"  # a second one still fits (inside the veto): never guess
-    veto = decide(facts("180", ist(9, 0)), [first, cand("180", ist(14, 0))])
-    assert veto.action == "auto_merge" and veto.candidate is first  # the other is vetoed: 5 h away
+    assert only.action == "potential" and only.code == "tie"  # a second one still fits: never guess
+    five_hours = decide(facts("180", ist(9, 0)), [first, cand("180", ist(14, 0))])
+    assert five_hours.action == "potential" and five_hours.code == "tie" and five_hours.candidate is first  # 22.19: no veto, nearer first
 
 
 def test_split_bearing_target_never_auto_merges():
@@ -133,8 +136,8 @@ def test_split_bearing_target_never_auto_merges():
     assert d.action == "potential" and d.candidate.has_splits and d.code == "has_splits"
 
 
-def test_judge_is_none_for_a_different_amount():
-    assert judge(facts("100"), cand("101")) is None
+def test_judge_is_none_for_a_far_amount():
+    assert judge(facts("100"), cand("150")) is None
 
 
 def total(components):

@@ -1,22 +1,31 @@
-"""Receipt <-> bank transaction matching (R6) and merge bookkeeping (R7).
+"""Receipt <-> bank transaction matching (R6) and merge bookkeeping (R7). Phase 22.19 loosened it.
 
-The rule is exact. A receipt and a bank transaction can match only with an EQUAL amount (to the paisa), on the
-same Indian day or one day apart, and:
+A receipt and a bank transaction can match when the amounts are close and the Indian days are near; Review decides
+anything that is not obvious.
 
-- auto-merge: the receipt prints a time, the bank transaction has a minute- or second-precision time, the
-  print is from 60 minutes before to 5 minutes after the bank time, the Indian day is the same, there is exactly
-  one such candidate, it has no splits, and nothing in the payment line contradicts it;
-- the receipt's reference (read from its text by regex) equals a reference the bank transaction carries: auto-merge
-  whatever the time gate says (the same payment cannot be two purchases), if exactly one transaction holds it;
-- veto (not even a possible match): both sides have a time and the print is more than 3 hours before or 4 hours
-  after the bank time;
-- everything else that fits (no printed time, no bank time, a print outside the 60/5-minute window but inside the
-  veto, a CASH or a different card on the receipt, a tie, a split-bearing target, another day) is a "possible
-  match": the user decides in Review.
+- amount band: the bank amount is within ``max(Rs 10, 5% of the receipt total)`` of the receipt total, and the Indian
+  days are at most 2 apart. Outside either: no match at all.
+- auto-merge (obvious) needs exactly one obvious candidate (see below) with no splits, and one of:
+  - the receipt's reference (read from its text by regex) equals a reference the bank transaction carries (the same
+    payment cannot be two purchases), whatever the amount, day and time say, inside the band above; or
+  - an amount equal or off by rounding only (``|difference| < Rs 1``), on the SAME Indian day, a printed time and a
+    bank time, the print from 60 minutes before to 5 minutes after the bank time, and nothing in the payment line
+    contradicting it (cash, another card).
+- everything else inside the band is a "possible match": the user decides in Review. That is any other amount
+  difference (Rs 1 or more), another day, no printed time, no bank time, a print outside the 60/5-minute window, cash,
+  another card, a tie, or a split-bearing target. There is NO time veto: delayed mail makes arrival times
+  unreliable, so a big time gap only keeps it out of auto.
+- "exactly one candidate" means one OBVIOUS candidate: auto is blocked only by another candidate on the receipt's Indian
+  day that is off by rounding at most (``|difference| < Rs 1``), or by a second holder of the receipt's reference. Other
+  candidates in the band (another day, Rs 1 or more off) do not block it; when auto is not possible they are listed
+  with the chosen one as a "tie" for Review.
+- ranking among several candidates: exact amount first, then the smallest amount difference, then nearness in time,
+  then nearness in day.
 
-There is no fuzzy window: an amount that is only close never matches. Merge is reversible without a schema
-change: the receipt's ``ai_tasks`` row is the merge record (``parsed_result["merge"]``) and ``unmerge_receipt``
-restores the target exactly from it.
+When the amounts differ, the bank transaction's amount stays (it is what was paid) and the difference becomes a
+"Tax/fees/rounding" component (positive or negative, in the category of the largest line). Merge is reversible without
+a schema change: the receipt's ``ai_tasks`` row is the merge record (``parsed_result["merge"]``) and
+``unmerge_receipt`` restores the target exactly from it.
 """
 
 import uuid
@@ -35,11 +44,12 @@ from app.categories.kinds import category_kind
 from app.models import Account, AITask, Category, Split, Tag, Transaction, TransactionComponent, TransactionEvidence, TransactionTag
 
 TWO_DP = Decimal("0.01")
-DAY_TOLERANCE = 1  # a possible match may be on the neighbouring Indian day; auto needs the same day
+DAY_TOLERANCE = 2  # a possible match may be up to 2 Indian days away; auto needs the same day
 AUTO_BEFORE = timedelta(minutes=60)  # the print may be this long before the bank time ...
 AUTO_AFTER = timedelta(minutes=5)  # ... and this long after it
-VETO_BEFORE = timedelta(hours=3)  # beyond these, with both sides timed, it is a different purchase
-VETO_AFTER = timedelta(hours=4)
+ROUNDING = Decimal("1")  # auto accepts a difference below this (a COD order paid to the nearest rupee)
+BAND_ABS = Decimal("10")  # a possible match: within max(BAND_ABS, BAND_PCT of the receipt total)
+BAND_PCT = Decimal("0.05")
 SCORE_AUTO = Decimal("0.99")  # stored as the task's confidence and in the merge record
 SCORE_POTENTIAL = Decimal("0.90")
 BALANCING_DESCRIPTION = "Tax/fees/rounding"
@@ -109,6 +119,8 @@ class Verdict:
     why: str
     gap: timedelta | None  # receipt print minus bank time, when both are timed
     by_reference: bool = False
+    diff: Decimal = Decimal("0")  # bank amount minus receipt total (positive: paid more than the receipt says)
+    day_gap: int = 0  # bank day minus receipt day
 
 
 @dataclass
@@ -119,39 +131,51 @@ class MatchDecision:
     tied_ids: list[uuid.UUID] = field(default_factory=list)
     code: str | None = None
     why: str | None = None
+    diff: Decimal = Decimal("0")  # of the chosen candidate: paid minus receipt total
+    day_gap: int = 0  # of the chosen candidate: bank day minus receipt day
+
+
+def amount_band(total: Decimal) -> Decimal:
+    """How far a bank amount may be from a receipt total and still be a possible match."""
+    return max(BAND_ABS, _q(Decimal(total)) * BAND_PCT)
 
 
 def judge(f: ReceiptFacts, c: MatchCandidate) -> Verdict | None:
     """One receipt against one bank transaction: auto, potential, or None (no match)."""
-    if _q(Decimal(c.total_amount)) != _q(f.total):
-        return None
-    if abs((_utc_date(c.date) - f.day).days) > DAY_TOLERANCE:
+    diff = _q(Decimal(c.total_amount)) - _q(f.total)
+    day_gap = (_utc_date(c.date) - f.day).days
+    if abs(diff) > amount_band(f.total) or abs(day_gap) > DAY_TOLERANCE:
         return None
     timed = f.printed_at is not None and c.time_precision in TIMED
     gap = f.printed_at - c.date if timed else None
+
+    def verdict(level: str, code: str, why: str, by_reference: bool = False) -> Verdict:
+        return Verdict(level, code, why, gap, by_reference, diff, day_gap)
+
     if f.rrn and f.rrn in c.rrns:
-        return Verdict("auto", "same_reference", f"the receipt and the bank share the reference {f.rrn[:4]}...{f.rrn[-3:]}", gap, True)
-    if gap is not None and (gap < -VETO_BEFORE or gap > VETO_AFTER):
-        return None
+        return verdict("auto", "same_reference", f"the receipt and the bank share the reference {f.rrn[:4]}...{f.rrn[-3:]}", True)
     if f.method == "cash":
-        return Verdict("potential", "cash", "the receipt says it was paid in cash", gap)
+        return verdict("potential", "cash", "the receipt says it was paid in cash")
     if f.last_four and c.last_fours and f.last_four not in c.last_fours:
-        return Verdict("potential", "other_card", f"the receipt shows a card ending {f.last_four}, the bank account ends {c.last_fours[0]}", gap)
+        return verdict("potential", "other_card", f"the receipt shows a card ending {f.last_four}, the bank account ends {c.last_fours[0]}")
     if f.printed_at is None:
-        return Verdict("potential", "no_printed_time", "the receipt prints no time", gap)
+        return verdict("potential", "no_printed_time", "the receipt prints no time")
     if c.time_precision not in TIMED:
-        return Verdict("potential", "no_bank_time", "the bank transaction has no time of day", gap)
+        return verdict("potential", "no_bank_time", "the bank transaction has no time of day")
     if not -AUTO_BEFORE <= gap <= AUTO_AFTER:
-        return Verdict("potential", "time_outside_window", "the printed time is not within an hour before or 5 minutes after the payment", gap)
-    if _utc_date(c.date) != f.day:
-        return Verdict("potential", "other_day", "the receipt and the payment are on different days", gap)
-    return Verdict("auto", "time_window", "same amount, day and a printed time just before the payment", gap)
+        return verdict("potential", "time_outside_window", "the printed time is not within an hour before or 5 minutes after the payment")
+    if day_gap != 0:
+        return verdict("potential", "other_day", "the receipt and the payment are on different days")
+    if abs(diff) >= ROUNDING:
+        return verdict("potential", "amount_differs", "the amount differs by more than rounding")
+    return verdict("auto", "time_window", "same amount (to rounding), day and a printed time just before the payment")
 
 
 def decide(facts: ReceiptFacts, candidates: list[MatchCandidate]) -> MatchDecision:
-    """Pick the outcome from the judged candidates. A tie never auto-merges (review), nor does a split-bearing
-    candidate (splits FK its components); one candidate holding the receipt's own reference is the exception to
-    a tie, because that reference names the payment."""
+    """Pick the outcome from the judged candidates. Auto needs the chosen one to be the only OBVIOUS candidate: another
+    on the receipt's Indian day within rounding (< Rs 1) blocks it, other band candidates do not (they are listed for
+    Review only when auto is not possible). A split-bearing candidate never auto-merges (splits FK its components); one
+    candidate holding the receipt's own reference merges whatever else fits, because that reference names the payment."""
     judged = []
     for c in candidates:
         v = judge(facts, c)
@@ -162,25 +186,32 @@ def decide(facts: ReceiptFacts, candidates: list[MatchCandidate]) -> MatchDecisi
     by_reference = [(c, v) for c, v in judged if v.by_reference]
     if len(by_reference) == 1 and not by_reference[0][0].has_splits:
         c, v = by_reference[0]
-        return MatchDecision("auto_merge", c, SCORE_AUTO, code=v.code, why=v.why)
+        return MatchDecision("auto_merge", c, SCORE_AUTO, code=v.code, why=v.why, diff=v.diff, day_gap=v.day_gap)
     pool = by_reference if by_reference else judged
 
     def nearness(pair):
+        # The exact amount first, then the smallest difference, then nearness in time, then in day.
         c, v = pair
-        return (abs(v.gap) if v.gap is not None else timedelta.max, abs((_utc_date(c.date) - facts.day).days), str(c.transaction_id))
+        return (v.diff != 0, abs(v.diff), abs(v.gap) if v.gap is not None else timedelta.max, abs(v.day_gap), str(c.transaction_id))
 
     pool = sorted(pool, key=nearness)
     chosen, verdict = pool[0]
     tie = len(judged) > 1
-    if verdict.level == "auto" and not tie and not chosen.has_splits:
-        return MatchDecision("auto_merge", chosen, SCORE_AUTO, code=verdict.code, why=verdict.why)
+    # Only an "obvious-competing" candidate blocks auto: another one on the receipt's Indian day, off by rounding at most.
+    # Others in the band (another day, Rs 1 or more off) stay listed for information. Several holders of the receipt's
+    # reference are never resolved here (the reference rule needs exactly one).
+    competing = [c for c, v in judged if c is not chosen and v.day_gap == 0 and abs(v.diff) < ROUNDING]
+    blocked = bool(by_reference) or bool(competing)
+    if verdict.level == "auto" and not blocked and not chosen.has_splits:
+        return MatchDecision("auto_merge", chosen, SCORE_AUTO, code=verdict.code, why=verdict.why, diff=verdict.diff, day_gap=verdict.day_gap)
     code, why = verdict.code, verdict.why
-    if tie:
+    if tie:  # auto was blocked, or the chosen one was only possible anyway: the owner sees every candidate
         code, why = "tie", "more than one transaction fits"
     elif chosen.has_splits:
         code, why = "has_splits", "the transaction has splits"
     return MatchDecision(
-        "potential", chosen, SCORE_POTENTIAL, [c.transaction_id for c, _ in pool] if tie else [], code=code, why=why
+        "potential", chosen, SCORE_POTENTIAL, [c.transaction_id for c, _ in pool] if tie else [], code=code, why=why,
+        diff=verdict.diff, day_gap=verdict.day_gap,
     )
 
 
@@ -211,8 +242,8 @@ async def find_candidates(
     currency: str | None = None,
     account_id: uuid.UUID | None = None,
 ) -> list[MatchCandidate]:
-    """The single candidate query: the user's expenses of EXACTLY this amount on the receipt's Indian day or a
-    neighbouring one, not already carrying a receipt."""
+    """The single candidate query: the user's expenses within the amount band of the receipt total, up to 2 Indian
+    days from the receipt's day, not already carrying a receipt and not paisa's own cash rollup line."""
     start = datetime.combine(receipt_date - timedelta(days=DAY_TOLERANCE), time.min, tzinfo=IST)
     end = datetime.combine(receipt_date + timedelta(days=DAY_TOLERANCE + 1), time.min, tzinfo=IST)
     merged_elsewhere = exists().where(
@@ -232,7 +263,8 @@ async def find_candidates(
             Transaction.status.in_(("confirmed", "pending_review")),
             Transaction.ai_source != "receipt",  # created from a receipt: already carries its items
             Transaction.pair_snapshot["cash_rollup"].is_(None),  # the month's Cash line is paisa's own (Phase 22.9)
-            Transaction.total_amount == _q(Decimal(receipt_total)),
+            Transaction.total_amount >= _q(Decimal(receipt_total)) - amount_band(receipt_total),
+            Transaction.total_amount <= _q(Decimal(receipt_total)) + amount_band(receipt_total),
             Transaction.date >= start,
             Transaction.date < end,
             ~merged_elsewhere,
@@ -280,6 +312,14 @@ def build_components(items: list[tuple[uuid.UUID, Decimal, str | None]], total: 
 
 def _iso_now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _receipt_total(parsed: dict) -> Decimal | None:
+    try:
+        total = Decimal(str(parsed["total_amount"]))
+    except (KeyError, ArithmeticError, ValueError):
+        return None
+    return _q(total) if total > 0 else None
 
 
 async def merge_receipt_into(
@@ -357,7 +397,16 @@ async def merge_receipt_into(
         return cid if cid in valid else fallback_category_id
 
     items = [(_category(i.get("category_id")), Decimal(i["amount"]), i.get("description")) for i in raw_items]
-    new_components = build_components(items, Decimal(target.total_amount), fallback_category_id)
+    target_total = _q(Decimal(target.total_amount))
+    receipt_total = _receipt_total(parsed)
+    if receipt_total is not None and receipt_total != target_total and abs(target_total - receipt_total) <= amount_band(receipt_total):
+        # Paid a little more or less than the receipt says (rounding, a COD driver): the receipt's own lines add up
+        # to ITS total, and the difference is one more line in the category of the largest one (Phase 22.19).
+        new_components = build_components(items, receipt_total, fallback_category_id)
+        largest = max(new_components, key=lambda c: c[1])[0]
+        new_components = [*new_components, (largest, target_total - receipt_total, BALANCING_DESCRIPTION)]
+    else:
+        new_components = build_components(items, target_total, fallback_category_id)
 
     old = (
         await session.execute(select(TransactionComponent).where(TransactionComponent.transaction_id == target.id))

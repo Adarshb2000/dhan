@@ -22,7 +22,7 @@ export function groupLoose(items) {
 
 // One collapsible section of Review: a heading with the count, "Select all" for the items a bulk dismiss may
 // take, and the cards below. ``children`` is only rendered while open.
-export default function ReviewSection({ section, open, onToggle, bulkCount, allSelected, onSelectAll, view, children }) {
+export default function ReviewSection({ section, open, onToggle, bulkCount, allSelected, onSelectAll, view, headExtra, children }) {
   const bodyId = `review-section-${section.id}`
   return (
     <section className="review-section" aria-label={section.label}>
@@ -40,6 +40,7 @@ export default function ReviewSection({ section, open, onToggle, bulkCount, allS
           <strong>{section.label}</strong>
           <span className="review-section__count">{section.items.length}</span>
         </button>
+        {headExtra}
         {bulkCount > 0 && (
           <label className="review-section__all">
             <input type="checkbox" checked={allSelected} onChange={() => onSelectAll(section)} />

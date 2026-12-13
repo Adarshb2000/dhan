@@ -120,15 +120,16 @@ async def test_assign_many_books_and_flags_twins(client, user_auth, maker, walle
     assert (await tx_of(maker, a)).status == "confirmed" and (await tx_of(maker, c)).status == "pending_review"
 
 
-async def test_from_a_sender_group_a_card_debit_within_15_minutes_is_flagged(client, user_auth, maker, wallet, card):
+async def test_from_a_sender_group_a_card_debit_the_same_day_is_flagged(client, user_auth, maker, wallet, card):
     # the card debit: 17:10:00 IST on the card
     await sms(maker, user_auth, "Spent Rs.109.95 On HDFC Bank Card 4321 At CORNER CAFE On 2026-12-02:17:10:00", received="2026-12-02T11:40:00+00:00")
     await drain(maker)
-    near = await unl(maker, user_auth, clock="17:02:16")  # 8 minutes before
+    # Phase 22.19: the whole Indian day, not 15 minutes (a pair within 10 minutes would merge by itself instead)
+    near = await unl(maker, user_auth, clock="17:25:16")
     resp = await assign(client, user_auth, wallet["id"], [near], group=GROUP_KEY)
     assert resp.json()["flagged_ids"] == [near], resp.text
     assert [e.via_sender for e in await evidence_of(maker, near)] == [True]
-    plain = await unl(maker, user_auth, clock="17:05:00", group=None)
+    plain = await unl(maker, user_auth, clock="17:28:00", group=None)
     # without a sender group the owner has said nothing about the sender: no cross-account comparison
     resp = await assign(client, user_auth, wallet["id"], [plain])
     assert resp.json()["flagged"] == 1  # a twin of `near` on the same account, but...
@@ -136,10 +137,10 @@ async def test_from_a_sender_group_a_card_debit_within_15_minutes_is_flagged(cli
     assert ev.via_sender is False
 
 
-async def test_a_card_debit_16_minutes_apart_is_not_flagged(client, user_auth, maker, wallet, card):
+async def test_a_card_debit_on_another_day_is_not_flagged(client, user_auth, maker, wallet, card):
     await sms(maker, user_auth, "Spent Rs.109.95 On HDFC Bank Card 4321 At CORNER CAFE On 2026-12-02:17:10:00", received="2026-12-02T11:40:00+00:00")
     await drain(maker)
-    far = await unl(maker, user_auth, clock="16:54:00")  # 16 minutes before
+    far = await unl(maker, user_auth, clock="17:02:00", date="2026-12-03")  # the next day
     data = (await assign(client, user_auth, wallet["id"], [far], group=GROUP_KEY)).json()
     assert data["booked"] == 1 and data["flagged"] == 0, data
     assert (await tx_of(maker, far)).status == "confirmed"

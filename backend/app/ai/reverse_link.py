@@ -3,8 +3,8 @@
 The forward path (``receipt_processor.process_receipt``) matches a receipt against bank
 transactions that already exist. This is the mirror: a new bank transaction (SMS, email or
 statement row) looks for receipts that were processed before it. The scoring and the
-auto-merge / potential / tie decision are the forward path's (``judge`` / ``decide``: the same exact amount,
-the same time gate, the same payment-line conflicts), and the merge is ``merge_receipt_into``, so undo works as
+auto-merge / potential / tie decision are the forward path's (``judge`` / ``decide``: the same amount band
+and day tolerance, the same time gate, the same payment-line conflicts), and the merge is ``merge_receipt_into``, so undo works as
 it always has.
 
 It runs on the caller's session, in the caller's DB transaction (flushes only; the caller commits
@@ -68,8 +68,10 @@ async def _candidates(session: AsyncSession, tx: Transaction) -> tuple[list[_Can
     tx_day = matcher._utc_date(tx.date)
     tx_total = Decimal(tx.total_amount)
     start, end = _window(tx_day)
-    # The amount must be equal to the paisa: there is no fuzzy window.
-    low = high = matcher._q(tx_total)
+    # Every receipt whose total could put this payment inside its amount band (a generous superset: ``judge`` decides
+    # exactly). The band is max(Rs 10, 5% of the RECEIPT total), so a little more than 5% of the payment is enough.
+    slack = max(matcher.BAND_ABS, matcher._q(tx_total) * Decimal("0.06"))
+    low, high = matcher._q(tx_total) - slack, matcher._q(tx_total) + slack
     found: list[_Candidate] = []
     skipped = False
 
@@ -191,7 +193,10 @@ async def _here(session: AsyncSession, tx: Transaction) -> matcher.MatchCandidat
     )
 
 
-def _flag_potential(c: _Candidate, score: Decimal, tie: bool, tx_id: uuid.UUID, code: str | None = None, why: str | None = None) -> None:
+def _flag_potential(
+    c: _Candidate, score: Decimal, tie: bool, tx_id: uuid.UUID, code: str | None = None, why: str | None = None,
+    diff: Decimal | None = None, day_gap: int | None = None,
+) -> None:
     # The shape the forward path writes, so the Review "possible match" card needs nothing new.
     parsed = dict(c.task.parsed_result or {})
     parsed["merge"] = {
@@ -204,6 +209,8 @@ def _flag_potential(c: _Candidate, score: Decimal, tie: bool, tx_id: uuid.UUID, 
     }
     if code:
         parsed["merge"]["why_code"], parsed["merge"]["why"] = code, why
+    if diff is not None:
+        parsed["merge"]["diff"], parsed["merge"]["day_gap"] = str(diff), day_gap
     if c.own is None:
         parsed.pop("unlinked_reason", None)  # it now waits as a possible match, not as unlinked
     c.task.parsed_result = parsed
@@ -261,7 +268,8 @@ async def _link(session: AsyncSession, tx: Transaction) -> uuid.UUID | None:
         decision = matcher.decide(matcher.facts_from_result(c.task.parsed_result or {}, c.total, c.day), [here])
         if decision.action == "auto_merge" and c.flagged:  # a possible duplicate is never merged on the quiet
             decision = matcher.MatchDecision(
-                "potential", decision.candidate, matcher.SCORE_POTENTIAL, code="possible_duplicate", why="the receipt may be a copy of another"
+                "potential", decision.candidate, matcher.SCORE_POTENTIAL, code="possible_duplicate", why="the receipt may be a copy of another",
+                diff=decision.diff, day_gap=decision.day_gap,
             )
         if decision.action != "none":
             scored.append((c, decision))
@@ -274,7 +282,7 @@ async def _link(session: AsyncSession, tx: Transaction) -> uuid.UUID | None:
     scored.sort(key=lambda p: (str(p[0].task.id),))
     if len(scored) > 1:  # several receipts fit one bank transaction: never guess, whatever the time says
         for c, d in scored:
-            _flag_potential(c, d.score, True, tx.id, "tie", "more than one receipt fits")
+            _flag_potential(c, d.score, True, tx.id, "tie", "more than one receipt fits", d.diff, d.day_gap)
         await session.flush()
         return None
     c, d = scored[0]
@@ -286,6 +294,6 @@ async def _link(session: AsyncSession, tx: Transaction) -> uuid.UUID | None:
             return c.task.id
         except matcher.MergeConflict:
             pass  # fall back to a possible match
-    _flag_potential(c, d.score, False, tx.id, d.code, d.why)
+    _flag_potential(c, d.score, False, tx.id, d.code, d.why, d.diff, d.day_gap)
     await session.flush()
     return None

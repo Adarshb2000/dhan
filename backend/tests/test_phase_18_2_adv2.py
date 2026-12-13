@@ -49,8 +49,8 @@ async def test_b2_deleted_receipt_is_not_a_ghost_twin(client, maker, user_auth, 
 # B3: twin waiting unlinked (no account); "Different, add it" books it but never compares it with its SMS already in.
 async def test_b3_unlinked_twin_different_add_it_leaves_silent_duplicate(client, maker, user_auth, card):
     b = await bank_sms(maker, user_auth, time="23:55:00")
-    r1 = await receipt(maker, user_auth, text_=ocr_text(card=None))  # 20:47: vetoed vs 23:55 -> unlinked no_account
-    assert (await task_of(maker, r1)).parsed_result.get("unlinked_reason") == "no_account"
+    r1 = await receipt(maker, user_auth, text_=ocr_text(card=None))  # 20:47 vs 23:55: 22.19 no veto, a possible match
+    assert (await task_of(maker, r1)).matched_transaction_id == b
     r2 = await receipt(maker, user_auth, text_=ocr_text(card=None, printed="11:50 PM"), provider=llm(time="23:50"))
     t2 = await task_of(maker, r2)
     assert t2.parsed_result.get("unlinked_reason") == "possible_duplicate"

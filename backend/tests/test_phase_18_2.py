@@ -212,15 +212,14 @@ async def test_twelve_hour_print_0847_pm_against_bank_2052_is_auto(client, maker
     assert (await task_of(maker, tid2)).parsed_result["printed_time"] == "20:47"
 
 
-async def test_twelve_hour_misread_0847_am_against_2052_is_vetoed(client, maker, user_auth, card):
+async def test_twelve_hour_misread_0847_am_against_2052_is_a_possible_match_not_auto(client, maker, user_auth, card):
+    # 22.19: there is no time veto any more; a wrong print only keeps it out of auto and Review decides.
     bank = await bank_sms(maker, user_auth, time="20:52:00")
     tid = await receipt(maker, user_auth, text_=ocr_text(printed="08:47 AM"), provider=llm(time="08:47"))
     t = await task_of(maker, tid)
-    assert t.matched_transaction_id is None and "merge" not in t.parsed_result  # not even a possible match
-    assert t.linked_transaction_id is not None  # the receipt is its own pending transaction
-    bank_tx = [x for x in await txs(maker) if x.id == bank][0]
-    assert bank_tx.status == "pending_review" or bank_tx.status == "confirmed"
-    assert len(await txs(maker)) == 2
+    assert t.matched_transaction_id == bank and t.parsed_result["merge"]["merged"] is False
+    assert t.parsed_result["merge"]["why_code"] == "time_outside_window"
+    assert t.linked_transaction_id is None  # a forward possible match makes no transaction of its own
 
 
 async def test_no_printed_time_is_a_possible_match_never_auto(client, maker, user_auth, card):
@@ -292,12 +291,13 @@ async def test_two_coffees_five_minutes_apart_are_never_cross_merged(client, mak
             assert len(n) == 1
 
 
-async def test_two_coffees_with_one_receipt_each_when_only_one_fits_the_window(client, maker, user_auth, card):
+async def test_two_coffees_six_hours_apart_are_a_tie_now_there_is_no_veto(client, maker, user_auth, card):
     first = await bank_sms(maker, user_auth, time="09:01:00", amount="180.00")
-    await bank_sms(maker, user_auth, time="15:30:00", amount="180.00")  # 6 h later: outside the veto of a 09:00 print
+    second = await bank_sms(maker, user_auth, time="15:30:00", amount="180.00")  # 6 h later: 22.19, no veto, so a tie
     r1 = await receipt(maker, user_auth, text_=ocr_text("180.00", "09:00 AM"), provider=llm("180.00", time="09:00"))
     t = await task_of(maker, r1)
-    assert t.matched_transaction_id == first and t.parsed_result["merge"]["merged"] is True
+    assert t.matched_transaction_id == first and t.parsed_result["merge"]["merged"] is False
+    assert t.parsed_result["merge"]["tie"] is True and second is not None  # the nearer one is offered first
 
 
 async def test_a_split_bearing_transaction_is_never_auto_merged(client, maker, user_auth, card):
@@ -326,11 +326,12 @@ async def test_receipt_first_then_sms_inside_the_window_auto_merges(client, make
     assert own != bank
 
 
-async def test_receipt_first_then_sms_beyond_the_veto_is_left_alone(client, maker, user_auth, card):
+async def test_receipt_first_then_sms_far_apart_is_possible_only(client, maker, user_auth, card):
+    # 22.19: no veto; a print 12 hours off is a possible match for Review, never merged by itself.
     tid = await receipt(maker, user_auth, text_=ocr_text(printed="08:47 AM"), provider=llm(time="08:47"))
-    await bank_sms(maker, user_auth, time="20:52:00")
+    bank = await bank_sms(maker, user_auth, time="20:52:00")
     t = await task_of(maker, tid)
-    assert t.matched_transaction_id is None and "merge" not in t.parsed_result and t.linked_transaction_id is not None
+    assert t.matched_transaction_id == bank and t.parsed_result["merge"]["merged"] is False and t.linked_transaction_id is not None
     assert len(await txs(maker)) == 2
 
 

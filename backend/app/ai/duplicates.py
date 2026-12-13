@@ -12,6 +12,11 @@ A hit books nothing: the message becomes extra evidence on the existing transact
 key, a bank twin (same account, amount, direction, within 10 minutes) is only a "possible duplicate": the
 transaction is created pending_review and Review shows both side by side. Twins are never merged automatically.
 
+The one cross-account rule, ``linked_twin`` (a wallet's mail and the card or bank debit that paid for it), looks at the
+whole Indian day and any time precision, and is a possible duplicate in Review. Exactly one counterpart that day, both
+sides timed to the minute or better and within 10 minutes: the pair is obvious and is merged by itself, by the same code
+as Review's "Same" (``review.duplicates.auto_same``), recorded so that it can be undone.
+
 The rules look at existing evidence whichever source arrived first. ``lock_user`` serialises the check and the
 insert per user for the rest of the DB transaction; a partial unique index on the UPI key backs it up.
 """
@@ -21,7 +26,7 @@ import hmac
 import re
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
 from decimal import Decimal
 
 from cryptography.hazmat.primitives import hashes
@@ -40,7 +45,9 @@ UPI_WINDOW = timedelta(days=3)
 MAIL_TEXT_WINDOW = timedelta(days=7)
 CARD_SKEW = timedelta(seconds=60)
 TWIN_WINDOW = timedelta(minutes=10)
-LINKED_WINDOW = timedelta(minutes=15)  # a wallet read and the card or bank debit that paid for it (Phase 22.16)
+# A wallet read and the card or bank debit that paid for it (Phase 22.16): the same Indian day since 22.19, any time
+# precision. It is merged by itself only when the pair is obvious (``LINKED_OBVIOUS``).
+LINKED_OBVIOUS = timedelta(minutes=10)
 MINUTE_OR_BETTER = ("minute", "second")
 
 
@@ -135,6 +142,7 @@ class Hit:
     rule: str  # identical_sms | identical_mail | upi_ref | card_time | twin | linked_twin | same_file | receipt_twin
     evidence: TransactionEvidence
     reason: str
+    obvious: bool = False  # linked_twin only: the one counterpart that day, timed, within 10 minutes: merged without Review
 
 
 def _local_time(value: datetime) -> str:
@@ -147,6 +155,24 @@ def _masked(rrn: str) -> str:
 
 def _gap(a: datetime, b: datetime) -> timedelta:
     return abs(a - b)
+
+
+def _ist_day(value: datetime):
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.astimezone(IST).date()
+
+
+def _apart(c: "Candidate", e: TransactionEvidence) -> str:
+    """How far apart two moments are, in words (a day-only moment has no clock to compare)."""
+    if c.precision not in MINUTE_OR_BETTER or e.time_precision not in MINUTE_OR_BETTER:
+        return "on the same day (one of them has no time)"
+    minutes = max(int(_gap(c.occurred_at, e.occurred_at).total_seconds() // 60), 0)
+    if minutes == 0:
+        return "in the same minute"
+    if minutes < 120:
+        return f"{minutes} minute{'s' if minutes != 1 else ''} apart"
+    return f"{minutes // 60} hours apart"
 
 
 def _same_account(c: Candidate, e: TransactionEvidence) -> bool:
@@ -197,12 +223,19 @@ _RULE_ORDER = {"identical_sms": 0, "identical_mail": 0, "upi_ref": 1, "card_time
 async def find(session: AsyncSession, c: Candidate) -> Hit | None:
     """The existing transaction this document duplicates (a ``duplicate`` hit), else a bank twin it might
     duplicate (a ``possible`` hit), else None. Reads only."""
-    window = max(TWIN_WINDOW, LINKED_WINDOW) + timedelta(minutes=1)
+    window = TWIN_WINDOW + timedelta(minutes=1)
+    # The linked-twin rule reads the whole Indian day: a wallet read against a card or bank debit of the other kind.
+    day_start = datetime.combine(_ist_day(c.occurred_at), time.min, tzinfo=IST)
     near = and_(
         TransactionEvidence.amount == c.amount,
         TransactionEvidence.direction == c.direction,
         or_(
             TransactionEvidence.occurred_at.between(c.occurred_at - window, c.occurred_at + window),
+            and_(
+                TransactionEvidence.via_sender.is_(not c.via_sender),
+                TransactionEvidence.occurred_at >= day_start,
+                TransactionEvidence.occurred_at < day_start + timedelta(days=1),
+            ),
             *([TransactionEvidence.rrn == c.rrn] if c.rrn else []),
         ),
     )
@@ -250,11 +283,16 @@ async def find(session: AsyncSession, c: Candidate) -> Hit | None:
             return None
         linked.sort(key=lambda e: _gap(c.occurred_at, e.occurred_at))
         e = linked[0]
-        minutes = max(int(_gap(c.occurred_at, e.occurred_at).total_seconds() // 60), 0)
-        apart = "in the same minute" if minutes == 0 else f"{minutes} minute{'s' if minutes != 1 else ''} apart"
+        obvious = (
+            len({x.transaction_id for x in linked}) == 1  # one counterpart TRANSACTION (it may carry an SMS and a mail)
+            and c.precision in MINUTE_OR_BETTER
+            and e.time_precision in MINUTE_OR_BETTER
+            and _gap(c.occurred_at, e.occurred_at) <= LINKED_OBVIOUS
+        )
         return Hit(
             "possible", "linked_twin", e,
-            f"One of the two came from a linked sender (a wallet) and the other from a card or bank account: same amount, {apart}.",
+            f"One of the two came from a linked sender (a wallet) and the other from a card or bank account: same amount, {_apart(c, e)}.",
+            obvious=obvious,
         )
     twins.sort(key=lambda e: _gap(c.occurred_at, e.occurred_at))
     e = twins[0]
@@ -282,7 +320,8 @@ def _is_twin(c: Candidate, e: TransactionEvidence) -> bool:
 
 def _is_linked_twin(c: Candidate, e: TransactionEvidence) -> bool:
     """Phase 22.16: a wallet read (its account came only from a sender link) and a debit or credit of the same amount on
-    another account, within LINKED_WINDOW: probably the card or bank charge for the wallet payment. Only a possible hit."""
+    another account, on the same Indian day (22.19: any time precision, so delayed or imported mail still pairs):
+    probably the card or bank charge for the wallet payment. A possible hit; ``find`` marks the obvious one."""
     return (
         c.via_sender != e.via_sender
         and e.amount == c.amount
@@ -291,9 +330,7 @@ def _is_linked_twin(c: Candidate, e: TransactionEvidence) -> bool:
         and c.account_id is not None
         and e.account_id is not None
         and e.account_id != c.account_id
-        and c.precision in MINUTE_OR_BETTER
-        and e.time_precision in MINUTE_OR_BETTER
-        and _gap(c.occurred_at, e.occurred_at) <= LINKED_WINDOW
+        and _ist_day(c.occurred_at) == _ist_day(e.occurred_at)
     )
 
 
