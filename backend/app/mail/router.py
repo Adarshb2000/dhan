@@ -14,7 +14,7 @@ from app.auth.schemas import MailKeyOut
 from app.config import settings
 from app.database import get_db
 from app.dependencies import get_active_user
-from app.ai import limits
+from app.ai import limits, order_mail
 from app.mail import importer, keys, service
 from app.mail.schemas import AddressOut, CursorOut, ChunkOut, DeleteAllRequest, ImportLimitsOut, ImportOut, ImportStart, MessageOut, MessagePage, OutcomeOut, RawOut
 from app.models import User
@@ -67,7 +67,7 @@ def _b64(data: bytes) -> str:
     return base64.b64encode(bytes(data)).decode()
 
 
-def _message_out(msg, task, user: User, waiting: set[str], finding: set) -> MessageOut:
+def _message_out(msg, task, user: User, waiting: set[str], finding: set, order_states: dict) -> MessageOut:
     locked = msg.key_id != user.mail_key_id
     outcome = service.outcome_of(task, waiting)
     return MessageOut(
@@ -79,7 +79,7 @@ def _message_out(msg, task, user: User, waiting: set[str], finding: set) -> Mess
         locked=locked,
         meta_sealed=None if locked else _b64(msg.meta_sealed),
         outcome=OutcomeOut(**outcome) if outcome else None,
-        summary=service.summary_of(msg.kind, msg.status, task, waiting),
+        summary=service.summary_of(msg.kind, msg.status, task, waiting, order_states.get(task.id) if task is not None else None),
         transport_tls=msg.transport_tls,
         source=msg.source,
         task_id=task.id if task is not None else None,
@@ -99,7 +99,8 @@ async def get_message(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Message not found") from None
     waiting = await service.locked_receipt_task_ids(session, user.id, [task])
     finding = await processing.find_payment_flags(session, user.id, [task]) if task is not None else set()
-    return _message_out(msg, task, user, waiting, finding)
+    order_states = await order_mail.states(session, user.id, [task]) if task is not None else {}
+    return _message_out(msg, task, user, waiting, finding, order_states)
 
 
 @router.get("/messages", response_model=MessagePage)
@@ -122,7 +123,8 @@ async def list_messages(
 
     tasks = [t for _, t in rows if t is not None]
     finding = await processing.find_payment_flags(session, user.id, tasks) if tasks else set()
-    items = [_message_out(msg, task, user, waiting, finding) for msg, task in rows]
+    order_states = await order_mail.states(session, user.id, tasks)
+    items = [_message_out(msg, task, user, waiting, finding, order_states) for msg, task in rows]
     return MessagePage(
         items=items, next_cursor=CursorOut(before=cursor[0], before_id=cursor[1]) if cursor else None
     )

@@ -426,7 +426,9 @@ def outcome_of(task: AITask | None, locked: set[str] | None = None) -> dict | No
     }
 
 
-def summary_of(kind: str, status: str, task: AITask | None, locked: set[str] | None = None) -> str:
+def summary_of(
+    kind: str, status: str, task: AITask | None, locked: set[str] | None = None, order_state: str | None = None
+) -> str:
     if kind == "forwarding_confirmation":
         return "Gmail forwarding confirmation"
     if task is None:
@@ -440,7 +442,7 @@ def summary_of(kind: str, status: str, task: AITask | None, locked: set[str] | N
     notice = (task.parsed_result or {}).get("unlinked_reason")
     if notice in ("card_statement_notice", "upcoming_debit_notice"):
         return _UNLINKED_SUMMARY[notice]  # a swept one keeps a link to its discarded transaction
-    order_state = (task.parsed_result or {}).get("order_state")
+    order_state = order_state or (task.parsed_result or {}).get("order_state")  # derived from its child (22.25)
     if order_state:  # an order mail (22.21) reads as what happened to its payment, not as "Processed"
         return order_mail.state_text(order_state)
     if task.linked_transaction_id is not None:

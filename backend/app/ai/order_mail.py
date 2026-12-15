@@ -36,11 +36,49 @@ WAITING_TEXT = (
 
 
 def state_text(state: str) -> str:
-    """One line for the mail's ``order_state`` (merged | possible | waiting), shared by Processing and the Inbox."""
+    """One line for an order mail's state (merged | possible | waiting | dismissed), shared by Processing and the Inbox."""
     return {
         "merged": "An order mail: matched to its payment automatically",
         "possible": "An order mail: possibly the payment you made, waiting in Review for your answer",
+        "dismissed": "An order mail: not matched to a payment",
     }.get(state, "An order mail with no card or account number. It joins its payment when the bank or wallet message arrives")
+
+
+async def states(session: AsyncSession, user_id: uuid.UUID, tasks: list[AITask]) -> dict[uuid.UUID, str]:
+    """The shown state of each order mail among ``tasks`` (Phase 22.25), keyed by the mail task's id. It is read from the
+    child receipt task, which changes as the payment books or the owner answers in Review; the ``order_state`` stored when
+    the mail was filed is only the fallback when the child is gone. One query for the whole page, owner-scoped."""
+    wanted: dict[uuid.UUID, str] = {}  # child id -> mail task id
+    out: dict[uuid.UUID, str] = {}
+    for t in tasks:
+        parsed = t.parsed_result or {}
+        stored = parsed.get("order_state")
+        if stored:
+            out[t.id] = stored
+        try:
+            wanted[uuid.UUID(str(parsed[CHILD]))] = t.id
+        except (KeyError, ValueError):
+            pass
+    if not wanted:
+        return out
+    rows = await session.execute(
+        select(
+            AITask.id, AITask.matched_transaction_id, AITask.parsed_result["dismissed"].astext,
+            AITask.parsed_result["merge"]["merged"].astext,
+            AITask.parsed_result["unlinked_reason"].astext,
+        ).where(AITask.user_id == user_id, AITask.type == "receipt", AITask.id.in_(list(wanted)))
+    )
+    for child_id, matched, dismissed, merged, reason in rows:
+        if dismissed == "true":
+            state = "dismissed"
+        elif matched is not None and merged == "true":
+            state = "merged"
+        elif matched is not None and reason is None:  # an undone merge keeps its transaction but waits again
+            state = "possible"
+        else:
+            state = "waiting"
+        out[wanted[child_id]] = state
+    return out
 
 
 # What a bank prints where a merchant's name should be: a UPI handle, a rail prefix.

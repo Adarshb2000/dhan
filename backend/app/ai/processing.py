@@ -156,7 +156,9 @@ def deposit_text(deposit: dict) -> str:
     return text
 
 
-def outcome_reason(task: AITask, outcome: str | None, accounts: frozenset = frozenset()) -> str | None:
+def outcome_reason(
+    task: AITask, outcome: str | None, accounts: frozenset = frozenset(), order_state: str | None = None
+) -> str | None:
     """Why a finished message ended where it did, in plain words. None for failures (see failure_reason),
     statement pages and anything still waiting."""
     if task.status != "completed" or task.type == "statement_page" or outcome is None:
@@ -186,7 +188,7 @@ def outcome_reason(task: AITask, outcome: str | None, accounts: frozenset = froz
         return duplicate_text(parsed["duplicate_of"])
     if parsed.get("transfer_pair") and outcome in ("transaction", "review"):
         return transfer_text(parsed["transfer_pair"])
-    order_state = parsed.get("order_state")
+    order_state = order_state or parsed.get("order_state")  # derived from its child receipt by the caller (22.25)
     if order_state:  # an order mail names no account (22.21): it matches its payment, or waits for it
         return order_mail.state_text(order_state)
     if parsed.get("possible_transfer_reason") and outcome in ("transaction", "review"):
@@ -535,6 +537,7 @@ async def decorate(session: AsyncSession, user_id: uuid.UUID, tasks: list[AITask
         ).all()
         for four in numbers.combine(*row)
     )
+    order_states = await order_mail.states(session, user_id, [t for t in tasks if t.status == "completed"])
     out = []
     for t in tasks:
         receipt = receipts.get(t.id)
@@ -542,7 +545,7 @@ async def decorate(session: AsyncSession, user_id: uuid.UUID, tasks: list[AITask
         outcome = task_outcome(
             t, needs_password=needs_pw, tx_confirmed=tx_status.get(t.linked_transaction_id, "confirmed") == "confirmed"
         )
-        reason = outcome_reason(t, outcome, accounts)
+        reason = outcome_reason(t, outcome, accounts, order_states.get(t.id))
         actions = _actions(t, outcome, accounts, receipt)
         out.append(
             {
