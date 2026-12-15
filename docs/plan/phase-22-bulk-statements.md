@@ -1216,3 +1216,92 @@ Playwright at 390 and 1280:
 - Two groups with one domain label show distinct labels.
 - Playwright 390/1280: Waiting-for-payment section, account Mail senders list and add, the checkbox; no overflow;
   `check:tokens` passes.
+
+---
+
+# 22.22 Contract notes keep holdings current; funds-and-securities statements set aside
+
+## Why (owner)
+
+- Zerodha mails a weekly "Weekly Account Statement" (funds and securities). paisa reads its PDF as a holdings
+  snapshot, finds 0 holdings and offers "Apply to brokerage account", which would remove every holding. The
+  securities part of that statement lists only what the broker itself holds for the client (unpaid or pledged
+  shares), never the demat holdings, so even a non-empty one would replace the real holdings with a partial list.
+- The owner wants the portfolio to stay current without uploading a file after every trade. Zerodha mails an
+  e-contract note (PDF, usually locked with the PAN) for every trading day with trades. Today paisa sets contract
+  notes aside (`ai/service.py` `_CONTRACT_NOTE` → `investment_document`) and never reads them.
+- Snapshots stay the truth: the Console holdings export (22.8) and the CDSL/NSDL CAS already imported from mail
+  (Phase 9.2, `email_cas`). Trades fill the gap between snapshots; the next snapshot corrects drift (bonus, split,
+  IPO allotment, off-market transfer) that a contract note never shows.
+- Owner decisions (from Phase 9, still in force): no paid data, no tax/lot logic; one brokerage account per broker;
+  passwords asked once and optionally remembered (existing `needs_password` + stored PAN flow).
+
+## Design
+
+1. **Funds-and-securities statements are not snapshots.**
+   - A statement PDF whose text identifies it as a funds/securities statement (markers such as "Weekly Account
+     Statement", "Statement of Funds", "Funds and Securities", "Retention Statement"; check the real wording the
+     parser sees and keep the rule linear) is set aside: no `HoldingImport` offered for apply. It is recorded on the
+     task as `unlinked_reason = "funds_statement"` with Processing text "Funds and securities statement, not your
+     holdings". It never appears in Portfolio's pending imports and never in Review.
+   - Any holdings import with 0 rows can no longer be applied: the apply endpoint answers 422 ("This statement has
+     no holdings; applying it would empty the account"), and the UI shows no Apply button, only Discard. An email
+     statement with 0 rows is discarded on arrival with the same Processing note.
+   - Existing pending 0-row imports: discard them once (startup sweep, once per user, bounded), and report the count.
+2. **Contract notes become trades.**
+   - New table `holding_trades` (migration 0025, down_revision '0024'): id, user_id, account_id, isin, symbol, name,
+     trade_date, side ('buy'|'sell'), quantity (Numeric 20,6), price (per unit, Numeric 18,4, net of brokerage as
+     the note shows it), contract_note_no, task_id (the mail), status ('applied'|'held'|'undone'|'superseded'),
+     reason (short code), created_at. Unique (user_id, account_id, contract_note_no, isin, side) so a note mailed twice
+     books once.
+   - Parser `investments/contract_note.py`: no LLM, linear, page/row caps like `statement_parser`. Reads the note's
+     trade date, contract note number, client code (UCC) and the equity delivery trades (symbol or ISIN, buy/sell,
+     quantity, net rate). Same-day buy and sell of one security in the note net out (intraday): only the net delivery
+     quantity counts. F&O, currency and commodity segments are ignored. Symbols map to ISINs through the existing NSE
+     symbol map (`prices.symbol_maps`); a security that does not map is held with reason `unknown_security`.
+   - The PDF is unlocked with the existing candidates (stored PAN first-class, name/DOB guesses). If none works, the
+     note waits as `needs_password` exactly as statements do (Portfolio asks once, "remember" optional), then is
+     read.
+   - Account: the brokerage account whose client ID (22.8) equals the note's client code; else the only brokerage
+     account for that broker; else the trades are held with reason `no_account` and Portfolio asks which account.
+   - Apply rules, per account:
+     - A trade dated on or before the account's latest applied snapshot `as_of` is `superseded` (the snapshot already
+       has it). Nothing changes.
+     - Buy: quantity rises; `avg_cost` becomes the weighted average of the old cost and the trade price (a new holding
+       starts at the trade price). `as_of` of the holding becomes the trade date.
+     - Sell: quantity falls, `avg_cost` unchanged; at zero the holding row is removed. Selling more than is held
+       (missing snapshot, IPO, transfer in) changes nothing: the trade is `held` with reason `oversold` and Portfolio
+       shows it with "Upload a holdings file or CAS to fix this".
+     - Applied automatically, no review step (the owner asked for hands-off). Every applied note is listed under
+       Portfolio → account → "Trades since the last snapshot" with Undo per note (reverses exactly its trades if the
+       resulting quantities are still valid, else explains why it cannot).
+   - Snapshot after trades: applying a snapshot (Console, CAS, file) replaces holdings as today, then re-applies the
+     account's `applied` trades dated after the snapshot's `as_of`, in trade-date order. Trades on or before it become
+     `superseded`. The snapshot preview (`compute_diff`) compares against holdings as they are now (trades included),
+     so the owner sees drift such as "INFY 10 → 20" before applying.
+   - Contract notes still never create transactions and never appear in Review. Processing shows "Contract note:
+     3 trades applied to Zerodha" (or held, with the reason).
+   - Old contract notes: their attachments were not kept, so only new mail is read. Say so in the report; no
+     backfill.
+3. **Portfolio UI.** Per brokerage account: "Trades since the last snapshot" (date, security, buy/sell, quantity,
+   price, Undo), held trades with their reason and the action (pick account / upload a snapshot / enter password),
+   and a line "Last snapshot: <source> as of <date>".
+
+## Tests
+
+- The weekly funds statement text (owner's sample shape: "Weekly Account Statement for <client> <from> - <to>", no
+  holdings) is set aside as `funds_statement`; a funds statement listing 2 pledged shares is also set aside, never a
+  snapshot. A real CAS and a Console export still import.
+- A 0-row import: apply → 422; UI has no Apply. The one-off sweep discards pending 0-row imports only.
+- Contract note parser (synthetic PDFs built in the test with the same layout as a Zerodha note: header with trade
+  date, contract note no., UCC; equity trade table; an F&O section): delivery buys/sells read; intraday nets to zero;
+  F&O ignored; the caps hold (linear on hostile input).
+- Locked note: PAN candidate unlocks; wrong → `needs_password`, unlock later applies.
+- Apply: buy on an existing holding (weighted average), buy of a new security, partial sell, full sell removes the
+  row, oversell held, trade before the snapshot superseded, the same note twice books once, unknown symbol held,
+  account by client code / only account / none held.
+- Snapshot after trades re-applies later trades; earlier trades become superseded; preview shows the drift.
+- Undo of a note; undo refused when a later sell makes it invalid.
+- Owner scoping on every endpoint; no PAN or password in logs.
+- Playwright 390/1280: Portfolio trades list, held trade with its action, 0-row import without Apply, no overflow;
+  `check:tokens` passes.
