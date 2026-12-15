@@ -32,6 +32,12 @@ export async function listMailMessages(cursor) {
   return data
 }
 
+// One message's list entry (outcome, summary, task_id, can_find_payment).
+export async function getMailMessage(id) {
+  const { data } = await api.get(`/mail/messages/${id}`)
+  return data
+}
+
 // { raw_sealed, transport_tls }
 export async function getMailRaw(id) {
   const { data } = await api.get(`/mail/messages/${id}/raw`)

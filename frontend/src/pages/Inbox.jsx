@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { deleteAllMail, deleteMailMessage, listMailMessages } from '../api/mail.js'
+import { findPaymentForTask } from '../api/ai.js'
+import { deleteAllMail, deleteMailMessage, getMailMessage, listMailMessages } from '../api/mail.js'
 import MailKeyGate from '../components/mail/MailKeyGate.jsx'
 import { useToast } from '../context/ToastContext.jsx'
 import { b64decode, openSealed } from '../crypto/mailCrypto.js'
@@ -48,6 +49,7 @@ function InboxList({ mailKey }) {
   const [confirmId, setConfirmId] = useState(null)
   const [deleteAllText, setDeleteAllText] = useState('')
   const [showDeleteAll, setShowDeleteAll] = useState(false)
+  const [finding, setFinding] = useState(() => new Set())
 
   const load = useCallback(
     async (after) => {
@@ -87,6 +89,29 @@ function InboxList({ mailKey }) {
       setConfirmId(null)
     } catch (err) {
       toast.fromError(err, 'Could not delete the message.')
+    }
+  }
+
+  async function findPayment(item) {
+    if (finding.has(item.id)) return // a second click while the first call runs would only get a 409
+    setFinding((ids) => new Set(ids).add(item.id))
+    try {
+      await findPaymentForTask(item.task_id)
+    } catch (err) {
+      toast.fromError(err, 'Could not do that.')
+      setFinding((ids) => new Set([...ids].filter((i) => i !== item.id)))
+      return
+    }
+    try {
+      const fresh = await getMailMessage(item.id)
+      setItems((list) => list.map((m) => (m.id === item.id ? fresh : m)))
+      toast.success(fresh.summary)
+    } catch {
+      // filed, but the row could not be refreshed: the next load shows its state
+      setItems((list) => list.map((m) => (m.id === item.id ? { ...m, can_find_payment: false } : m)))
+      toast.success('Done. Reload the Inbox to see its new state.')
+    } finally {
+      setFinding((ids) => new Set([...ids].filter((i) => i !== item.id)))
     }
   }
 
@@ -133,6 +158,8 @@ function InboxList({ mailKey }) {
               onAskDelete={() => setConfirmId(m.id)}
               onCancel={() => setConfirmId(null)}
               onDelete={() => remove(m.id)}
+              onFindPayment={() => findPayment(m)}
+              finding={finding.has(m.id)}
             />
           ))}
         </ul>
@@ -212,7 +239,7 @@ function ConfirmationCard({ info }) {
   )
 }
 
-function MessageRow({ item, meta, confirming, onAskDelete, onCancel, onDelete }) {
+function MessageRow({ item, meta, confirming, onAskDelete, onCancel, onDelete, onFindPayment, finding }) {
   const link = outcomeLink(item.outcome)
   return (
     <li className="glass inbox-row">
@@ -237,6 +264,11 @@ function MessageRow({ item, meta, confirming, onAskDelete, onCancel, onDelete })
           </Link>
         ) : (
           <span className="inbox-chip">{item.summary}</span>
+        )}
+        {item.can_find_payment && (
+          <button type="button" className="inbox-link-btn" disabled={finding} onClick={onFindPayment}>
+            Find its payment
+          </button>
         )}
         {confirming ? (
           <span className="inbox-actions">

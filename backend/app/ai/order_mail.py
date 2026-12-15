@@ -34,6 +34,15 @@ WAITING_TEXT = (
     "An order mail with no card or account number. It joins its payment when the bank or wallet message arrives."
 )
 
+
+def state_text(state: str) -> str:
+    """One line for the mail's ``order_state`` (merged | possible | waiting), shared by Processing and the Inbox."""
+    return {
+        "merged": "An order mail: matched to its payment automatically",
+        "possible": "An order mail: possibly the payment you made, waiting in Review for your answer",
+    }.get(state, "An order mail with no card or account number. It joins its payment when the bank or wallet message arrives")
+
+
 # What a bank prints where a merchant's name should be: a UPI handle, a rail prefix.
 _BANK_WORDS = re.compile(r"@|^\s*(?:UPI|IMPS|NEFT|RTGS|NACH|ACH|POS|ECOM|PUR|ATM|IB)\b|^\s*\d{6,}", re.IGNORECASE)
 

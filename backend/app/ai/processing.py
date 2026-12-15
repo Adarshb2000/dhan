@@ -188,10 +188,7 @@ def outcome_reason(task: AITask, outcome: str | None, accounts: frozenset = froz
         return transfer_text(parsed["transfer_pair"])
     order_state = parsed.get("order_state")
     if order_state:  # an order mail names no account (22.21): it matches its payment, or waits for it
-        return {
-            "merged": "An order mail: matched to its payment automatically",
-            "possible": "An order mail: possibly the payment you made, waiting in Review for your answer",
-        }.get(order_state, "An order mail with no card or account number. It joins its payment when the bank or wallet message arrives")
+        return order_mail.state_text(order_state)
     if parsed.get("possible_transfer_reason") and outcome in ("transaction", "review"):
         return f"Possibly a transfer between your own accounts; waiting in Review. {parsed.get('possible_transfer_reason') or ''}".strip()
     if outcome == "dismissed":
@@ -732,6 +729,11 @@ async def _lock_overridable(session: AsyncSession, user_id: uuid.UUID, task_id: 
     if task is None:
         raise service.AITaskNotFound("Task not found")
     return task
+
+
+async def find_payment_flags(session: AsyncSession, user_id: uuid.UUID, tasks: list[AITask]) -> set[uuid.UUID]:
+    """Ids of these tasks that offer "Find its payment" (the Inbox list). Same outcome as Processing, one batch."""
+    return {item["id"] for item in await decorate(session, user_id, tasks) if "find_payment" in item["actions"]}
 
 
 async def _outcome_of(session: AsyncSession, user_id: uuid.UUID, task: AITask) -> str | None:

@@ -26,6 +26,7 @@ from sqlalchemy.orm import defer
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.ai import order_mail
 from app.ai import service as ai_service
 from app.config import settings
 from app.mail import crypto, dkim_check, parsing
@@ -439,6 +440,9 @@ def summary_of(kind: str, status: str, task: AITask | None, locked: set[str] | N
     notice = (task.parsed_result or {}).get("unlinked_reason")
     if notice in ("card_statement_notice", "upcoming_debit_notice"):
         return _UNLINKED_SUMMARY[notice]  # a swept one keeps a link to its discarded transaction
+    order_state = (task.parsed_result or {}).get("order_state")
+    if order_state:  # an order mail (22.21) reads as what happened to its payment, not as "Processed"
+        return order_mail.state_text(order_state)
     if task.linked_transaction_id is not None:
         return "Transaction created"
     if task.matched_transaction_id is not None:
@@ -471,6 +475,20 @@ async def list_messages(
     rows = rows[:limit]
     cursor = (rows[-1][0].received_at, rows[-1][0].id) if has_more and rows else None
     return rows, cursor
+
+
+async def get_message(session: AsyncSession, user: User, message_id: uuid.UUID) -> tuple[InboxMessage, AITask | None]:
+    row = (
+        await session.execute(
+            select(InboxMessage, AITask)
+            .options(defer(InboxMessage.raw_sealed))
+            .outerjoin(AITask, AITask.id == InboxMessage.ai_task_id)
+            .where(InboxMessage.id == message_id, InboxMessage.user_id == user.id)
+        )
+    ).first()
+    if row is None:
+        raise MessageNotFound()
+    return row[0], row[1]
 
 
 async def get_raw_sealed(session: AsyncSession, user: User, message_id: uuid.UUID) -> tuple[bytes, str | None]:

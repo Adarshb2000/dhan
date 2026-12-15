@@ -67,6 +67,41 @@ def _b64(data: bytes) -> str:
     return base64.b64encode(bytes(data)).decode()
 
 
+def _message_out(msg, task, user: User, waiting: set[str], finding: set) -> MessageOut:
+    locked = msg.key_id != user.mail_key_id
+    outcome = service.outcome_of(task, waiting)
+    return MessageOut(
+        id=msg.id,
+        received_at=msg.received_at,
+        size_bytes=msg.size_bytes,
+        kind=msg.kind,
+        status=msg.status,
+        locked=locked,
+        meta_sealed=None if locked else _b64(msg.meta_sealed),
+        outcome=OutcomeOut(**outcome) if outcome else None,
+        summary=service.summary_of(msg.kind, msg.status, task, waiting),
+        transport_tls=msg.transport_tls,
+        source=msg.source,
+        task_id=task.id if task is not None else None,
+        can_find_payment=task is not None and task.id in finding,
+    )
+
+
+@router.get("/messages/{message_id}", response_model=MessageOut)
+async def get_message(
+    message_id: uuid.UUID, user: User = Depends(get_active_user), session: AsyncSession = Depends(get_db)
+) -> MessageOut:
+    from app.ai import processing  # noqa: PLC0415
+
+    try:
+        msg, task = await service.get_message(session, user, message_id)
+    except service.MessageNotFound:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Message not found") from None
+    waiting = await service.locked_receipt_task_ids(session, user.id, [task])
+    finding = await processing.find_payment_flags(session, user.id, [task]) if task is not None else set()
+    return _message_out(msg, task, user, waiting, finding)
+
+
 @router.get("/messages", response_model=MessagePage)
 async def list_messages(
     before: datetime | None = None,
@@ -82,26 +117,12 @@ async def list_messages(
     rows, cursor = await service.list_messages(
         session, user, (before, before_id) if before is not None else None, limit
     )
-    items = []
     waiting = await service.locked_receipt_task_ids(session, user.id, [t for _, t in rows])
-    for msg, task in rows:
-        locked = msg.key_id != user.mail_key_id
-        outcome = service.outcome_of(task, waiting)
-        items.append(
-            MessageOut(
-                id=msg.id,
-                received_at=msg.received_at,
-                size_bytes=msg.size_bytes,
-                kind=msg.kind,
-                status=msg.status,
-                locked=locked,
-                meta_sealed=None if locked else _b64(msg.meta_sealed),
-                outcome=OutcomeOut(**outcome) if outcome else None,
-                summary=service.summary_of(msg.kind, msg.status, task, waiting),
-                transport_tls=msg.transport_tls,
-                source=msg.source,
-            )
-        )
+    from app.ai import processing  # noqa: PLC0415  (processing imports the mail service)
+
+    tasks = [t for _, t in rows if t is not None]
+    finding = await processing.find_payment_flags(session, user.id, tasks) if tasks else set()
+    items = [_message_out(msg, task, user, waiting, finding) for msg, task in rows]
     return MessagePage(
         items=items, next_cursor=CursorOut(before=cursor[0], before_id=cursor[1]) if cursor else None
     )

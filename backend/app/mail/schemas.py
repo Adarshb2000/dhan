@@ -35,6 +35,8 @@ class MessageOut(BaseModel):
     summary: str
     transport_tls: str | None = None
     source: str | None = None
+    task_id: uuid.UUID | None = None  # the email task, for POST /ai/tasks/{task_id}/find-payment
+    can_find_payment: bool = False
 
 
 class CursorOut(BaseModel):
