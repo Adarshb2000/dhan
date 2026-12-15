@@ -4,6 +4,7 @@ import { listLockedDocuments } from '../api/documents.js'
 import { getPortfolio, listImports, refreshPrices } from '../api/investments.js'
 import ImportModal from '../components/investments/ImportModal.jsx'
 import StatementsToReview from '../components/investments/StatementsToReview.jsx'
+import { AccountTrades, UnassignedTrades } from '../components/investments/Trades.jsx'
 import EmptyState from '../components/ui/EmptyState.jsx'
 import PullToRefresh from '../components/ui/PullToRefresh.jsx'
 import Skeleton from '../components/ui/Skeleton.jsx'
@@ -95,6 +96,7 @@ export default function Portfolio() {
   }
 
   const hasHoldings = data?.accounts.some((a) => a.holdings.length > 0)
+  const hasTrades = data?.accounts.some((a) => a.trades.length > 0 || a.held_trades.length > 0)
 
   return (
     <div className="page-container portfolio-page">
@@ -161,6 +163,7 @@ export default function Portfolio() {
               )}
               <div className="portfolio-layout__main">
                 <StatementsToReview imports={imports} lockedCount={lockedCount} accounts={brokers} onOpen={setOpened} />
+                <UnassignedTrades trades={data.unassigned_trades} accounts={brokers} onChanged={load} />
 
                 {brokers.length > 1 && (
                   <select aria-label="Account filter" value={filter} onChange={(e) => setFilter(e.target.value)}>
@@ -173,7 +176,7 @@ export default function Portfolio() {
                   </select>
                 )}
 
-                {!hasHoldings ? (
+                {!hasHoldings && !hasTrades ? (
                   <EmptyState
                     title="No holdings yet"
                     hint="Zerodha: open Console, go to Portfolio, then Holdings, and use Download (XLSX). Groww: open Stocks or Mutual Funds, then Holdings, and download the report. Then tap Import holdings."
@@ -218,6 +221,7 @@ export default function Portfolio() {
                             </div>
                           ))}
                         </div>
+                        <AccountTrades account={acc} onChanged={load} />
                       </section>
                     )
                   })

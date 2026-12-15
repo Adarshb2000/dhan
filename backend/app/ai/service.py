@@ -46,7 +46,7 @@ from app.ai.schemas import EmailIn, SmsIn
 from app.ai.sms_parser import parse_sms, regex_parse
 from app.config import settings
 from app.investments import service as inv_service
-from app.investments import statement_parser
+from app.investments import contract_note, statement_parser, trades
 from app.models import Account, AITask, Category, HoldingImport, Receipt, User
 from app.secrets import crypto as secrets_crypto
 from app.secrets import service as secrets_service
@@ -721,7 +721,9 @@ async def _investment_email(
         return result
 
     if _CONTRACT_NOTE.search(subject):  # first: "Contract note and statement" is still a contract note
-        return base("investment_document")  # holdings update from statements; never a transaction
+        if pdfs:  # its trades keep the holdings current; it is never a transaction
+            return await _import_contract_notes(session, task, payload, pdfs, base, received_at)
+        return base("investment_document")
     if _HOLDINGS_SUBJECT.search(subject) and pdfs:
         return await _import_statements(session, task, payload, pdfs, base, received_at)
     return None
@@ -739,6 +741,7 @@ async def _import_statements(session, task, payload, pdfs, base, received_at) ->
     import_ids: list[str] = []
     delete_after_commit: list[str] = []  # removed by the worker only once the task row is committed
     locked = 0
+    funds = empty = 0
     for att in pdfs:
         raw_path = att.get("path")
         if not raw_path:
@@ -772,21 +775,95 @@ async def _import_statements(session, task, payload, pdfs, base, received_at) ->
             secret_id = next((sid for _, pw, sid in stored if pw == parsed.password), None)
             if secret_id is not None:
                 await secrets_service.touch_used(session, task.user_id, secret_id)
+        if parsed.funds_statement:  # the broker's funds-and-securities statement is not the holdings: set aside
+            funds += 1
+            delete_after_commit.append(str(path))
+            continue
+        if not any(section.rows for section in parsed.sections):  # nothing to apply: an empty snapshot would clear the account
+            empty += 1
+            delete_after_commit.append(str(path))
+            continue
         imports = await inv_service.create_statement_imports(
             session, task.user_id, parsed, source=source, filename=filename, subject=subject,
             file_path=str(path), fallback_as_of=fallback_as_of, sender_domain=sender,
         )
         import_ids.extend(str(i.id) for i in imports)
-        if "unreadable_pdf" not in imports[0].warnings:
-            for imp in imports:
-                imp.file_path = None  # parsed: the rows are in the DB, the original is not kept
-            delete_after_commit.append(str(path))
+        for imp in imports:
+            imp.file_path = None  # parsed: the rows are in the DB, the original is not kept
+        delete_after_commit.append(str(path))
     task.post_commit_delete = delete_after_commit  # plain attribute, not a column
     if not import_ids:
+        if funds:
+            return base("funds_statement")
+        if empty:
+            return base("no_holdings")
         return base("investment_document")
     reason = "holdings_statement" if locked < len(import_ids) else "pdf_locked"
     result = base(reason)
     result["holding_import_ids"] = import_ids
+    return result
+
+
+async def _import_contract_notes(session, task, payload, pdfs, base, received_at) -> dict:
+    """A contract note's trades keep the account's holdings current (Phase 22.22). Locked notes wait for the password
+    exactly like a statement; the others are read now and their trades booked. Nothing here creates a transaction."""
+    user = (await session.execute(select(User).where(User.id == task.user_id))).scalar_one()
+    stored = await secrets_service.stored_candidates(session, task.user_id)
+    candidates = password_candidates(user.name, user.date_of_birth, [(p, pw) for p, pw, _ in stored])
+    subject = (payload.get("subject") or "")[:255]
+    task_root = (_receipts_root() / str(task.id)).resolve()
+    fallback_as_of = min(received_at.date(), inv_service.today_ist())
+    sender = _sender_label(payload.get("from"))
+    broker_hint = statement_parser._broker_in(sender)
+    await dup.lock_task(session, task)  # a reset of the user's data may have removed this task: write nothing then
+    import_ids: list[str] = []
+    summaries: list[dict] = []
+    delete_after_commit: list[str] = []
+    for index, att in enumerate(pdfs):
+        raw_path = att.get("path")
+        if not raw_path:
+            continue
+        path = Path(raw_path).resolve()
+        if path.parent != task_root:
+            logger.warning("email task %s: attachment path outside its directory skipped", task.id)
+            continue
+        if not path.is_file():
+            continue
+        filename = str(att.get("filename") or path.name)
+        try:
+            note = await asyncio.to_thread(contract_note.parse_contract_note_pdf, str(path), candidates)
+        except Exception as exc:  # noqa: BLE001 — a corrupt/unsupported PDF must not stop the other attachments
+            logger.warning("email task %s: contract note #%d unreadable (%s)", task.id, index, exc.__class__.__name__)
+            summaries.append({"state": "unreadable"})
+            delete_after_commit.append(str(path))
+            continue
+        if note.locked:
+            imp = await inv_service.create_locked_import(
+                session, task.user_id, source=trades.SOURCE, filename=filename, subject=subject, file_path=str(path),
+                as_of=fallback_as_of, sender_domain=sender,
+            )
+            import_ids.append(str(imp.id))
+            continue
+        if note.protected and note.password:
+            secret_id = next((sid for _, pw, sid in stored if pw == note.password), None)
+            if secret_id is not None:
+                await secrets_service.touch_used(session, task.user_id, secret_id)
+        delete_after_commit.append(str(path))  # the trades are in the DB; the original is not kept
+        if not note.recognised:
+            continue  # not a contract note at all (a statement mailed under that subject)
+        summaries.append(
+            await inv_service.ingest_contract_note(
+                session, task.user_id, note, task_id=task.id, broker_hint=broker_hint,
+            )
+        )
+    task.post_commit_delete = delete_after_commit  # plain attribute, not a column
+    if not summaries and not import_ids:
+        return base("investment_document")
+    result = base("contract_note" if summaries else "pdf_locked")
+    if summaries:
+        result["contract_note"] = summaries
+    if import_ids:
+        result["holding_import_ids"] = import_ids
     return result
 
 

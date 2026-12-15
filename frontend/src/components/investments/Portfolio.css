@@ -255,3 +255,66 @@ a.statement {
   align-items: center;
   padding-left: 0;
 }
+
+.trades {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.trades__title {
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+  margin-top: var(--space-2);
+}
+
+.trade {
+  padding: var(--space-3) var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  border-top: 1px solid var(--border-1);
+  min-width: 0;
+}
+
+.trade:first-child {
+  border-top: none;
+}
+
+.trade__what {
+  font-weight: var(--fw-medium);
+  overflow-wrap: anywhere;
+}
+
+.trade__side--buy {
+  color: var(--positive);
+}
+
+.trade__side--sell {
+  color: var(--negative);
+}
+
+.trade__meta,
+.trade__why {
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.trade__action {
+  align-self: flex-start;
+  padding-left: 0;
+}
+
+.trade__pick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.trade__pick select {
+  min-width: 0;
+  max-width: 100%;
+}

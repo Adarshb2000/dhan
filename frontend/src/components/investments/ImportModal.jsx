@@ -58,13 +58,10 @@ export default function ImportModal({ accounts, defaultAccountId, initialPreview
   async function handleApply(force = false) {
     setError('')
     setStale('')
-    if (!force && preview.row_count === 0 && !window.confirm('This statement has no holdings. Applying it removes every holding in the account. Apply anyway?')) {
-      return
-    }
     setBusy(true)
     try {
       await applyImport(preview.id, {
-        force: force || preview.row_count === 0,
+        force,
         accountId: preview.account_id ? undefined : targetAccount,
       })
       onDone('Holdings updated')
@@ -120,7 +117,7 @@ export default function ImportModal({ accounts, defaultAccountId, initialPreview
           )}
           {preview.row_count === 0 && (
             <p className="portfolio-snapshot">
-              No holdings were found in this statement. Applying it would remove every holding in the account.
+              No holdings were found in this statement, so it cannot be applied. Discard it.
             </p>
           )}
           {nothing && preview.row_count > 0 && <p className="portfolio-snapshot">No changes from your current holdings.</p>}
@@ -168,9 +165,16 @@ export default function ImportModal({ accounts, defaultAccountId, initialPreview
             <button type="button" className="btn btn-secondary" onClick={handleDiscard} disabled={busy}>
               Discard
             </button>
-            <button type="button" className="btn btn-primary" onClick={() => handleApply(false)} disabled={busy || (!preview.account_id && !targetAccount)}>
-              {busy ? 'Applying…' : 'Apply'}
-            </button>
+            {preview.row_count > 0 && (
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => handleApply(false)}
+                disabled={busy || (!preview.account_id && !targetAccount)}
+              >
+                {busy ? 'Applying…' : 'Apply'}
+              </button>
+            )}
           </div>
         </div>
       </Modal>

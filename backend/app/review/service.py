@@ -52,6 +52,9 @@ REASON_TEXT = {
     "pdf_locked": "The PDF is password protected and could not be opened.",
     "holdings_statement": "Holdings statement ready to review in Portfolio.",
     "investment_document": "An investment document; holdings update from statements.",
+    "contract_note": "A contract note; its trades keep your holdings current.",
+    "funds_statement": "Funds and securities statement, not your holdings",
+    "no_holdings": "No holdings found in this statement, so nothing was changed",
     "not_transaction": "This message does not report a transaction.",
     "no_text": "No text could be read from the file.",
     "unmerged": "This receipt was unmerged from its transaction.",
@@ -60,7 +63,10 @@ REASON_TEXT = {
 TARGET_DELETED = "target_deleted"
 AWAITING_PAYMENT = "awaiting_payment"  # an order mail whose payment has not arrived (Phase 22.21)
 # Reasons that need no decision in Review: the item is only information.
-INFO_ONLY_REASONS = ("investment_document", "holdings_statement", "card_statement_notice", "upcoming_debit_notice")
+INFO_ONLY_REASONS = (
+    "investment_document", "holdings_statement", "contract_note", "funds_statement", "no_holdings",
+    "card_statement_notice", "upcoming_debit_notice",
+)
 
 
 class ReviewError(Exception):

@@ -65,6 +65,17 @@ class ApplyIn(BaseModel):
     account_id: uuid.UUID | None = None
 
 
+class TradeAccountIn(BaseModel):
+    account_id: uuid.UUID
+
+
+class TradeActionOut(BaseModel):
+    undone: int | None = None
+    applied: int | None = None
+    held: int | None = None
+    superseded: int | None = None
+
+
 class UnlockIn(BaseModel):
     password: str = Field(repr=False)  # no length constraint: a validation error would echo the input
     remember: bool = False
@@ -96,12 +107,35 @@ class Totals(BaseModel):
     unpriced: int  # holdings without any price (excluded from value and gain)
 
 
+class TradeOut(BaseModel):
+    id: uuid.UUID
+    account_id: uuid.UUID | None
+    trade_date: date
+    symbol: str
+    name: str
+    side: str
+    quantity: Decimal
+    price: Decimal
+    contract_note_no: str
+    status: str
+    reason: str | None
+    reason_text: str | None = None
+
+
+class LastSnapshot(BaseModel):
+    source: str
+    as_of: date
+
+
 class AccountPortfolio(BaseModel):
     account_id: uuid.UUID
     account_name: str
     snapshot_as_of: date | None
     holdings: list[HoldingOut]
     totals: Totals  # holdings currency (INR)
+    last_snapshot: LastSnapshot | None = None
+    trades: list[TradeOut] = []  # applied contract-note trades dated after the last snapshot
+    held_trades: list[TradeOut] = []
 
 
 class PortfolioOut(BaseModel):
@@ -110,6 +144,7 @@ class PortfolioOut(BaseModel):
     converted: bool
     totals: Totals
     accounts: list[AccountPortfolio]
+    unassigned_trades: list[TradeOut] = []  # held for want of an account
 
 
 class PriceRefreshOut(BaseModel):

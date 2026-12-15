@@ -28,6 +28,7 @@ from app.ai.receipt_processor import StageDone
 from app.ai.service import cleanup_mail_attachments, is_mail_origin, process_task
 from app.config import settings
 from app.investments import scheduler as price_scheduler
+from app.investments import service as inv_service
 from app.mail import importer as mail_importer
 from app.investments.service import remove_file
 
@@ -178,6 +179,11 @@ async def main() -> None:
         price_task = asyncio.create_task(price_scheduler.run_if_due_bounded(async_session_maker, startup=startup))
 
     start_price_job(startup=True)
+    try:  # 22.22: pending imports with no rows can no longer be applied; discard the old ones once
+        async with async_session_maker() as session:
+            await inv_service.sweep_empty_imports(session)
+    except Exception:  # noqa: BLE001 - never stop the worker for a sweep
+        logger.exception("sweep of empty holdings imports failed")
     cash_task: asyncio.Task | None = None  # Cash lines: once per IST day, in the background
 
     def start_cash_job() -> None:

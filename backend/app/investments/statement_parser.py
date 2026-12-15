@@ -56,6 +56,19 @@ _PERIOD = re.compile(
     re.IGNORECASE,
 )
 
+# A broker's funds-and-securities statement (Zerodha's "Weekly Account Statement"): money ledger plus the few shares the
+# broker itself holds for the client (unpaid or pledged). It is never the demat holdings, so it is never a snapshot.
+# The title markers are strong: only a CAS beats them (it names no weekly statement). The wording markers are weaker:
+# a document that also calls itself a holdings statement or a CAS is read as holdings.
+_FUNDS_TITLE = re.compile(
+    r"\bweekly[ \t]{1,3}account[ \t]{1,3}statement\b|\bretention[ \t]{1,3}statement\b", re.IGNORECASE
+)
+_FUNDS_WORDS = re.compile(
+    r"\bstatement[ \t]{1,3}of[ \t]{1,3}funds\b|\bfunds[ \t]{1,3}(?:and|&)[ \t]{1,3}securities\b", re.IGNORECASE
+)
+_CAS_MARKER = re.compile(r"\bconsolidated[ \t]{1,3}account[ \t]{1,3}statement\b", re.IGNORECASE)
+_HOLDINGS_MARKERS = re.compile(r"\bholdings?[ \t]{1,3}statement\b|\bstatement[ \t]{1,3}of[ \t]{1,3}holdings?\b", re.IGNORECASE)
+
 # Quantity-like header words, highest priority first (matched as substrings of the normalised header).
 QTY_PRIORITY = [
     "closingbal", "currentbal", "currbal", "freebal", "quantityavailable", "quantity", "qty", "units", "balance", "holding",
@@ -95,6 +108,7 @@ class StatementResult:
     locked: bool = False
     warnings: list[str] = field(default_factory=list)
     client_id: str | None = None  # the broker client ID printed in the statement, if exactly one
+    funds_statement: bool = False  # a funds-and-securities statement: set aside, never a holdings snapshot
 
 
 def _last4(identifier: str | None) -> str | None:
@@ -313,6 +327,16 @@ def _is_header_line(line: str) -> bool:
     return "isin" in low and ISIN_TEXT.search(line) is None and _qty_column_after_isin(line) is not None
 
 
+def is_funds_statement(text: str) -> bool:
+    """True when ``text`` (the first pages) names a funds-and-securities statement and not a CAS or a holdings statement."""
+    head = text[:20_000]
+    if _CAS_MARKER.search(head):
+        return False
+    if _FUNDS_TITLE.search(head):
+        return True
+    return _FUNDS_WORDS.search(head) is not None and _HOLDINGS_MARKERS.search(head) is None
+
+
 def parse_as_of(text: str, today: date | None = None) -> date | None:
     """The statement date from ``as on|as of|as at <date>`` or ``statement date/period ... to <date>``."""
     today = today or date.today()
@@ -431,6 +455,8 @@ def _parse_open_pdf(pdf, today: date | None) -> StatementResult:
                 collector.add([row] if row else [], warnings)
     if collector.capped:
         notes.append("row_cap_reached")
+    if is_funds_statement("\n".join(all_text[:300])):
+        return StatementResult(sections=[], as_of=None, funds_statement=True)
     as_of = parse_as_of("\n".join(all_text), today)
 
     sections: list[Section] = []

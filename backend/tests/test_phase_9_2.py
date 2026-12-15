@@ -410,16 +410,27 @@ async def test_apply_needs_account_and_rejects_non_brokerage(client, maker, user
     assert len(portfolio["accounts"][0]["holdings"]) == 2
 
 
-async def test_empty_statement_needs_force(client, maker, user_auth, data_dir):
+async def test_empty_statement_is_discarded_on_arrival(client, maker, user_auth, data_dir):
+    h = user_auth["headers"]
+    await brokerage(client, user_auth)
+    task = await email(maker, user_auth, data_dir, "Your holdings statement", pdf=build_pdf([("text", "Nothing as on 01-12-2026")]))
+    assert task.parsed_result["unlinked_reason"] == "no_holdings"
+    assert (await client.get("/investments/imports", headers=h)).json() == []  # nothing is offered for apply
+
+
+async def test_zero_row_import_cannot_be_applied_even_forced(client, user_auth, session):
     h = user_auth["headers"]
     broker = await brokerage(client, user_auth)
-    await email(maker, user_auth, data_dir, "Your holdings statement", pdf=build_pdf([("text", "Nothing as on 01-12-2026")]))
-    (imp,) = (await client.get("/investments/imports", headers=h)).json()
-    assert imp["row_count"] == 0 and "no_holdings_found" in imp["warnings"] and imp["status"] == "pending_review"
-    url = f"/investments/imports/{imp['id']}/apply"
-    body = {"account_id": broker["id"]}
-    assert (await client.post(url, json=body, headers=h)).status_code == 409
-    assert (await client.post(url + "?force=true", json=body, headers=h)).status_code == 200
+    imp = HoldingImport(
+        user_id=uid(user_auth), account_id=uuid.UUID(broker["id"]), source="email_statement", filename="s.pdf",
+        as_of=date(2026, 12, 1), status="pending_review", rows=[], warnings=[],
+    )
+    session.add(imp)
+    await session.commit()
+    for suffix in ("", "?force=true"):
+        r = await client.post(f"/investments/imports/{imp.id}/apply{suffix}", headers=h)
+        assert r.status_code == 422 and "no holdings" in r.json()["detail"]
+    assert (await client.get(f"/investments/imports/{imp.id}", headers=h)).json()["status"] == "pending_review"
 
 
 async def test_imports_list_is_user_scoped(client, maker, user_auth, data_dir):
@@ -696,8 +707,7 @@ async def test_corrupt_attachment_does_not_stop_the_others(client, maker, user_a
     assert task.status == "completed" and task.parsed_result["unlinked_reason"] == "holdings_statement"
     imports = (await client.get("/investments/imports", headers=user_auth["headers"])).json()
     by_file = {i["filename"]: i for i in imports}
-    assert by_file["s.pdf"]["row_count"] == 0 and "unreadable_pdf" in by_file["s.pdf"]["warnings"]
-    assert by_file["good.pdf"]["row_count"] == 2
+    assert list(by_file) == ["good.pdf"] and by_file["good.pdf"]["row_count"] == 2  # the unreadable one offers nothing
 
 
 async def test_unlock_on_corrupt_file_is_422(client, maker, user_auth, data_dir, session):

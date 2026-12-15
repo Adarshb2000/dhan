@@ -361,6 +361,8 @@ _UNLINKED_SUMMARY = {
     "no_account": "No matching account",
     "not_transaction": "Not a transaction",
     "holdings_statement": "Statement ready to review in Portfolio",
+    "contract_note": "Contract note read",
+    "funds_statement": "Funds and securities statement, not your holdings",
     "card_statement_notice": "A card statement notice",
     "upcoming_debit_notice": "An upcoming debit notice",
 }

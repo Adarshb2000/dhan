@@ -6,6 +6,7 @@ is quantised only at the output.
 """
 
 import asyncio
+import hashlib
 import logging
 import uuid
 from datetime import date, datetime, timedelta, timezone
@@ -14,14 +15,15 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import delete, func, select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.accounts import numbers
 from app.currency.service import RateUnavailable, get_rate
 from app.config import settings
-from app.investments import parsing, prices, statement_parser
-from app.models import Account, Holding, HoldingImport, JobRun, SecurityPrice
+from app.investments import contract_note, parsing, prices, statement_parser, trades
+from app.models import Account, AITask, Holding, HoldingImport, HoldingTrade, JobRun, SecurityPrice
 from app.secrets import crypto as secrets_crypto
 from app.secrets import service as secrets_service
 
@@ -268,13 +270,11 @@ async def apply_import(
         raise ValidationError("Choose the brokerage account to apply this statement to")
     await get_brokerage_account(session, user_id, target)
     imp.account_id = target
-    if not imp.rows and not force:
-        raise Conflict("This import has no holdings; applying it would remove every holding in the account. Use force to apply anyway")
-    newest = (
-        await session.execute(
-            select(func.max(Holding.as_of)).where(Holding.user_id == user_id, Holding.account_id == imp.account_id)
-        )
-    ).scalar_one()
+    if not imp.rows:  # never, not even with force: an empty snapshot would remove every holding
+        raise ValidationError("This statement has no holdings; applying it would empty the account")
+    await trades.lock_account(session, imp.account_id)
+    snapshot = await trades.latest_snapshot(session, user_id, imp.account_id)
+    newest = snapshot.as_of if snapshot is not None else None
     if newest is not None and imp.as_of < newest and not force:
         raise Conflict(f"Import is older than the current holdings ({newest.isoformat()}); use force to apply anyway")
     isins = [r["isin"] for r in imp.rows]
@@ -320,6 +320,9 @@ async def apply_import(
         await session.execute(stmt)
     imp.status = "applied"
     imp.applied_at = datetime.now(timezone.utc)
+    await session.flush()
+    # The snapshot replaced the holdings: the contract-note trades dated after it are applied on top again.
+    await trades.reapply_after_snapshot(session, user_id, imp.account_id, imp.as_of)
     await session.commit()
     await session.refresh(imp)
     return imp
@@ -523,25 +526,14 @@ async def unlock_import(
     if secrets_crypto.PAN_PATTERN.match(attempt.upper()):
         attempt = attempt.upper()
     try:
-        parsed = await asyncio.to_thread(statement_parser.parse_statement_pdf, str(path), [("entered", attempt)])
+        parsed = await read_locked(imp, path, [("entered", attempt)])
     except Exception as exc:  # noqa: BLE001 — corrupt or unsupported PDF
         logger.warning("unlock of import %s: statement unreadable (%s)", import_id, exc.__class__.__name__)
         raise ValidationError("The statement could not be read") from None
     if parsed.locked:
         await _record_unlock_failure(session, user_id, now)  # commits; also releases the locks
         raise ValidationError("Wrong password")
-    await create_statement_imports(
-        session,
-        user_id,
-        parsed,
-        source=imp.source,
-        filename=imp.filename,
-        subject=imp.email_subject or "",
-        file_path=None,
-        fallback_as_of=imp.as_of,
-        sender_domain=imp.sender_domain,
-        existing=imp,
-    )
+    await finish_open(session, imp, parsed)
     imp.file_path = None  # the parsed rows live in the DB; the stored file (protected by its own PDF password) is deleted below
     remembered = False
     if remember and parsed.protected and parsed.password:
@@ -557,6 +549,160 @@ async def unlock_import(
     await remove_file(path)
     await session.refresh(imp)
     return imp, remembered
+
+
+async def read_locked(imp: HoldingImport, path: Path, candidates: list[tuple[str, str]]):
+    """Open a stored locked PDF with ``candidates``: a contract note or a statement, by the import's source."""
+    reader = contract_note.parse_contract_note_pdf if imp.source == trades.SOURCE else statement_parser.parse_statement_pdf
+    return await asyncio.to_thread(reader, str(path), candidates)
+
+
+async def _task_for_import(session: AsyncSession, user_id: uuid.UUID, import_id: uuid.UUID) -> AITask | None:
+    return (
+        await session.execute(
+            select(AITask)
+            .where(AITask.user_id == user_id, AITask.parsed_result["holding_import_ids"].contains([str(import_id)]))
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
+
+async def _note_task(session: AsyncSession, imp: HoldingImport, reason: str, extra: dict) -> None:
+    """A document that was locked is now read: its mail's Processing note says what came of it."""
+    task = await _task_for_import(session, imp.user_id, imp.id)
+    if task is not None:  # a locked file keeps its import, so the mail's task still lists it
+        task.parsed_result = {**(task.parsed_result or {}), "unlinked_reason": reason, **extra}
+
+
+async def finish_open(session: AsyncSession, imp: HoldingImport, parsed) -> None:
+    """``imp`` was waiting for a password and ``parsed`` is its opened file. Statements become pending imports (one per
+    section); a funds statement or an empty one is set aside; a contract note books its trades. Never commits."""
+    if imp.source == trades.SOURCE:
+        task = await _task_for_import(session, imp.user_id, imp.id)
+        summary = await ingest_contract_note(
+            session, imp.user_id, parsed, task_id=task.id if task else None,
+            broker_hint=statement_parser._broker_in(imp.sender_domain or ""),
+        )
+        imp.rows, imp.warnings, imp.section_label = [], [], "Contract note"
+        imp.status = "applied" if summary["state"] != "unreadable" else "discarded"
+        imp.applied_at = datetime.now(timezone.utc)
+        imp.file_path = None
+        await _note_task(session, imp, "contract_note", {"contract_note": [summary]})
+        return
+    if parsed.funds_statement:
+        imp.rows, imp.warnings, imp.status, imp.file_path = [], ["funds_statement"], "discarded", None
+        await _note_task(session, imp, "funds_statement", {})
+        return
+    if not any(section.rows for section in parsed.sections):
+        imp.rows, imp.warnings, imp.status, imp.file_path = [], ["no_holdings_found"], "discarded", None
+        await _note_task(session, imp, "no_holdings", {})
+        return
+    await create_statement_imports(
+        session,
+        imp.user_id,
+        parsed,
+        source=imp.source,
+        filename=imp.filename,
+        subject=imp.email_subject or "",
+        file_path=None,
+        fallback_as_of=imp.as_of,
+        sender_domain=imp.sender_domain,
+        existing=imp,
+    )
+
+
+def _content_key(note: "contract_note.ContractNote") -> str:
+    """A note whose number could not be read is keyed by what it says (date, client code, trades), so the same note
+    mailed twice still books once."""
+    parts = [str(note.trade_date), note.client_code or ""]
+    parts += sorted(f"{t.isin or t.symbol}|{t.side}|{t.quantity}|{t.price}" for t in note.trades)
+    return "auto-" + hashlib.sha256("\n".join(parts).encode()).hexdigest()[:32]
+
+
+async def ingest_contract_note(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    note: "contract_note.ContractNote",
+    *,
+    task_id: uuid.UUID | None,
+    broker_hint: str | None,
+) -> dict:
+    """Book the trades of one parsed contract note (already netted per security). Returns the summary the Processing
+    page shows. Never commits. A note mailed twice books once (the unique index), and a trade dated on or before the
+    account's latest snapshot is already in it."""
+    summary: dict = {
+        "state": "read", "trade_date": None, "account": None, "applied": 0, "held": 0, "superseded": 0,
+        "duplicate": 0, "ignored": note.ignored_rows, "held_reasons": [],
+    }
+    if note.trades and note.trade_date is None:
+        summary["state"] = "unreadable"
+        return summary
+    if not note.trades:
+        summary["state"] = "no_trades"
+        summary["trade_date"] = note.trade_date.isoformat() if note.trade_date else None
+        return summary
+    today = today_ist()
+    summary["trade_date"] = note.trade_date.isoformat()
+    note_no = (note.note_no or _content_key(note))[:60]
+    maps = None
+    if any(t.isin is None for t in note.trades):  # before the account lock: the symbol lists may be downloaded
+        maps = await prices.symbol_maps(today)
+    account_id = await match_section_account(session, user_id, None, note.broker or broker_hint, note.client_code)
+    account = None
+    snapshot_as_of: date | None = None
+    if account_id is not None:
+        account = (await session.execute(select(Account).where(Account.id == account_id))).scalar_one()
+        if note.client_code and account.client_id and account.client_id.upper() != note.client_code.upper():
+            account_id, account = None, None  # the broker's only account belongs to another client: ask, never guess
+    if account_id is not None and account is not None:
+        summary["account"] = account.name
+        await trades.lock_account(session, account_id)
+        snap = await trades.latest_snapshot(session, user_id, account_id)
+        snapshot_as_of = snap.as_of if snap else None
+    reasons: list[str] = []
+    for t in note.trades:
+        isin, name = t.isin, t.name
+        if isin is None and maps is not None:
+            hit = maps.nse.get(t.symbol) or maps.nse.get(parsing.KITE_SUFFIX.sub("", t.symbol))
+            if hit:
+                isin, name = hit[0], hit[1] or t.name
+        row = HoldingTrade(
+            user_id=user_id, account_id=account_id, isin=isin, symbol=t.symbol[:100], name=(name or t.symbol)[:255],
+            trade_date=note.trade_date, side=t.side, quantity=t.quantity, price=t.price, contract_note_no=note_no,
+            client_code=note.client_code, task_id=task_id, status="held",
+        )
+        try:
+            async with session.begin_nested():
+                session.add(row)
+                await session.flush()
+        except IntegrityError:
+            summary["duplicate"] += 1
+            continue
+        status = await trades.place(session, row, snapshot_as_of)
+        summary[status if status in ("applied", "held", "superseded") else "held"] += 1
+        if status == "held" and row.reason not in reasons:
+            reasons.append(row.reason or "")
+    summary["held_reasons"] = reasons
+    await session.flush()
+    return summary
+
+
+async def sweep_empty_imports(session: AsyncSession) -> int:
+    """Once: discard every pending import with no rows (before 22.22 an empty statement could be offered for apply).
+    Returns how many. One statement, no per-row work; the marker is claimed first so a restart never repeats it."""
+    now = datetime.now(timezone.utc)
+    if not await try_mark_run(session, "sweep_empty_imports:22.22", now, now - timedelta(days=36500)):
+        return 0
+    result = await session.execute(
+        text(
+            "UPDATE holding_imports SET status = 'discarded' "
+            "WHERE status = 'pending_review' AND jsonb_array_length(rows) = 0"
+        )
+    )
+    await session.commit()
+    count = result.rowcount or 0
+    logger.info("discarded %d empty pending holdings imports", count)
+    return count
 
 
 async def account_has_holdings(session: AsyncSession, account_id: uuid.UUID) -> bool:
@@ -661,6 +807,7 @@ async def portfolio(
     prices = await _latest_prices(session, {h.isin for h in holdings})
     overall = _Acc()
     per_account: list[dict] = []
+    trade_lists = await trades.portfolio_trades(session, user_id, [a.id for a in accounts])
     for account in accounts:
         acc = _Acc()
         rows = []
@@ -671,13 +818,16 @@ async def portfolio(
             acc.add(value, invested, gain)
             overall.add(value, invested, gain)
             as_of = h.as_of if as_of is None else max(as_of, h.as_of)
+        extra = trade_lists[account.id]
+        snapshot = extra["last_snapshot"]
         per_account.append(
             {
                 "account_id": account.id,
                 "account_name": account.name,
-                "snapshot_as_of": as_of,
+                "snapshot_as_of": snapshot["as_of"] if snapshot else as_of,
                 "holdings": rows,
                 "totals": acc.totals(),
+                **extra,
             }
         )
     rate, currency, converted = Decimal(1), HOLDINGS_CURRENCY, False
@@ -693,6 +843,7 @@ async def portfolio(
         "converted": converted,
         "totals": overall.totals(rate),
         "accounts": per_account,
+        "unassigned_trades": trade_lists["unassigned"],
     }
 
 

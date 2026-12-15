@@ -51,3 +51,13 @@ export async function getImport(importId) {
   const { data } = await api.get(`/investments/imports/${importId}`)
   return data
 }
+
+export async function undoTrade(tradeId) {
+  const { data } = await api.post(`/investments/trades/${tradeId}/undo`)
+  return data
+}
+
+export async function assignTradeAccount(tradeId, accountId) {
+  const { data } = await api.post(`/investments/trades/${tradeId}/account`, { account_id: accountId })
+  return data
+}

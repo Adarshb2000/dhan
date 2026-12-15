@@ -11,8 +11,17 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.database import get_db
 from app.dependencies import get_active_user
-from app.investments import parsing, prices, service
-from app.investments.schemas import ApplyIn, ImportOut, ImportSummary, PortfolioOut, PriceRefreshOut, UnlockIn
+from app.investments import parsing, prices, service, trades
+from app.investments.schemas import (
+    ApplyIn,
+    ImportOut,
+    ImportSummary,
+    PortfolioOut,
+    PriceRefreshOut,
+    TradeAccountIn,
+    TradeActionOut,
+    UnlockIn,
+)
 from app.models import User
 
 router = APIRouter()
@@ -27,10 +36,12 @@ _STATUS = {
     service.ValidationError: status.HTTP_422_UNPROCESSABLE_ENTITY,
     service.Conflict: status.HTTP_409_CONFLICT,
     service.RateLimited: status.HTTP_429_TOO_MANY_REQUESTS,
+    trades.TradeNotFound: status.HTTP_404_NOT_FOUND,
+    trades.TradeConflict: status.HTTP_409_CONFLICT,
 }
 
 
-def _http(exc: service.InvestmentError) -> HTTPException:
+def _http(exc: Exception) -> HTTPException:
     return HTTPException(status_code=_STATUS.get(type(exc), status.HTTP_400_BAD_REQUEST), detail=str(exc))
 
 
@@ -141,6 +152,40 @@ async def portfolio(
         raise _http(exc) from exc
     await session.commit()  # persist any FX rate fetched while converting
     return result
+
+
+@router.post("/trades/{trade_id}/undo", response_model=TradeActionOut)
+async def undo_trade(
+    trade_id: uuid.UUID,
+    current_user: User = Depends(get_active_user),
+    session: AsyncSession = Depends(get_db),
+) -> dict:
+    """Undo the contract note this trade came from (all its applied trades, or none), or dismiss a held trade."""
+    try:
+        result = await trades.undo(session, current_user.id, trade_id)
+        await session.commit()
+        return result
+    except trades.TradeError as exc:
+        await session.rollback()
+        raise _http(exc) from exc
+
+
+@router.post("/trades/{trade_id}/account", response_model=TradeActionOut)
+async def assign_trade_account(
+    trade_id: uuid.UUID,
+    data: TradeAccountIn,
+    current_user: User = Depends(get_active_user),
+    session: AsyncSession = Depends(get_db),
+) -> dict:
+    """Give a held note (no account matched) its brokerage account; its trades are then booked."""
+    try:
+        await service.get_brokerage_account(session, current_user.id, data.account_id)
+        result = await trades.assign_account(session, current_user.id, trade_id, data.account_id)
+        await session.commit()
+        return result
+    except (service.InvestmentError, trades.TradeError) as exc:
+        await session.rollback()
+        raise _http(exc) from exc
 
 
 def _log_task_error(task: asyncio.Task) -> None:

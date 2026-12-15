@@ -559,6 +559,50 @@ class HoldingImport(Base):
     sender_domain: Mapped[str | None] = mapped_column(String(100), nullable=True)
 
 
+_NIL_UUID = "'00000000-0000-0000-0000-000000000000'::uuid"
+
+
+class HoldingTrade(Base):
+    """One security's delivery trade read from an e-contract note (Phase 22.22). Holdings stay snapshots; an applied
+    trade moves the holding until the next snapshot, which replaces the holdings and re-applies the later trades."""
+
+    __tablename__ = "holding_trades"
+    __table_args__ = (
+        Index("ix_holding_trades_user_id", "user_id"),
+        Index("ix_holding_trades_account_date", "account_id", "trade_date"),
+        # A note mailed twice books once. An unassigned trade (no account yet) counts as one account of its own.
+        Index(
+            "uq_holding_trades_note",
+            "user_id",
+            text(f"coalesce(account_id, {_NIL_UUID})"),
+            "contract_note_no",
+            "symbol",
+            "side",
+            unique=True,
+        ),
+        CheckConstraint("side IN ('buy', 'sell')", name="ck_holding_trades_side"),
+        CheckConstraint("status IN ('applied', 'held', 'undone', 'superseded')", name="ck_holding_trades_status"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=_uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    account_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True), ForeignKey("accounts.id", ondelete="CASCADE"), nullable=True)
+    isin: Mapped[str | None] = mapped_column(String(12), nullable=True)
+    symbol: Mapped[str] = mapped_column(String(100), nullable=False)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    trade_date: Mapped[date] = mapped_column(Date, nullable=False)
+    side: Mapped[str] = mapped_column(String(4), nullable=False)
+    quantity: Mapped[Decimal] = mapped_column(Numeric(20, 6), nullable=False)
+    price: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False)
+    prev_avg_cost: Mapped[Decimal | None] = mapped_column(Numeric(18, 4), nullable=True)  # the holding's cost before this trade (undo)
+    contract_note_no: Mapped[str] = mapped_column(String(60), nullable=False)
+    client_code: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    task_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True), ForeignKey("ai_tasks.id", ondelete="SET NULL"), nullable=True)
+    status: Mapped[str] = mapped_column(String(12), nullable=False)
+    reason: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
 class StatementImport(Base):
     """A bank statement file (CSV or Excel) waiting to become transactions.
 

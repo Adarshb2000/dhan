@@ -121,7 +121,7 @@ export function linkFor(task) {
   if (task.outcome === 'info') {
     if (task.parsed_result?.unlinked_reason === 'card_statement_notice') return { to: '/sync', label: 'Open Sync data' }
     if (task.parsed_result?.unlinked_reason === 'upcoming_debit_notice') return null
-    if (task.parsed_result?.unlinked_reason === 'holdings_statement') return { to: '/portfolio', label: 'Open Portfolio' }
+    if (['holdings_statement', 'contract_note'].includes(task.parsed_result?.unlinked_reason)) return { to: '/portfolio', label: 'Open Portfolio' }
     return null
   }
   if (task.outcome === 'none' && task.parsed_result?.not_receipt === 'card_statement') return { to: '/sync', label: 'Open Sync data' }

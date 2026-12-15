@@ -40,6 +40,7 @@ from app.models import (
     FixedDeposit,
     Holding,
     HoldingImport,
+    HoldingTrade,
     InboxMessage,
     MailImport,
     Receipt,
@@ -72,6 +73,7 @@ RESET_MODELS: tuple[type, ...] = (
     MailImport,
     Holding,
     HoldingImport,
+    HoldingTrade,
     Budget,
     TrustedSender,
 )

@@ -17,7 +17,6 @@ from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.investments import service as inv
-from app.investments import statement_parser
 from app.mail.links import inbox_links
 from app.models import AITask, HoldingImport, Receipt, StatementImport
 from app.secrets import crypto as secrets_crypto
@@ -465,24 +464,13 @@ async def _open_statement(session: AsyncSession, imp: HoldingImport, attempt: st
     if path is None or not _inside_receipts(path) or not await asyncio.to_thread(path.is_file):
         return None
     try:
-        parsed = await asyncio.to_thread(statement_parser.parse_statement_pdf, str(path), [("entered", attempt)])
+        parsed = await inv.read_locked(imp, path, [("entered", attempt)])
     except Exception as exc:  # noqa: BLE001
         logger.warning("locked statement %s: unreadable (%s)", imp.id, exc.__class__.__name__)
         return None
     if parsed.locked:
         return None
-    await inv.create_statement_imports(
-        session,
-        imp.user_id,
-        parsed,
-        source=imp.source,
-        filename=imp.filename,
-        subject=imp.email_subject or "",
-        file_path=None,
-        fallback_as_of=imp.as_of,
-        sender_domain=imp.sender_domain,
-        existing=imp,
-    )
+    await inv.finish_open(session, imp, parsed)
     imp.file_path = None
     return path
 

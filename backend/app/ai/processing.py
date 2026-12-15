@@ -28,6 +28,7 @@ from app.mail import service as mail_service
 from app.mail.links import inbox_links
 from app.models import Account, AITask, Category, InboxMessage, JobRun, Receipt, StatementImport, Transaction, TransactionComponent
 from app.review import service as review_service
+from app.investments import trades
 from app.review.service import REASON_TEXT, task_outcome
 
 SMS_PREVIEW = 80
@@ -205,6 +206,8 @@ def outcome_reason(task: AITask, outcome: str | None, accounts: frozenset = froz
     reason = parsed.get("unlinked_reason")
     if outcome == "review" and reason == "possible_duplicate":
         return f"Possibly the same receipt as one already added. {parsed.get('possible_duplicate_reason') or ''}".strip()
+    if outcome == "info" and reason == "contract_note" and isinstance(parsed.get("contract_note"), list):
+        return trades.processing_text(parsed["contract_note"])
     if outcome in ("review", "info") and reason:
         if reason == "no_account_match":
             text = f"No account ends in {last_four}" if last_four else "No account number was found in the message"
@@ -283,7 +286,7 @@ def _details(task: AITask, reason: str | None) -> dict | None:
     return out
 
 
-_CHAINED_KEYS = ("receipt_task_ids", "investment_document", "holdings_statement")
+_CHAINED_KEYS = ("receipt_task_ids", "investment_document", "holdings_statement", "contract_note")
 
 
 def _has_chained_work(parsed: dict) -> bool:
