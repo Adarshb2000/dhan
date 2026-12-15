@@ -1407,3 +1407,35 @@ The owner finds a mail more easily in the Inbox than in Processing. The 22.23 ac
   summary reads the order state; query count of the list does not grow with the number of rows.
 - Playwright 390/1280: Inbox list row action and the message-page button, after the click the state text changes, the
   row click still opens the message, no overflow.
+
+---
+
+# 22.25 An order mail's state follows its payment
+
+## Why (reviewer finding on 22.24)
+
+`order_state` on the mail task is written once by `order_mail.file`. When the payment books later (`reverse_link`
+merges the waiting child receipt), or the owner answers a possible match in Review (Same / Not this one), the mail task
+is not updated. Processing and the Inbox keep saying "waiting for its payment" or "possibly…" after it matched. 22.24
+made this visible in the Inbox.
+
+## Design
+
+- The shown state is derived from the child receipt task (`order_receipt_id`), not from the stored `order_state`:
+  - merged into a transaction (the child's matched transaction is set) → `merged`;
+  - waiting as a possible match → `possible`;
+  - waiting as `awaiting_payment` → `waiting`;
+  - dismissed by the owner ("Not this one" or a dismissal) → `dismissed`, text "Not matched to a payment".
+  The stored `order_state` stays only as the fallback when the child is gone.
+- One batched query for all mail tasks on a page (Processing `decorate`, the Inbox list, the single message), keyed by
+  `order_receipt_id`, owner-scoped. No query per row. `order_mail.state_text` gains `dismissed`.
+- `can_find_payment` is unchanged (a mail with an order child never offers it).
+- No migration and no backfill: the derived state is right for old mails too.
+
+## Tests
+
+- Mail first (waiting), then the card debit books → Processing item and Inbox list/message say matched.
+- Possible match answered Same in Review → matched; Not this one → "Not matched to a payment".
+- Find its payment → waiting → later debit → matched, in the Inbox.
+- Child missing → stored state used.
+- Query count of the Inbox list and Processing list does not grow with rows.
