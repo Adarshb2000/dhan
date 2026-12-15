@@ -1373,3 +1373,37 @@ Probe (real Qwen3.5-2B Q4_K_M, the app's own `parse_email`, 5 runs each, determi
   change from the old prompt.
 - Playwright 390/1280: Processing dismissed mail shows "Find its payment", after a click the row shows its new state, no
   overflow; `check:tokens` passes.
+
+---
+
+# 22.24 "Find its payment" in the Inbox
+
+## Why (owner)
+
+The owner finds a mail more easily in the Inbox than in Processing. The 22.23 action should also be offered there.
+
+## Design
+
+- Backend: the Inbox list items and the single message (`app/mail/service.py`, `outcome_of` and its callers, plus the
+  router schemas) carry `task_id` (the email task's id, already owner-scoped) and `can_find_payment` (bool) computed with
+  `app.ai.processing.can_find_payment` and the same outcome that Processing uses for that task (dismissed by the model
+  or by the user). Batched: no query per row (a list page computes outcomes for all its tasks in one go, as Processing
+  `decorate` does). Avoid an import cycle (a function-level import, as elsewhere in the codebase).
+- The action is the existing `POST /ai/tasks/{task_id}/find-payment`. No new endpoint.
+- Frontend:
+  - Opened message (`frontend/src/pages/InboxMessage.jsx`): when `can_find_payment`, a "Find its payment" button beside
+    the outcome line. After success, refresh the message so the outcome line shows its new state (matched, possible
+    match in Review, or waiting for its payment); a 409 shows its detail as an error toast.
+  - Inbox list (`frontend/src/pages/Inbox.jsx`): an eligible row shows a small "Find its payment" action. Clicking it
+    must not open the message (stop propagation), and the row's summary refreshes after.
+  - Same button styles and tokens as elsewhere; `check:tokens` passes.
+- The Inbox summary text for a mail filed as an order mail (outcome `receipts` with an `order_state`) should read the
+  order state (matched / possible match / waiting for its payment), not "Processed".
+
+## Tests
+
+- Backend: the list and the message carry `can_find_payment` true for a model-dismissed no-number mail with an amount,
+  false for one with `last_four`, an OTP, a linked one, another user's (not visible at all); after find-payment the
+  summary reads the order state; query count of the list does not grow with the number of rows.
+- Playwright 390/1280: Inbox list row action and the message-page button, after the click the state text changes, the
+  row click still opens the message, no overflow.
