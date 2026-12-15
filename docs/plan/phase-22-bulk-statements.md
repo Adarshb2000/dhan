@@ -1305,3 +1305,71 @@ Playwright at 390 and 1280:
 - Owner scoping on every endpoint; no PAN or password in logs.
 - Playwright 390/1280: Portfolio trades list, held trade with its action, 0-row import without Apply, no overflow;
   `check:tokens` passes.
+
+---
+
+# 22.23 Order mails are read as spending; "Find its payment" on a dismissed mail
+
+## Why (owner)
+
+A Domino's "Order Successful" mail (Order No., Order Total Rs.291.00, Payment Mode Credit Card, no card number) was
+auto-dismissed as "not a transaction", so it never waited for or attached to the card payment. The owner wants an order
+or receipt mail to supplement the bank transaction with what the money bought, in either arrival order (22.21 already
+does both orders once the mail is filed as an order mail). Decision: fix the prompt and add a button. No rule-based
+order detector.
+
+Probe (real Qwen3.5-2B Q4_K_M, the app's own `parse_email`, 5 runs each, deterministic):
+- Current prompt on the Domino's mail: `is_transaction=false`, `type=credit`. The `credit` alone would also skip the
+  order path (`order_mail.is_order_read` needs a debit).
+- Amended prompt: `is_transaction=true`, `type=debit`, amount 291, merchant Domino's, date right, on all 5 runs.
+- Amended prompt on 8 synthetic mails: HDFC card debit unchanged; salary NEFT credit improved (was `false` with the
+  number missed, now `true` with 5678); Swiggy UPI order now `true`/debit; promo "Rs 200 off" and "Rs 500 cashback"
+  stay `false` and now return no amount; cash-on-delivery order, "refund will be credited" and statement-ready stay
+  `false`.
+
+## Design
+
+1. **Prompt** (`backend/app/ai/parsing.py`, `LLM_FIELDS_PROMPT`, shared by mail and SMS). Exactly these two changes:
+   - `"type" ("debit" or "credit")` becomes `"type" ("debit" when the user paid or spent money, including an order or
+     purchase; "credit" only when the user received money)`.
+   - In the `is_transaction` text, before "promotions, …", add: `an order confirmation, invoice or receipt that shows
+     a total paid is true; `.
+   Nothing else in the pipeline changes. A new order mail is then a no-number debit with no model doubt, so the 22.21
+   order path files it: matched to its payment, a possible match, or waiting for it (and the later bank mail picks it
+   up through the existing reverse link).
+2. **"Find its payment" on a dismissed mail** (for mail already dismissed, such as the owner's Domino's one).
+   - Backend: `POST /ai/tasks/{task_id}/find-payment`, owner-scoped, in `app/ai/processing.py` beside `send_to_review`.
+     Eligible (`can_find_payment`): `task.type == "email"`; outcome `dismissed` (by the model or by the user); not an OTP
+     dismissal; `status == "completed"`; no `linked_transaction_id`, no `matched_transaction_id`; no chained work
+     (`_has_chained_work`), no `duplicate_of`, no existing order child (`order_mail.CHILD`); stored amount > 0; no stored
+     `last_four` (a mail naming a card or account number is a bank mail, not an order: it keeps "Send to Review").
+     Otherwise 409 "This item cannot be matched to a payment".
+   - Action, under the user's duplicate lock first (`dup.lock_user`), then the task row lock, as every booking actor:
+     the stored result loses the dismissal keys (`_DISMISS_KEYS`) and `model_said_not_transaction`; `type` becomes
+     `debit` (the user says they paid); `is_transaction` becomes `true`; `unlinked_reason` `no_account_match`; a
+     marker `order_by_user: true` is kept. Then the existing stored-field path `service.rematch_task` runs (no model call
+     for extraction, no new dismissal). Result: attached to a payment that clearly matches, a possible match in Review,
+     or waiting under "Waiting for their payment". The response is the decorated task item, its Processing text saying
+     which.
+   - If the rematch does not file it as an order (for example no expense default category), nothing changes and the
+     call returns 409 with the reason; the dismissal stays.
+   - Frontend: in Processing, a dismissed mail that is eligible (the task item carries `can_find_payment`) shows a
+     "Find its payment" button next to "Send to Review". After the call, the row shows its new state. Same button style
+     and tokens as the neighbouring actions.
+
+## Tests
+
+- Prompt text: a unit test pins both new phrases in `LLM_FIELDS_PROMPT`.
+- Order path with the model's new answer (mocked provider returning `is_transaction=true`, `type=debit`, no number) for
+  the Domino's text: (a) the card payment already booked → the mail attaches to it; (b) the mail arrives first → waits
+  as `awaiting_payment`, then the card debit books and the mail attaches.
+- Find its payment: a mail dismissed with the old answer (`is_transaction=false`, `type=credit`, amount 291, no number)
+  → attaches to the existing Rs 291 card debit; with no payment → waits, then a later debit picks it up; with a close
+  but uncertain payment → possible match. Refused (409) for: an OTP dismissal, a mail with `last_four`, no amount, an SMS,
+  one already linked, another user's task. Two calls at once book once.
+- Real-model check (scratchpad script, not in CI; worker and real containers untouched, use a separate llama-server on
+  another port with the `paisa_llama_cache` volume read-only): the Domino's mail and the 8 probe mails give the results
+  listed above; also run the existing real-model alert set (HDFC, ICICI, SBI, Axis, Kotak SMS and mail) and report any
+  change from the old prompt.
+- Playwright 390/1280: Processing dismissed mail shows "Find its payment", after a click the row shows its new state, no
+  overflow; `check:tokens` passes.
