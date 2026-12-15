@@ -277,12 +277,13 @@ def llm_confidence(parsed: ParsedTxn) -> float:
 
 LLM_FIELDS_PROMPT = (
     "Extract the transaction as JSON with exactly these keys: "
-    '"amount" (number, no currency symbol), "type" ("debit" or "credit"), '
+    '"amount" (number, no currency symbol), "type" ("debit" when the user paid or spent money, including an order or purchase; '
+    '"credit" only when the user received money), '
     '"last_four_digits" (last 4 digits of the account/card, string), '
     '"merchant" (the counterparty: the shop, payee or payer; never the bank or card issuer '
     'sending the alert), "date" (YYYY-MM-DD), "currency" (ISO 4217 code, e.g. "INR"), '
     '"balance_after" (number), "is_transaction" (boolean: true only if this message reports money '
-    "that already moved; promotions, offers, OTPs, statements-ready notices and loan offers are false). "
+    "that already moved; an order confirmation, invoice or receipt that shows a total paid is true; promotions, offers, OTPs, statements-ready notices and loan offers are false). "
     "Use null for anything not present. Do not invent values."
 )
 

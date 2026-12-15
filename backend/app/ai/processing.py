@@ -19,7 +19,7 @@ from sqlalchemy.dialects.postgresql import array, insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.accounts import numbers
-from app.ai import card_statement, debit_notice, deposit_advice
+from app.ai import card_statement, debit_notice, deposit_advice, order_mail, reward_credit
 from app.ai import duplicates as dup
 from app.ai import pipeline, service
 from app.ai.wake_retry import is_local_server
@@ -304,6 +304,34 @@ def can_to_review(task: AITask, outcome: str | None) -> bool:
     )
 
 
+def can_find_payment(task: AITask, outcome: str | None) -> bool:
+    """A mail that was dismissed (by the model or by the user) but reports an amount paid and names no card or account:
+    an order or receipt mail. "Find its payment" files it as an order mail (Phase 22.23). A mail that names a number is a
+    bank mail and keeps "Send to Review"."""
+    parsed = task.parsed_result or {}
+    try:
+        amount = Decimal(str(parsed.get("amount")))
+    except ArithmeticError:
+        return False
+    return (
+        task.type == "email"
+        and outcome == "dismissed"
+        and parsed.get("dismiss_reason") != "otp"
+        and task.status == "completed"
+        and task.linked_transaction_id is None
+        and task.matched_transaction_id is None
+        and not _has_chained_work(parsed)
+        and not parsed.get("duplicate_of")
+        and not parsed.get(order_mail.CHILD)
+        and amount.is_finite()
+        and amount > 0
+        and not parsed.get("last_four")
+        # The order path never files these (``order_mail.is_order_read``): the button would always be refused.
+        and not parsed.get("has_receipt_attachment")
+        and not parsed.get(reward_credit.FLAG)
+    )
+
+
 def can_reprocess(task: AITask, outcome: str | None) -> bool:
     return (
         task.type in ("sms", "email")
@@ -375,6 +403,8 @@ def _actions(task: AITask, outcome: str | None, accounts: frozenset = frozenset(
         actions.append("undo_transfer")
     if can_to_review(task, outcome):
         actions.append("to_review")
+    if can_find_payment(task, outcome):
+        actions.append("find_payment")
     if can_reprocess(task, outcome):
         actions.append("reprocess")
     parsed = task.parsed_result or {}
@@ -730,6 +760,44 @@ async def send_to_review(session: AsyncSession, user_id: uuid.UUID, task_id: uui
         await session.commit()
     else:
         await session.flush()
+    return (await decorate(session, user_id, [task]))[0]
+
+
+class _NotFiled(Exception):
+    """The stored read did not file as an order mail."""
+
+
+async def find_payment(session: AsyncSession, user_id: uuid.UUID, task_id: uuid.UUID) -> dict:
+    """A dismissed order or receipt mail is read as an order mail after all (Phase 22.23): the dismissal goes, the read
+    is a debit that names no account, and the stored-field path files it (matched to its payment, a possible match, or
+    waiting for it). No model call. Where it does not file as an order mail, nothing changes and the call is refused."""
+    await dup.lock_user(session, user_id)  # first, before the row lock, as every booking actor does
+    task = await _lock_overridable(session, user_id, task_id)
+    if not can_find_payment(task, await _outcome_of(session, user_id, task)):
+        await session.rollback()
+        raise NotOverridable("This item cannot be matched to a payment")
+    original = dict(task.parsed_result or {})
+    stored = {k: v for k, v in original.items() if k not in (*_DISMISS_KEYS, "model_said_not_transaction")}
+    stored.update(type="debit", is_transaction=True, unlinked_reason="no_account_match", order_by_user=True)
+    try:
+        async with session.begin_nested():
+            task.parsed_result = stored
+            outcome = await service.rematch_task(session, task)
+            if not (isinstance(outcome, tuple) and outcome[1] is None and outcome[0].get(order_mail.CHILD)):
+                # A tuple with a transaction: an account was found (a sender link) and it would book, not file as an order.
+                raise _NotFiled(outcome if isinstance(outcome, str) else ("account_found" if outcome else "not_transaction"))
+            task.parsed_result = outcome[0]
+        await session.commit()
+    except _NotFiled as exc:
+        await session.rollback()
+        reason = (
+            "its sender is linked to an account, send it to Review to book it there" if str(exc) == "account_found"
+            else REASON_TEXT.get(str(exc), "it did not read as an order")
+        )
+        raise NotOverridable(f"This item cannot be matched to a payment: {reason}") from exc
+    except BaseException:
+        await session.rollback()
+        raise
     return (await decorate(session, user_id, [task]))[0]
 
 

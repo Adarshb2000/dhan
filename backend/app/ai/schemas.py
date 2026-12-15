@@ -58,7 +58,7 @@ class AITaskItem(AITaskOut):
     stage: Literal["ocr", "text"] | None = None  # a queued receipt: waiting to be read / read, waiting for the text model
     reason: str | None = None  # plain-words cause of a failure or of where a finished message ended up
     details: dict | None = None  # parsed fields only; never a body, sealed mail content or OCR text
-    actions: list[Literal["to_review", "reprocess", "add_account", "undo_duplicate", "undo_transfer", "restore_expense", "not_statement"]] = Field(default_factory=list)
+    actions: list[Literal["to_review", "find_payment", "reprocess", "add_account", "undo_duplicate", "undo_transfer", "restore_expense", "not_statement"]] = Field(default_factory=list)
     add_account_last_four: str | None = None
     batch: str | None = None  # the Processing batch it belongs to ('mail_import:<id>', 'statement:<id>', 'day:<kind>:<date>')
     panel: dict | None = None  # one item only (GET /ai/tasks/{id}): mail link, account, category and where it came from

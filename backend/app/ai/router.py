@@ -156,6 +156,20 @@ async def task_to_review(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
 
+@router.post("/tasks/{task_id}/find-payment", response_model=AITaskItem)
+async def task_find_payment(
+    task_id: uuid.UUID,
+    current_user: User = Depends(get_active_user),
+    session: AsyncSession = Depends(get_db),
+) -> dict:
+    try:
+        return await processing.find_payment(session, current_user.id, task_id)
+    except service.AITaskNotFound as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except processing.NotOverridable as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+
 @router.post("/tasks/{task_id}/reprocess", response_model=AITaskItem)
 async def reprocess_task(
     task_id: uuid.UUID,

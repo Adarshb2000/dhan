@@ -63,6 +63,12 @@ export async function sendAiTaskToReview(taskId) {
   return data
 }
 
+// A dismissed order or receipt mail: file it as an order mail, matched to its payment or waiting for it.
+export async function findPaymentForTask(taskId) {
+  const { data } = await api.post(`/ai/tasks/${taskId}/find-payment`)
+  return data
+}
+
 // Run a finished SMS or email through the pipeline again from its stored input.
 export async function reprocessAiTask(taskId) {
   const { data } = await api.post(`/ai/tasks/${taskId}/reprocess`)

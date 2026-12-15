@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Link } from 'react-router-dom'
-import { getAiTask, notStatementTask, reprocessAiTask, retryAiTask, sendAiTaskToReview, undoDuplicateTask, undoTransferTask } from '../../api/ai.js'
+import { findPaymentForTask, getAiTask, notStatementTask, reprocessAiTask, retryAiTask, sendAiTaskToReview, undoDuplicateTask, undoTransferTask } from '../../api/ai.js'
 import { restoreReceiptExpense } from '../../api/deposits.js'
 import OpenMail from '../../components/review/OpenMail.jsx'
 import ReceiptViewer from '../../components/review/ReceiptViewer.jsx'
@@ -13,6 +13,7 @@ import { STAGE_LABEL, describe, linkFor, readRows, stageOf } from './model.js'
 
 const TOASTS = {
   to_review: 'Sent to Review',
+  find_payment: 'Matched to its payment, or waiting for it',
   undo_duplicate: 'Kept as its own transaction, check it in Review',
   undo_transfer: 'Separated from the transfer, check it in Review',
   restore_expense: 'The expense is back, check it in Review',
@@ -52,7 +53,7 @@ export default function ItemPanel({ taskId, onClose, onChanged }) {
         await retryAiTask(task.id)
         toast.success('Queued again')
       } else {
-        const call = { to_review: sendAiTaskToReview, undo_duplicate: undoDuplicateTask, undo_transfer: undoTransferTask, restore_expense: restoreReceiptExpense, not_statement: notStatementTask }[kind] || reprocessAiTask
+        const call = { to_review: sendAiTaskToReview, find_payment: findPaymentForTask, undo_duplicate: undoDuplicateTask, undo_transfer: undoTransferTask, restore_expense: restoreReceiptExpense, not_statement: notStatementTask }[kind] || reprocessAiTask
         const next = await call(task.id)
         toast.success(
           TOASTS[kind] ||
@@ -152,6 +153,11 @@ export default function ItemPanel({ taskId, onClose, onChanged }) {
                   {actions.includes('to_review') && (
                     <button type="button" className="btn btn-secondary" disabled={busy} aria-label={`Send ${name} to Review`} onClick={() => run('to_review')}>
                       Send to Review
+                    </button>
+                  )}
+                  {actions.includes('find_payment') && (
+                    <button type="button" className="btn btn-secondary" disabled={busy} aria-label={`Find the payment for ${name}`} onClick={() => run('find_payment')}>
+                      Find its payment
                     </button>
                   )}
                   {actions.includes('undo_duplicate') && (

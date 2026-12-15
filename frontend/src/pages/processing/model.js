@@ -101,6 +101,7 @@ export function describe(task) {
     case 'statement':
       return { text: 'Read for a bank statement import', tone: 'plain' }
     case 'receipts':
+      if (parsed.order_state && task.reason) return { text: task.reason, tone: 'plain' }
       return { text: 'Attachments sent as receipts', tone: 'plain' }
     case 'dismissed':
       return { text: task.reason || 'Dismissed in Review', tone: 'plain' }
