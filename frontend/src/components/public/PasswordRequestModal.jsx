@@ -12,6 +12,10 @@ export default function PasswordRequestModal({ onClose }) {
       send={() => requestPassword(identifier)}
       onClose={onClose}
     >
+      <p className="form-warning">
+        <strong>A reset permanently locks every email stored in your Inbox.</strong> Nobody can open them again, not even an
+        admin. Your accounts and transactions stay.
+      </p>
       <div className="form-field">
         <label htmlFor="pr-identifier">Username or email</label>
         <input

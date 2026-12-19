@@ -26,6 +26,7 @@ from app.ai.ocr import get_ocr_provider
 from app.ai.ocr.base import OCRProvider
 from app.ai.receipt_processor import StageDone
 from app.ai.service import cleanup_mail_attachments, is_mail_origin, process_task
+from app.auth import requests as auth_requests
 from app.config import settings
 from app.investments import scheduler as price_scheduler
 from app.investments import service as inv_service
@@ -214,6 +215,7 @@ async def main() -> None:
     import_task: asyncio.Task | None = None
     last_import_check = 0.0
     last_import_sweep = loop_time()
+    last_request_sweep = float("-inf")  # the first pass runs at startup
     try:
         requeued = await mail_importer.requeue_running(async_session_maker, stale_only=not settings.ai_worker_single_instance)
         if requeued:
@@ -248,6 +250,13 @@ async def main() -> None:
                 await mail_importer.sweep_files(async_session_maker)
             except Exception:  # noqa: BLE001
                 logger.exception("mail import file sweep failed")
+        if loop_time() - last_request_sweep >= 3600.0:
+            last_request_sweep = loop_time()
+            try:
+                async with async_session_maker() as session:
+                    await auth_requests.delete_old(session)
+            except Exception:  # noqa: BLE001
+                logger.exception("deleting old access requests failed")
         try:
             worked = await run_once(async_session_maker, worker_id, llm, ocr, model_state)
         except Exception:  # noqa: BLE001 — keep looping through transient DB errors

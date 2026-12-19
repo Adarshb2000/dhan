@@ -3,7 +3,9 @@
 Nothing here tells the caller whether an account or an earlier request exists.
 """
 
-from sqlalchemy import func, select
+from datetime import timedelta
+
+from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -13,7 +15,9 @@ from app.models import AccessRequest
 
 # Pending requests allowed per kind. The per-IP limit is skipped when the client address is hidden behind the Docker
 # gateway, so this is what bounds a flood. It is per kind so that junk access requests cannot block password requests.
-MAX_PENDING = 100
+MAX_PENDING = 10
+# Requests hold names and addresses of people without an account, so none is kept longer than this, handled or not.
+KEEP_FOR = timedelta(days=7)
 
 
 class TooManyPending(Exception):
@@ -32,6 +36,13 @@ async def _check_room(session: AsyncSession, kind: str) -> None:
     )
     if (await session.execute(pending)).scalar_one() >= MAX_PENDING:
         raise TooManyPending()
+
+
+async def delete_old(session: AsyncSession) -> int:
+    """Delete every request made more than KEEP_FOR ago. Returns how many. Commits."""
+    result = await session.execute(delete(AccessRequest).where(AccessRequest.created_at < func.now() - KEEP_FOR))
+    await session.commit()
+    return result.rowcount
 
 
 async def request_access(session: AsyncSession, data: AccessRequestIn) -> None:

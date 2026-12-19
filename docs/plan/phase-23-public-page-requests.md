@@ -47,6 +47,14 @@ from their own mail app. Forgotten passwords work the same way. Server-sent emai
 - The temporary password is returned once, never stored in clear and never logged.
 - **Dismiss** closes a request without any action.
 
+## Owner decisions (2026-12-19)
+
+- At most 10 requests of each kind wait at a time. Every request is deleted one week after it was made, handled or not
+  (hourly in the ai-worker).
+- Temporary passwords do not expire.
+- A reset permanently locks the mail stored in the Inbox. Say so on the "Forgot password" form, on the request, and on
+  the Users page reset panel.
+
 ## Tests
 
 - Public endpoints: same answer for known and unknown, one pending per person, both limits, validation, logins unaffected.

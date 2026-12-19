@@ -159,7 +159,7 @@ Replace `backend` with `postgres`, `frontend`, `ai-worker`, `caddy`, `llm` or `m
 
 **The backend keeps restarting.** `docker compose logs backend` shows the reason, usually a failed migration or an unreachable database. Never delete the `postgres` volume to "fix" it: that deletes your data.
 
-**A user forgot their password.** "Forgot password?" on the sign-in page sends a request to the admins. It shows up as a badge on Manage users, where **Reset password** makes a temporary password and opens a ready-to-send mail to the address on the account. Access requests from the public page work the same way. paisa does not send these mails itself.
+**A user forgot their password.** "Forgot password?" on the sign-in page sends a request to the admins. It shows up as a badge on Manage users, where **Reset password** makes a temporary password and opens a ready-to-send mail to the address on the account. A reset permanently locks the mail already stored in that user's Inbox; accounts and transactions stay. Access requests from the public page work the same way. At most 10 requests of each kind wait at a time, and every request is deleted after a week. paisa does not send these mails itself.
 
 **You forgot the admin (or any) password.** Run this in the paisa folder, with the username:
 

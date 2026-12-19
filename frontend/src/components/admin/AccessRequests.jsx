@@ -112,9 +112,9 @@ export default function AccessRequests({ onHandled }) {
                   </div>
                   {req.message && <p className="admin-request__message">{req.message}</p>}
                   {!isAccess && (
-                    <p className="settings-hint">
-                      Anyone can send this request. A reset signs {req.username} out, and mail already in their Inbox can no
-                      longer be opened.
+                    <p className="form-warning">
+                      <strong>A reset permanently locks every email stored in {req.username}’s Inbox</strong> and signs them
+                      out. Their accounts and transactions stay. Anyone can send this request, so check with them first.
                     </p>
                   )}
                   <div className="admin-actions">

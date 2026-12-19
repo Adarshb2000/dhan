@@ -282,6 +282,15 @@ a.section-head__aside {
   color: var(--text-3);
 }
 
+.form-warning {
+  background: var(--warning-soft);
+  border: 1px solid color-mix(in srgb, var(--warning) 40%, transparent);
+  color: var(--text-1);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+  font-size: var(--fs-sm);
+}
+
 .form-error {
   background: var(--negative-soft);
   border: 1px solid color-mix(in srgb, var(--negative) 40%, transparent);

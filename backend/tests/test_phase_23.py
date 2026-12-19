@@ -5,6 +5,7 @@ import itertools
 import logging
 import time
 import unicodedata
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from pydantic import ValidationError
@@ -193,6 +194,27 @@ async def test_pending_cap_holds_when_the_ip_limit_is_skipped(client, session, a
     # handling one makes room
     assert (await act(client, admin, (await pending(client, admin))[0]["id"], "dismiss")).status_code == 204
     assert (await ask(client, email="late@example.com")).status_code == 202
+
+
+async def test_at_most_ten_of_a_kind_wait(client, session, monkeypatch):
+    monkeypatch.setattr(auth_router.ratelimit, "should_limit", lambda ip: False)
+    codes = [(await ask(client, email=f"p{i}@example.com")).status_code for i in range(11)]
+    assert codes == [202] * 10 + [429]
+
+
+async def test_requests_are_deleted_after_a_week_handled_or_not(client, session, admin):
+    for name in ("old-waiting", "old-done", "new-waiting", "new-done"):
+        assert (await ask(client, email=f"{name}@example.com")).status_code == 202
+    now = datetime.now(timezone.utc)
+    for row in await rows(session):
+        age = timedelta(days=7, minutes=1) if row.email.startswith("old") else timedelta(days=6, hours=23)
+        row.created_at = now - age
+        if "done" in row.email:
+            row.status, row.handled_at = "done", now
+    await session.commit()
+    assert await auth_requests.delete_old(session) == 2
+    assert {r.email for r in await rows(session)} == {"new-waiting@example.com", "new-done@example.com"}
+    assert await auth_requests.delete_old(session) == 0
 
 
 async def test_concurrent_requests_keep_one_row(client, session):

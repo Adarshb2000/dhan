@@ -201,6 +201,10 @@ export default function AdminUsers() {
 
                   {open === 'reset' && (
                     <div className="admin-panel">
+                      <p className="form-warning">
+                        <strong>A reset permanently locks every email stored in {u.username}’s Inbox</strong> and signs them
+                        out. Their accounts and transactions stay.
+                      </p>
                       <label htmlFor={`rp-${u.id}`}>New temporary password</label>
                       <div className="admin-inline">
                         <input id={`rp-${u.id}`} value={panelValue} onChange={(e) => setPanelValue(e.target.value)} minLength={8} maxLength={128} autoComplete="off" />

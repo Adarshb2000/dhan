@@ -178,6 +178,7 @@ def run(browser, width, height, results):
     v.shot(f'login-{tag}')
     button(v, 'Forgot password?').click()
     v.page.fill('#pr-identifier', 'meera')
+    check(v.page.get_by_text('permanently locks every email').is_visible(), 'the password form warns about stored mail')
     v.shot(f'forgot-{tag}')
     check(v.no_overflow(), 'the password form has no overflow')
     button(v, 'Ask for a new password').click()
