@@ -472,7 +472,7 @@ export default function Review() {
 
   // Phase 22.19: possible matches with ONE candidate and no splits can be merged together; a tie needs a choice.
   const mergeable = useMemo(
-    () => (pending || []).filter((i) => i.kind === 'potential_match' && i.transaction && !i.parsed?.merge?.tie && !i.parsed?.merge?.has_splits),
+    () => (pending || []).filter((i) => i.kind === 'potential_match' && i.transaction && !i.parsed?.merge?.tie && !i.parsed?.merge?.has_splits && i.parsed?.merge?.why_code !== 'date_disagrees'),
     [pending],
   )
   const [confirmMergeAll, setConfirmMergeAll] = useState(false)
@@ -720,7 +720,7 @@ export default function Review() {
           {pending && pending.some((i) => i.kind === 'unlinked') && (
             <div className="review-recheck">
               <p className="review-recheck__hint">
-                Items with no account are matched again when you add an account number. Check again to match order mails with their payments.
+                Items with no account are matched again when you add an account number. Check again to match receipts and order mails with their payments.
               </p>
               <button type="button" className="btn btn-secondary" disabled={rechecking} onClick={recheck}>
                 {rechecking ? 'Checking...' : 'Check Review again'}
@@ -873,7 +873,7 @@ export default function Review() {
         <Modal title="Merge all with one candidate?" onClose={() => !bulkBusy && setConfirmMergeAll(false)}>
           <p>
             {mergeable.length} possible match{mergeable.length === 1 ? '' : 'es'} will merge, each receipt into the one
-            transaction it fits. Matches with more than one candidate are left for you. Each merge can be undone.
+            transaction it fits. Matches with more than one candidate, or whose date disagrees with the payment, are left for you. Each merge can be undone.
           </p>
           <div style={{ display: 'flex', gap: 'var(--space-3)', marginTop: 'var(--space-4)' }}>
             <button type="button" className="btn btn-secondary btn-block" disabled={bulkBusy} onClick={() => setConfirmMergeAll(false)}>

@@ -137,9 +137,17 @@ async def count_tx(maker):
         return (await s.execute(select(func.count()).select_from(Transaction))).scalar_one()
 
 
+def printing_its_date(ocr: MockOCRProvider, day) -> MockOCRProvider:
+    """A real bill prints the date the model reads off it; one it does not print is dropped (Phase 22.26)."""
+    if day and ocr.default.strip():
+        ocr.default += f"\nDate: {day}"
+    return ocr
+
+
 async def process(maker, user_auth, data_dir, llm, ocr=None, **kw):
     task_id = await add_receipt(maker, uid(user_auth), data_dir, **kw)
-    ocr = ocr or MockOCRProvider(PRINTED_TEXT)
+    read = llm.responses.get(STRUCT_KEY)
+    ocr = printing_its_date(ocr or MockOCRProvider(PRINTED_TEXT), read.get("date") if isinstance(read, dict) else None)
     assert await run_once(maker, "w1", llm, ocr) is True  # OCR stage: reads the receipt, requeues for the text model
     await run_once(maker, "w1", llm, ocr)  # text stage (a task that ended in the OCR stage leaves nothing to claim)
     return task_id
@@ -445,7 +453,7 @@ async def test_pdf_unlocked_with_dob_pattern_recorded(client, user_auth, acct, m
         await s.execute(text("UPDATE users SET name='Ramesh Kumar', date_of_birth='1990-03-07' WHERE id=:i"), {"i": uid(user_auth)})
         await s.commit()
     tx = await make_tx(client, user_auth, acct)
-    pdf = encrypt(text_pdf("Fresh Mart Total 250.00"), "07031990")
+    pdf = encrypt(text_pdf("Fresh Mart Total 250.00 Date: 10-12-2025"), "07031990")
     ocr = MockOCRProvider()
     tid = await process(maker, user_auth, data_dir, llm_for(), ocr, filename="r.pdf", content=pdf, ftype="pdf")
     t = await task_of(maker, tid)
@@ -501,7 +509,7 @@ async def test_receipt_merge_is_atomic_with_task_completion(client, user_auth, a
 
 
 async def test_email_with_pdf_attachment_chains_receipt_that_matches_email_txn(client, user_auth, acct, maker, data_dir):
-    pdf = text_pdf("Fresh Mart Total 250.00")
+    pdf = text_pdf("Fresh Mart Total 250.00 Date: 05-12-2025")
     resp = await client.post(
         "/ai/email",
         json={

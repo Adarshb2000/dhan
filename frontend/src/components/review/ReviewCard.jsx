@@ -254,6 +254,11 @@ export default function ReviewCard({ item, accounts, categories, tags, error: se
         <span>{item.account_name || 'No account'}</span>
         {item.categories.length > 0 && <span>{item.categories.join(', ')}</span>}
       </div>
+      {item.date_note && (
+        <div className="review-card__notice" data-testid="date-note">
+          {item.date_note}
+        </div>
+      )}
 
       {item.kind !== 'possible_duplicate' && item.kind !== 'possible_transfer' && (
         <ReviewSource origin={item.origin} title={item.description} />

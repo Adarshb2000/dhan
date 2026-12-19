@@ -128,6 +128,7 @@ class ReviewItem(BaseModel):
     reason: str | None
     reason_text: str | None
     parsed: dict | None
+    date_note: str | None = None  # a receipt's date that may be misread, in words
     transaction: TransactionSummary | None
     statement_import_id: uuid.UUID | None = None  # set for rows created by a bank statement import
     statement_label: str | None = None  # "HDFC statement": the group heading
@@ -232,7 +233,7 @@ class CreateFromTask(BaseModel):
 
 
 class RecheckResult(BaseModel):
-    matched: int  # items that found their account and left Review
+    matched: int  # items that found their account, or (a receipt, an order mail) their payment
 
 
 class ActionResult(BaseModel):

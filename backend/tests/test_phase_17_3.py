@@ -56,6 +56,7 @@ async def receipt(maker, user_auth, data_dir, *, ocr=CARD_OCR, name="r.jpg", **l
     """Process one receipt to completion (the receipt arrives first)."""
     llm.setdefault("day", DAY.isoformat())
     llm.setdefault("time", PRINTED)
+    ocr += f"\nDate: {llm['day']}"  # a real bill prints the date the model reads (Phase 22.26)
     tid = await add_receipt(maker, uid(user_auth), data_dir, filename=name)
     assert await run_once(maker, "w1", llm_for(**llm), MockOCRProvider(ocr)) is True
     await run_once(maker, "w1", llm_for(**llm), MockOCRProvider(ocr))

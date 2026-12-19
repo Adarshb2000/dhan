@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import date as Date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 
-from sqlalchemy import Numeric, cast, delete, exists, func, select
+from sqlalchemy import Numeric, and_, cast, delete, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.accounts import numbers
@@ -49,10 +49,19 @@ def _window(day: Date) -> tuple[datetime, datetime]:
     return start, end
 
 
+def _is_standing(task: AITask) -> bool:
+    """It waits next to a payment that only fits if the receipt's date is wrong: the payment of its own day, when that
+    arrives, replaces it (the same shop may be paid the same amount every week)."""
+    merge = (task.parsed_result or {}).get("merge") or {}
+    return task.matched_transaction_id is not None and merge.get("merged") is False and merge.get("date_disagrees") is True
+
+
 def _is_open(task: AITask) -> bool:
-    """Not dismissed and not already merged / flagged as a potential match."""
+    """Not dismissed and not already merged / flagged as a potential match (but for ``_is_standing``)."""
     parsed = task.parsed_result or {}
-    return task.matched_transaction_id is None and parsed.get("dismissed") is not True and "merge" not in parsed
+    if parsed.get("dismissed") is True:
+        return False
+    return _is_standing(task) or (task.matched_transaction_id is None and "merge" not in parsed)
 
 
 def _is_flagged(task: AITask) -> bool:
@@ -69,6 +78,8 @@ async def _candidates(session: AsyncSession, tx: Transaction) -> tuple[list[_Can
     tx_day = matcher._utc_date(tx.date)
     tx_total = Decimal(tx.total_amount)
     start, end = _window(tx_day)
+    seen_start = datetime.combine(tx_day - matcher.SEEN_BEFORE, time.min, tzinfo=IST)
+    seen_end = datetime.combine(tx_day + matcher.SEEN_AFTER + timedelta(days=1), time.min, tzinfo=IST)
     # Every receipt whose total could put this payment inside its amount band (a generous superset: ``judge`` decides
     # exactly). The band is max(Rs 10, 5% of the RECEIPT total), so a little more than 5% of the payment is enough.
     slack = max(matcher.BAND_ABS, matcher._q(tx_total) * Decimal("0.06"))
@@ -88,8 +99,15 @@ async def _candidates(session: AsyncSession, tx: Transaction) -> tuple[list[_Can
         Transaction.source_account_id == tx.source_account_id,
         Transaction.total_amount >= low,
         Transaction.total_amount <= high,
-        Transaction.date >= start,
-        Transaction.date < end,
+        or_(
+            and_(Transaction.date >= start, Transaction.date < end),
+            # or received around this payment with the same amount: its date may be misread (``judge`` decides)
+            and_(
+                Transaction.created_at >= seen_start, Transaction.created_at < seen_end,
+                Transaction.total_amount > matcher._q(tx_total) - matcher.ROUNDING,
+                Transaction.total_amount < matcher._q(tx_total) + matcher.ROUNDING,
+            ),
+        ),
         ~exists().where(Split.transaction_id == Transaction.id),
     )
     owns = (
@@ -148,8 +166,14 @@ async def _candidates(session: AsyncSession, tx: Transaction) -> tuple[list[_Can
         AITask.type == "receipt",
         AITask.status == "completed",
         AITask.linked_transaction_id.is_(None),
-        AITask.matched_transaction_id.is_(None),
-        AITask.parsed_result["unlinked_reason"].astext.in_(UNLINKED_REASONS),
+        or_(
+            and_(AITask.matched_transaction_id.is_(None), AITask.parsed_result["unlinked_reason"].astext.in_(UNLINKED_REASONS)),
+            and_(  # ``_is_standing``
+                AITask.matched_transaction_id.is_not(None),
+                AITask.parsed_result["merge"]["merged"].as_boolean().is_(False),
+                AITask.parsed_result["merge"]["date_disagrees"].as_boolean().is_(True),
+            ),
+        ),
         total_text.op("~")(r"^[0-9]+(\.[0-9]+)?$"),  # guards the cast below
         cast(total_text, Numeric(15, 2)) >= low,
         cast(total_text, Numeric(15, 2)) <= high,
@@ -190,13 +214,13 @@ async def _here(session: AsyncSession, tx: Transaction) -> matcher.MatchCandidat
     last_fours = numbers.combine(*row) if row is not None else ()
     refs = await matcher.bank_references(session, [tx.id])
     return matcher.MatchCandidate(
-        tx.id, Decimal(tx.total_amount), tx.date, False, tx.time_precision, last_fours, refs.get(tx.id, frozenset())
+        tx.id, Decimal(tx.total_amount), tx.date, False, tx.time_precision, last_fours, refs.get(tx.id, frozenset()), tx.description
     )
 
 
 def _flag_potential(
     c: _Candidate, score: Decimal, tie: bool, tx_id: uuid.UUID, code: str | None = None, why: str | None = None,
-    diff: Decimal | None = None, day_gap: int | None = None,
+    diff: Decimal | None = None, day_gap: int | None = None, date_disagrees: bool = False,
 ) -> None:
     # The shape the forward path writes, so the Review "possible match" card needs nothing new.
     parsed = dict(c.task.parsed_result or {})
@@ -212,6 +236,8 @@ def _flag_potential(
         parsed["merge"]["why_code"], parsed["merge"]["why"] = code, why
     if diff is not None:
         parsed["merge"]["diff"], parsed["merge"]["day_gap"] = str(diff), day_gap
+    if date_disagrees:
+        parsed["merge"]["date_disagrees"] = True
     if c.own is None:
         parsed.pop("unlinked_reason", None)  # it now waits as a possible match, not as unlinked
     c.task.parsed_result = parsed
@@ -266,16 +292,20 @@ async def _link(session: AsyncSession, tx: Transaction) -> uuid.UUID | None:
     here = await _here(session, tx)
     scored = []
     for c in candidates:
-        decision = matcher.decide(matcher.facts_from_result(c.task.parsed_result or {}, c.total, c.day), [here])
+        decision = matcher.decide(matcher.facts_from_result(c.task.parsed_result or {}, c.total, c.day, matcher.seen_day(c.task)), [here])
         if decision.action == "auto_merge" and c.flagged:  # a possible duplicate is never merged on the quiet
             decision = matcher.MatchDecision(
                 "potential", decision.candidate, matcher.SCORE_POTENTIAL, code="possible_duplicate", why="the receipt may be a copy of another",
                 diff=decision.diff, day_gap=decision.day_gap,
             )
+        if decision.date_disagrees and _is_standing(c.task):
+            continue  # no better than the payment it already waits next to
         if decision.action != "none":
             scored.append((c, decision))
     if not scored:
         return None
+    # A receipt dated near this payment always wins over one that only fits if its date is wrong.
+    scored = [p for p in scored if p[1].code != matcher.DATE_DISAGREES] or scored
     # A receipt that names this very payment (its reference equals the bank's) is the one, if only one does.
     by_reference = [p for p in scored if p[1].code == "same_reference"]
     if len(by_reference) == 1:
@@ -283,7 +313,7 @@ async def _link(session: AsyncSession, tx: Transaction) -> uuid.UUID | None:
     scored.sort(key=lambda p: (str(p[0].task.id),))
     if len(scored) > 1:  # several receipts fit one bank transaction: never guess, whatever the time says
         for c, d in scored:
-            _flag_potential(c, d.score, True, tx.id, "tie", "more than one receipt fits", d.diff, d.day_gap)
+            _flag_potential(c, d.score, True, tx.id, "tie", "more than one receipt fits", d.diff, d.day_gap, d.date_disagrees)
         await session.flush()
         return None
     c, d = scored[0]
@@ -295,6 +325,6 @@ async def _link(session: AsyncSession, tx: Transaction) -> uuid.UUID | None:
             return c.task.id
         except matcher.MergeConflict:
             pass  # fall back to a possible match
-    _flag_potential(c, d.score, False, tx.id, d.code, d.why, d.diff, d.day_gap)
+    _flag_potential(c, d.score, False, tx.id, d.code, d.why, d.diff, d.day_gap, d.date_disagrees)
     await session.flush()
     return None

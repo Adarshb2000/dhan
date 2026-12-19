@@ -244,23 +244,12 @@ async def _compare_with_bank(session: AsyncSession, user_id: uuid.UUID, mine: Tr
     if day is None:
         return
     candidates = await matcher.find_candidates(
-        session, user_id, total, day, currency=mine.currency, account_id=mine.source_account_id
+        session, user_id, total, day, currency=mine.currency, account_id=mine.source_account_id, seen_on=matcher.seen_day(task)
     )
-    decision = matcher.decide(matcher.facts_from_result(parsed, total, day), candidates)
+    decision = matcher.decide(matcher.facts_from_result(parsed, total, day, matcher.seen_day(task)), candidates)
     if decision.action == "none":
         return
-    parsed["merge"] = {
-        "merged": False,
-        "score": str(matcher.SCORE_POTENTIAL),
-        "tie": bool(decision.tied_ids),
-        "candidate_ids": [str(i) for i in decision.tied_ids],
-        "has_splits": decision.candidate.has_splits,
-        "reverse": True,  # the receipt keeps its own transaction while it waits
-        "why_code": decision.code,
-        "why": decision.why,
-        "diff": str(decision.diff),
-        "day_gap": decision.day_gap,
-    }
+    parsed["merge"] = {**matcher.potential_record(decision), "reverse": True}  # the receipt keeps its own transaction while it waits
     task.parsed_result = parsed
     task.matched_transaction_id = decision.candidate.transaction_id
 

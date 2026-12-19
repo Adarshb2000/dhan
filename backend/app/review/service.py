@@ -340,6 +340,33 @@ def _parsed_fields(task: AITask) -> dict:
     }
 
 
+DATE_FAR = timedelta(days=30)
+
+
+def _date_note(task: AITask) -> str | None:
+    """A line for a receipt whose date may be misread: it is far from the day paisa received it. Computed when shown, so
+    it also covers receipts read before this existed. Silent for imported mail and order mails, whose dates are old or sure."""
+    if task.type != "receipt":
+        return None
+    parsed = task.parsed_result or {}
+    raw = parsed.get("date")
+    if not raw and parsed.get("date_assumed"):
+        return "No date could be read from the receipt, so the day you added it is shown."
+    if parsed.get("date_unverified"):
+        return "The date may be misread: it was not found in the receipt's text. Check it on the receipt."
+    seen = matcher.seen_day(task)
+    if seen is None or not raw:
+        return None
+    try:
+        day = Date.fromisoformat(str(raw))
+    except ValueError:
+        return None
+    if timedelta(0) <= seen - day <= DATE_FAR:
+        return None
+    days = abs((seen - day).days)
+    return f"The date may be misread: it is {days} day{'' if days == 1 else 's'} {'before' if day < seen else 'after'} you added this receipt. Check it on the receipt."
+
+
 def _tidy_amount(value) -> Decimal | None:
     try:
         return None if value is None else Decimal(str(value))
@@ -493,6 +520,7 @@ async def list_pending(session: AsyncSession, user_id: uuid.UUID) -> list[schema
                             else REASON_TEXT.get(reason, reason) if reason else None
                         ),
                         parsed=task.parsed_result,
+                        date_note=_date_note(task),
                         transaction=summaries.get(task.matched_transaction_id) if kind == "potential_match" else None,
                         origin=origins[task.id],
                     ),
@@ -1220,8 +1248,8 @@ async def merge_task(
 
 async def merge_many(session: AsyncSession, user_id: uuid.UUID, data: schemas.MergeMany) -> schemas.MergeManyResult:
     """Merge every listed possible match that has ONE candidate (Phase 22.19), each through ``merge_task`` in its own
-    savepoint: one that fails is reported and never undoes the others. A tie or a split-bearing target is skipped (the
-    owner picks the transaction there). Owner-scoped: another user's id is simply not found."""
+    savepoint: one that fails is reported and never undoes the others. A tie, a split-bearing target or a date that
+    disagrees with the payment is skipped (the owner looks at those one by one). Owner-scoped: another user's id is simply not found."""
     if len(data.task_ids) > BULK_MAX:
         raise ReviewInvalid(f"At most {BULK_MAX} items at a time")
     merged: list[uuid.UUID] = []
@@ -1244,7 +1272,7 @@ async def merge_many(session: AsyncSession, user_id: uuid.UUID, data: schemas.Me
                     merge = (task.parsed_result or {}).get("merge") or {}
                     if _classify(task) != "potential":
                         raise ReviewConflict("Task is not a potential match")
-                    if merge.get("tie") or merge.get("has_splits"):
+                    if merge.get("tie") or merge.get("has_splits") or merge.get("why_code") == matcher.DATE_DISAGREES:
                         skipped.append(task_id)
                         continue
                     await merge_task(session, user_id, task_id, commit=False)
@@ -1526,6 +1554,13 @@ async def create_from_task(
         total = o.get("total_amount") or _to_amount(parsed.get("total_amount" if receipt else "amount"))
         if total is None:
             raise ReviewInvalid("An amount is required")
+        if receipt and o.get("date"):
+            # The owner corrected a misread date: it is the receipt's date from here on, for the evidence, the copy check
+            # and the comparison with bank transactions below (which otherwise looked around the wrong day).
+            corrected = matcher._utc_date(o["date"]).isoformat()
+            if corrected != (parsed.get("date") or parsed.get("date_assumed")):
+                parsed = {**{k: v for k, v in parsed.items() if k not in ("date_assumed", "date_unverified")}, "date": corrected, "date_read": parsed.get("date"), "date_confirmed": True}
+                task.parsed_result = parsed
         tx_type = o.get("type")
         if tx_type is None:
             if receipt:

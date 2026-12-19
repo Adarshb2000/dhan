@@ -337,6 +337,130 @@ def verified_print_time(claimed: Time | None, text: str) -> Time | None:
     return None
 
 
+# ------------------------------------------------------------------ the receipt's date
+
+_MONTH_NAMES = (
+    "jan(?:uary)?", "feb(?:ruary)?", "mar(?:ch)?", "apr(?:il)?", "may", "june?", "july?", "aug(?:ust)?", "sept?(?:ember)?",
+    "oct(?:ober)?", "nov(?:ember)?", "dec(?:ember)?",
+)
+_MONTH = {name[:3]: i for i, name in enumerate(_MONTH_NAMES, 1)}
+_MON = "|".join(_MONTH_NAMES)
+_DSEP = r"[ \t]?[-/.\u2013\u2014][ \t]?"
+# 18-12-26, 18/12/2026, 18.12.26 | 2026-12-18 | 18-Dec-2026, 18th December 26, 18Dec26 | Dec 18, 2026. A batch code ("OMB-09-26"),
+# an expiry ("02/28") and an amount never fit. OCR drops spaces: the date may touch its label ("Date18/12/26") or its clock.
+_PRINTED_DATE = re.compile(
+    rf"(?:(?<![\w./-])|(?<=date)|(?<=dt))(?:(?P<y>20\d{{2}}){_DSEP}(?P<m>\d{{1,2}}){_DSEP}(?P<d>\d{{1,2}})"
+    rf"|(?P<a>\d{{1,2}}){_DSEP}(?P<b>\d{{1,2}}){_DSEP}(?P<ny>20\d{{2}}|\d{{2}})"
+    rf"|(?P<nd>\d{{1,2}})(?:st|nd|rd|th)?[ \t.,/'-]{{0,2}}(?P<mon>{_MON})[ \t.,/'-]{{0,3}}(?P<my>20\d{{2}}|\d{{2}})"
+    rf"|(?P<mon2>{_MON})[ \t.-]{{1,2}}(?P<nd2>\d{{1,2}})(?:st|nd|rd|th)?[ \t,'-]{{1,3}}(?P<my2>20\d{{2}}))"
+    r"(?:(?=[T/-]?\d{1,2}:\d{2})|(?=time)|(?![\w/-]|\.\d))",
+    re.IGNORECASE,
+)
+_DATE_LABEL = re.compile(r"\b(?:date|dated|dt)\b[\s:.\-]*$", re.IGNORECASE)
+# Dates that are not the day of the purchase, when one of these words comes right before them.
+_OTHER_DATE = re.compile(
+    r"\b(?:exp(?:iry|ires)?|mfg|mfd|batch|valid|till|until|upto|due|dob|birth|best\s+before|use\s+by|deliver\w*|return\w*|exchange\w*|lic\w*"
+    r"|w\.?e\.?f|next|journey|travel|depart\w*|arriv\w*|appointment|warranty|renew\w*|check[\s-]?(?:in|out))\b",
+    re.IGNORECASE,
+)
+
+
+def _day(year: str, month: int | None, day: str) -> Date | None:
+    try:
+        found = Date(int(year) if len(year) == 4 else 2000 + int(year), month or 0, int(day))
+    except ValueError:
+        return None
+    return parse_iso_date(found.isoformat())  # the same plausibility window as every read date
+
+
+def _reading(m: re.Match, month_first: bool) -> Date | None:
+    """The date as India writes it (day first), or month first for a bill in dollars; the other way when only that is a date."""
+    if m["y"]:
+        return _day(m["y"], int(m["m"]), m["d"])
+    if m["a"]:
+        day_first, other = _day(m["ny"], int(m["b"]), m["a"]), _day(m["ny"], int(m["a"]), m["b"])
+        return (other or day_first) if month_first else (day_first or other)
+    return _day(m["my"] or m["my2"], _MONTH[(m["mon"] or m["mon2"]).lower()[:3]], m["nd"] or m["nd2"])
+
+
+def _month_first(currency: str | None) -> bool:
+    return currency == "USD"
+
+
+def parse_receipt_date(value, currency: str | None = None) -> Date | None:
+    """The model's date. It is asked for YYYY-MM-DD but often copies the print ("18-12-26"): read as India writes it."""
+    iso = parse_iso_date(value)
+    if iso is not None or not isinstance(value, str):
+        return iso
+    match = _PRINTED_DATE.search(value.strip()[:40])
+    return _reading(match, _month_first(currency)) if match else None
+
+
+def _prints(day: Date, *, month_first: bool) -> re.Pattern:
+    """Finds ``day`` in OCR or PDF text. It knows which date to look for, so it forgives what OCR does to one: spaces or
+    dashes lost or changed, a line break inside, the clock or a label glued on, no year beside a month name. Two-digit
+    years need the same mark twice, so a row of expiry, batch and quantity numbers is never a date. ``month_first``
+    finds the digits in that order only."""
+    y4, y2, m, d = f"{day.year:04d}", f"{day.year % 100:02d}", f"0?{day.month}", f"0?{day.day}"
+    gap, mark = r"[\W_]{1,3}", r"[ \t]?[-/.:|'\u2019\u2013\u2014][ \t]?"
+    start, end = r"(?<!\d)(?<!\d[./-])", r"(?:(?=\d{1,2}:\d{2})|(?!\d|[.]\d))"
+    one, two = (m, d) if month_first else (d, m)
+    forms = [rf"{one}{gap}{two}{gap}{y4}{end}", rf"{one}(?P<mark>{mark}){two}(?P=mark){y2}{end}"]
+    if not month_first:
+        name = _MONTH_NAMES[day.month - 1]
+        no_year = r"(?![a-z]|[\W_]{0,3}(?:20\d{2}|\d{2}(?![\d:])))"
+        nth = rf"{d}(?:st|nd|rd|th)?"
+        forms += [
+            rf"{y4}{gap}{m}{gap}{d}{end}", rf"{y4}{day.month:02d}{day.day:02d}{end}", rf"{day.day:02d}{day.month:02d}{y4}{end}",
+            rf"{nth}[\W_]{{0,3}}(?:of\s)?{name}[\W_]{{0,3}}(?:{y4}|{y2}){end}", rf"{nth}[\W_]{{0,3}}{name}{no_year}",
+        ]
+        by_name = rf"|(?<![a-z]){name}[\W_]{{0,3}}{nth}(?:[\W_]{{1,3}}(?:{y4}|{y2}){end}|(?!\d){no_year})"
+    else:
+        by_name = ""
+    return re.compile(rf"{start}(?:{'|'.join(forms)}){by_name}", re.IGNORECASE)
+
+
+def _is_other_date(before: str) -> bool:
+    """``before`` is the text up to a date: do the words right before it (after the last number) name another kind of date?"""
+    return _OTHER_DATE.search(re.split(r"\d", before[-24:])[-1]) is not None
+
+
+def verified_date(claimed: Date | None, text: str, *, currency: str | None = None) -> Date | None:
+    """The receipt's date, only if its text prints it. When the OCR missed the line with the date, the model does not
+    answer null: it makes one up out of batch and expiry numbers, at full confidence. So, like the time above, the
+    text decides:
+
+    - the claimed date is printed: it stands, unless it is only printed as another kind of date (due, expiry, delivery)
+      and the next rule finds the receipt's own. Digits the model read month first ("05/12/2026" as 12 May) are read
+      day first, except on a foreign bill;
+    - exactly one date carries a Date label or a clock time: that one;
+    - otherwise None: the caller falls back to the day the receipt was added, and says so."""
+    text = text[:OCR_TEXT_LIMIT].replace("\u00a0", " ")
+    fallback: Date | None = None
+    if claimed is not None:
+        for m in _prints(claimed, month_first=False).finditer(text):
+            if not _is_other_date(text[max(0, m.start() - 24) : m.start()].rsplit("\n", 1)[-1]):
+                return claimed
+            fallback = claimed
+        if fallback is None and _prints(claimed, month_first=True).search(text):
+            swapped = None if claimed.day > 12 or currency not in (None, "INR") else _day(str(claimed.year), claimed.day, str(claimed.month))
+            return swapped or claimed
+    labelled: set[Date] = set()
+    previous = ""
+    for line in text.split("\n"):
+        line = line[:2000]
+        for m in _PRINTED_DATE.finditer(line):
+            read = _reading(m, _month_first(currency))
+            before = line[max(0, m.start() - 24) : m.start()]
+            before = before if line[: m.start()].strip() else previous[-24:]  # the label may be the line above
+            if read is None or _is_other_date(before):
+                continue
+            if _DATE_LABEL.search(before) or _CLOCK.match(line[m.end() : m.end() + 24].lstrip(" \t,:@/T-")):
+                labelled.add(read)
+        previous = line
+    return labelled.pop() if len(labelled) == 1 else fallback
+
+
 def clean_method(value) -> str | None:
     if not isinstance(value, str):
         return None
@@ -376,11 +500,12 @@ def validate_structure(raw) -> ReceiptData:
     total = parse_amount(raw.get("total_amount"))
     if total is None and items:
         total = sum((i.total for i in items), Decimal("0"))
+    currency = clean_currency(raw.get("currency"))
     return ReceiptData(
         store_name=clean_text(raw.get("store_name")),
-        date=parse_iso_date(raw.get("date")),
+        date=parse_receipt_date(raw.get("date"), currency),
         total=total.quantize(TWO_DP, ROUND_HALF_UP) if total is not None else None,
-        currency=clean_currency(raw.get("currency")),
+        currency=currency,
         items=items,
         tax=parse_amount(raw.get("tax")),
         discount=parse_amount(raw.get("discount")),
@@ -567,6 +692,11 @@ async def process_receipt(
 
     # ---- LLM pass 1 + 2
     data = await extract_structure(llm, text)
+    checked = verified_date(data.date, text, currency=data.currency)
+    if checked is not None or matcher.seen_day(task) is not None:
+        data.date = checked
+    elif data.date is not None:  # imported mail: the day it was added says nothing, so the model's date is the better guess
+        result["date_unverified"] = True
     confidence = float(data.confidence())
     result.update(
         store_name=data.store_name,
@@ -672,9 +802,10 @@ async def process_receipt(
     decision = matcher.MatchDecision("none")
     if twin is None:
         candidates = await matcher.find_candidates(
-            session, task.user_id, data.total, receipt_date, currency=data.currency, account_id=account.id if account else None
+            session, task.user_id, data.total, receipt_date, currency=data.currency, account_id=account.id if account else None,
+            seen_on=matcher.seen_day(task),
         )
-        facts = matcher.facts_from_result(result, data.total, receipt_date)
+        facts = matcher.facts_from_result(result, data.total, receipt_date, matcher.seen_day(task))
         decision = matcher.decide(facts, candidates)
 
     if decision.action == "auto_merge":
@@ -753,6 +884,8 @@ def _note_why(result: dict | None, decision: matcher.MatchDecision) -> None:
         merge["why_code"], merge["why"] = decision.code, decision.why
     if isinstance(merge, dict) and decision.candidate is not None:
         merge["diff"], merge["day_gap"] = str(decision.diff), decision.day_gap  # the Review card shows how far off it is
+        if decision.date_disagrees:
+            merge["date_disagrees"] = True  # a payment near the receipt's own date may still replace it
 
 
 async def _file_sha256(receipt: Receipt) -> str | None:

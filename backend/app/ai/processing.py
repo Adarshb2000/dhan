@@ -21,7 +21,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.accounts import numbers
 from app.ai import card_statement, debit_notice, deposit_advice, order_mail, reward_credit
 from app.ai import duplicates as dup
-from app.ai import pipeline, service
+from app.ai import pipeline, receipt_evidence, receipt_processor, service
+from app.ai import transaction_matcher as matcher
 from app.ai.wake_retry import is_local_server
 from app.config import settings
 from app.mail import service as mail_service
@@ -977,6 +978,7 @@ async def recheck_review(session: AsyncSession, user_id: uuid.UUID, last_fours: 
             booked += await _recheck_batch(session, user_id, ids[at : at + RECHECK_BATCH], eligible)
         if last_fours is None:
             booked += await _recheck_order_reads(session, user_id, order_read)
+            booked += await _recheck_receipts(session, user_id)
         return booked
     except Exception:  # noqa: BLE001 - a recheck is a convenience
         logger.warning("recheck of Review items failed", exc_info=True)
@@ -1014,6 +1016,62 @@ async def _recheck_order_reads(session: AsyncSession, user_id: uuid.UUID, order_
     return booked
 
 
+async def _recheck_receipts(session: AsyncSession, user_id: uuid.UUID) -> int:
+    """Receipts that wait with no account are compared with the bank transactions again, from their stored fields, by the
+    rules a new receipt meets, the check of its date against its text included. Only ever as a possible match: nothing
+    merges from here. Newest RECEIPT_RECHECK_CAP."""
+    parsed = AITask.parsed_result
+    found = 0
+    try:
+        await dup.lock_user(session, user_id)
+        tasks = (
+            await session.execute(
+                select(AITask).where(
+                    *review_service._unlinked_where(user_id), AITask.type == "receipt", AITask.matched_transaction_id.is_(None),
+                    parsed["unlinked_reason"].astext == "no_account",
+                ).order_by(AITask.created_at.desc(), AITask.id).limit(RECEIPT_RECHECK_CAP)
+                .with_for_update(skip_locked=True).execution_options(populate_existing=True)
+            )
+        ).scalars().all()
+        for task in tasks:
+            stored = dict(task.parsed_result or {})
+            day = receipt_evidence._day_of(stored)
+            try:
+                total = Decimal(str(stored["total_amount"]))
+            except (KeyError, ArithmeticError):
+                continue
+            seen = matcher.seen_day(task)
+            text = (await session.execute(select(Receipt.ocr_text).where(Receipt.ai_task_id == task.id))).scalar_one_or_none()
+            if text and seen is not None:
+                # Read before the text had the last word on the date: check it now, as a new receipt's is. One with no date
+                # at all is checked too: the text model's "18-12-26" used to be thrown away.
+                claimed = day if stored.get("date") else None
+                checked = receipt_processor.verified_date(claimed, text, currency=stored.get("currency"))
+                if checked != claimed:
+                    stored["date_read"], stored["date"] = stored.get("date"), None if checked is None else checked.isoformat()
+                    if checked is None:
+                        stored["date_assumed"] = seen.isoformat()
+                        stored.pop("printed_time", None)  # no printed time is trusted without its date
+                    else:
+                        stored.pop("date_assumed", None)
+                    day = checked or seen
+                    task.parsed_result = stored = dict(stored)
+            if day is None:
+                continue
+            candidates = await matcher.find_candidates(session, user_id, total, day, currency=stored.get("currency"), seen_on=seen)
+            decision = matcher.decide(matcher.facts_from_result(stored, total, day, seen), candidates)
+            if decision.action == "none":
+                continue
+            task.parsed_result = {**{k: v for k, v in stored.items() if k != "unlinked_reason"}, "merge": matcher.potential_record(decision)}
+            task.matched_transaction_id = decision.candidate.transaction_id
+            found += 1
+        await session.commit()
+    except BaseException:
+        await session.rollback()
+        raise
+    return found
+
+
 async def _recheck_batch(session: AsyncSession, user_id: uuid.UUID, ids: list[uuid.UUID], eligible: list) -> int:
     booked = 0
     try:
@@ -1043,6 +1101,7 @@ async def _recheck_batch(session: AsyncSession, user_id: uuid.UUID, ids: list[uu
     return booked
 
 
+RECEIPT_RECHECK_CAP = 200  # a few small queries each
 SENDER_CAP = 5000  # reads one new link books in one go, taken in parts of SENDER_PART
 SENDER_PART = 500
 

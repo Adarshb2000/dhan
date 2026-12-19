@@ -1439,3 +1439,53 @@ made this visible in the Inbox.
 - Find its payment → waiting → later debit → matched, in the Inbox.
 - Child missing → stored state used.
 - Query count of the Inbox list and Processing list does not grow with rows.
+
+---
+
+# 22.26 A receipt's date comes from its text; a misread date still finds its payment
+
+## Why (owner)
+
+- A pharmacy bill of 18 Dec 2026, photographed and uploaded by hand, sat in Review as "8 Feb 2026, 95%, no account" next to
+  the bank mail of the same shop and amount. The matcher compares the days first (±2), so they could never meet.
+- Two faults in how a date is read, both seen with the real models:
+  - The text model is asked for YYYY-MM-DD and usually copies the print ("18-12-26"). `parse_iso_date` threw that away,
+    so most Indian bills had no date, hence no printed time, hence never an automatic merge.
+  - When the OCR model misses the line with the date, the text model does not answer null: it makes a date up out of the
+    batch and expiry columns (a synthetic bill with "02/26" gave exactly 2026-02-08), and the receipt scores 95% because every field is present.
+
+## Design
+
+1. **The text decides the date** (`receipt_processor.verified_date`), as it already does for the printed time.
+   - The model's date is read in Indian formats, day first (a bill in dollars: month first).
+   - "Printed" forgives what OCR and PDFs do to a date: lost spaces, a glued clock or label, a line break inside, no year
+     beside a month name. A due, expiry, delivery, travel or next-visit date never beats the receipt's own.
+   - A date the text does not print is dropped. The one date next to a clock time or a Date label takes its place; with
+     none, the receipt counts from the day it was added (`date_assumed`) and its confidence falls.
+   - Imported mail keeps an unprinted date, marked `date_unverified`: its added day means nothing.
+2. **`date_disagrees`** (`transaction_matcher`, shared by both arrival orders). Only when nothing matches by date:
+   - the same amount (below ₹1), the same shop by name (a word that names the shop, not "medicals" or "store") or the
+     same reference, paid from 7 days before to 2 days after the receipt was added, no cash or other-card conflict.
+   - Not a payment from before a likely printed date (within the 7 days before it was added): the same shop is often paid
+     the same amount every week.
+   - When the payment of the receipt's own day arrives later, it replaces such a match.
+   - Always a possible match, never automatic, and left out of "Merge all with one candidate" (server and page).
+   - Never for imported mail or order mails.
+3. **Review.** A receipt says when its date is doubtful: none was read, it was not in the text, or it is more than 30 days
+   before (or any day after) the day it was added. Correcting the date on "Create" now also compares the bank transactions
+   of the corrected day (and that date is not doubted again), so the receipt is offered as a match instead of becoming a second expense.
+4. **Receipts already waiting.** "Check Review again" checks the date of receipts with no account (also those stored without one) against their stored text
+   and compares them again, as possible matches only (newest 200). No migration.
+
+## Tests
+
+`backend/tests/test_phase_22_26.py`: Indian formats, invented dates, the owner's layout in both arrival orders (merged when
+the date is read, possible when the header is missed), a misprinted date, other shop / ₹1 off / generic name / old receipt /
+imported mail are no match, ties, Merge all skips them, stored receipts repaired, corrected date on Create; mangled dates, due and expiry dates, weekly equal payments, hostile text.
+`frontend/scripts/e2e-receipt-date.py`: the Review page at 390 and 1280.
+
+## Open: photo orientation
+
+A phone photo stored sideways (EXIF tag) reaches the OCR model sideways, because scaling drops the tag. Turning it
+upright was tried and left out: at the size paisa sends, the owner's bill read its date sideways and lost it upright,
+while two of three synthetic invoices did the opposite. The owner decides (see the report).

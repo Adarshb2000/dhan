@@ -19,6 +19,10 @@ anything that is not obvious.
   day that is off by rounding at most (``|difference| < Rs 1``), or by a second holder of the receipt's reference. Other
   candidates in the band (another day, Rs 1 or more off) do not block it; when auto is not possible they are listed
   with the chosen one as a "tie" for Review.
+- a receipt whose date disagrees with the bank by MORE than 2 days is normally no match. One exception, for a date that
+  was misread or misprinted: the same amount (``|difference| < Rs 1``) at a shop with the same name (or the same
+  reference), paid around the day paisa received the receipt. That is only ever a possible match ("date_disagrees"),
+  only when nothing matches by date, never for imported mail or order mails, and never part of "Merge all".
 - ranking among several candidates: exact amount first, then the smallest amount difference, then nearness in time,
   then nearness in day.
 
@@ -39,6 +43,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.accounts import numbers
 from app.ai import receipt_evidence
 from app.ai.categorizer import DEFAULT_CATEGORY_PATH
+from app.ai.merchant_rules import normalise_merchant
 from app.ai.parsing import IST
 from app.categories.kinds import category_kind
 from app.models import Account, AITask, Category, Split, Tag, Transaction, TransactionComponent, TransactionEvidence, TransactionTag
@@ -54,6 +59,19 @@ SCORE_AUTO = Decimal("0.99")  # stored as the task's confidence and in the merge
 SCORE_POTENTIAL = Decimal("0.90")
 BALANCING_DESCRIPTION = "Tax/fees/rounding"
 TIMED = ("minute", "second")
+DATE_DISAGREES = "date_disagrees"  # the one rule that looks past the receipt's date (see the module text)
+SEEN_AFTER = timedelta(days=7)  # a receipt reaches paisa at most this long after its payment ...
+SEEN_BEFORE = timedelta(days=DAY_TOLERANCE)  # ... or this long before the bank's own day
+# Words that say what a shop is, not which one: two shops sharing only these are not the same shop.
+_SHOP_WORDS = frozenset(
+    "the and of new shri shree sri store stores shop mart medical medicals medico medicos pharmacy chemist chemists druggist "
+    "druggists restaurant hotel cafe bakery sweets trader traders trading enterprise enterprises agency agencies super market "
+    "supermarket bazaar general provision provisions kirana fuel petrol pump station service services retail hospital clinic "
+    "health care hall city food foods court canteen mess kitchen dairy juice tea stall center centre house corner point plaza "
+    "mall complex company co pvt ltd private limited india indian online sons bros brothers dr mr mrs ms".split()
+)
+# Words a bank or a receipt adds around a name: they say nothing about the shop at all.
+_NOISE_WORDS = frozenset("upi vpa pos card payment payments pay paid to purchase receipt bill tax invoice order".split())
 
 
 class MergeConflict(Exception):
@@ -86,10 +104,35 @@ class ReceiptFacts:
     method: str | None = None  # card | upi | cash | unknown
     last_four: str | None = None
     rrn: str | None = None
+    store: str | None = None
+    seen_on: Date | None = None  # the Indian day paisa received it; None: its date is never looked past
+    day_assumed: bool = False  # no date was read: ``day`` is the day it was added
 
 
-def facts_from_result(parsed: dict, total: Decimal, day: Date) -> ReceiptFacts:
-    """The facts of a receipt task, from what it stored."""
+def seen_day(task: AITask) -> Date | None:
+    """The Indian day a receipt reached paisa, when that says something about the day of the purchase: an upload or a
+    live mail's attachment. Not for an order mail (its date is the message's own), an imported mailbox (years at once) or
+    a date the owner corrected."""
+    parsed = task.parsed_result or {}
+    if task.created_at is None or task.mail_import_id is not None or parsed.get("order_mail") or parsed.get("date_confirmed"):
+        return None
+    return _utc_date(task.created_at)
+
+
+def same_shop(a: str | None, b: str | None) -> bool:
+    """Two names for one shop: they share a word that names THIS shop, and one name holds all of the other, or they are
+    named by the same words, or one's naming words (two at least) are all in the other. "Ram Medicals" is "UPI RAM
+    MEDICALS" and "Ram Medical Store", never "Shyam Medicals" or "Ram Kumar"; two "Medical Store" name no shop."""
+    x, y = (set(normalise_merchant(n).split()) - _NOISE_WORDS for n in (a, b))
+    mine, theirs = ({w for w in words - _SHOP_WORDS if len(w) > 1 and not w.isdigit()} for words in (x, y))
+    shared = mine & theirs
+    if not shared:
+        return False
+    return x <= y or y <= x or mine == theirs or (len(shared) > 1 and (mine <= theirs or theirs <= mine))
+
+
+def facts_from_result(parsed: dict, total: Decimal, day: Date, seen_on: Date | None = None) -> ReceiptFacts:
+    """The facts of a receipt task, from what it stored. ``seen_on`` (see ``seen_day``) allows the date_disagrees rule."""
     printed = None if parsed.get("date_assumed") else receipt_evidence.printed_time_of(parsed)
     return ReceiptFacts(
         total=Decimal(total),
@@ -98,6 +141,9 @@ def facts_from_result(parsed: dict, total: Decimal, day: Date) -> ReceiptFacts:
         method=parsed.get("payment_method"),
         last_four=parsed.get("card_last_four"),
         rrn=parsed.get("rrn"),
+        store=parsed.get("store_name"),
+        seen_on=seen_on,
+        day_assumed=bool(parsed.get("date_assumed")),
     )
 
 
@@ -110,12 +156,13 @@ class MatchCandidate:
     time_precision: str = "day"
     last_fours: tuple[str, ...] = ()  # every last four of the transaction's account
     rrns: frozenset[str] = frozenset()  # references on the transaction's bank evidence
+    name: str | None = None  # its description
 
 
 @dataclass(frozen=True)
 class Verdict:
     level: str  # "auto" | "potential"
-    code: str  # same_reference | time_window | no_printed_time | no_bank_time | time_outside_window | other_day | cash | other_card
+    code: str  # same_reference | time_window | no_printed_time | no_bank_time | time_outside_window | other_day | cash | other_card | date_disagrees
     why: str
     gap: timedelta | None  # receipt print minus bank time, when both are timed
     by_reference: bool = False
@@ -133,6 +180,7 @@ class MatchDecision:
     why: str | None = None
     diff: Decimal = Decimal("0")  # of the chosen candidate: paid minus receipt total
     day_gap: int = 0  # of the chosen candidate: bank day minus receipt day
+    date_disagrees: bool = False  # matched by the date_disagrees rule (a tie of such matches has the code "tie")
 
 
 def amount_band(total: Decimal) -> Decimal:
@@ -140,12 +188,29 @@ def amount_band(total: Decimal) -> Decimal:
     return max(BAND_ABS, _q(Decimal(total)) * BAND_PCT)
 
 
+def _date_disagrees(f: ReceiptFacts, c: MatchCandidate, diff: Decimal, day_gap: int) -> Verdict | None:
+    """The days are too far apart to match. Possible all the same when everything else says it is this payment."""
+    paid = _utc_date(c.date)
+    if f.seen_on is None or abs(diff) >= ROUNDING or not f.seen_on - SEEN_AFTER <= paid <= f.seen_on + SEEN_BEFORE:
+        return None
+    if not f.day_assumed and f.seen_on - SEEN_AFTER <= f.day <= f.seen_on and paid < f.day:
+        return None  # a likely date was read, and this was paid before it: an earlier purchase at the same shop
+    if f.method == "cash" or (f.last_four and c.last_fours and f.last_four not in c.last_fours):
+        return None
+    if not (f.rrn and f.rrn in c.rrns) and not same_shop(f.store, c.name):
+        return None
+    why = "the shop and the amount are the same, but the date read from the receipt is not the day of the payment"
+    return Verdict("potential", DATE_DISAGREES, why, None, False, diff, day_gap)
+
+
 def judge(f: ReceiptFacts, c: MatchCandidate) -> Verdict | None:
     """One receipt against one bank transaction: auto, potential, or None (no match)."""
     diff = _q(Decimal(c.total_amount)) - _q(f.total)
     day_gap = (_utc_date(c.date) - f.day).days
-    if abs(diff) > amount_band(f.total) or abs(day_gap) > DAY_TOLERANCE:
+    if abs(diff) > amount_band(f.total):
         return None
+    if abs(day_gap) > DAY_TOLERANCE:
+        return _date_disagrees(f, c, diff, day_gap)
     timed = f.printed_at is not None and c.time_precision in TIMED
     gap = f.printed_at - c.date if timed else None
 
@@ -183,16 +248,23 @@ def decide(facts: ReceiptFacts, candidates: list[MatchCandidate]) -> MatchDecisi
             judged.append((c, v))
     if not judged:
         return MatchDecision("none")
+    # A payment near the receipt's own date always wins over one that only fits if that date is wrong.
+    judged = [(c, v) for c, v in judged if v.code != DATE_DISAGREES] or judged
     by_reference = [(c, v) for c, v in judged if v.by_reference]
     if len(by_reference) == 1 and not by_reference[0][0].has_splits:
         c, v = by_reference[0]
         return MatchDecision("auto_merge", c, SCORE_AUTO, code=v.code, why=v.why, diff=v.diff, day_gap=v.day_gap)
     pool = by_reference if by_reference else judged
 
+    # Nearness in days is to the receipt's date, or to the day it was received when that date is in doubt.
+    date_disagrees = pool[0][1].code == DATE_DISAGREES
+    f_day = facts.seen_on if date_disagrees else facts.day
+
     def nearness(pair):
         # The exact amount first, then the smallest difference, then nearness in time, then in day.
         c, v = pair
-        return (v.diff != 0, abs(v.diff), abs(v.gap) if v.gap is not None else timedelta.max, abs(v.day_gap), str(c.transaction_id))
+        days = abs((_utc_date(c.date) - f_day).days)
+        return (v.diff != 0, abs(v.diff), abs(v.gap) if v.gap is not None else timedelta.max, days, str(c.transaction_id))
 
     pool = sorted(pool, key=nearness)
     chosen, verdict = pool[0]
@@ -211,8 +283,24 @@ def decide(facts: ReceiptFacts, candidates: list[MatchCandidate]) -> MatchDecisi
         code, why = "has_splits", "the transaction has splits"
     return MatchDecision(
         "potential", chosen, SCORE_POTENTIAL, [c.transaction_id for c, _ in pool] if tie else [], code=code, why=why,
-        diff=verdict.diff, day_gap=verdict.day_gap,
+        diff=verdict.diff, day_gap=verdict.day_gap, date_disagrees=date_disagrees,
     )
+
+
+def potential_record(decision: MatchDecision) -> dict:
+    """``parsed_result["merge"]`` of a possible match: what the Review card shows."""
+    return {
+        "merged": False,
+        "score": str(SCORE_POTENTIAL),
+        "tie": bool(decision.tied_ids),
+        "candidate_ids": [str(i) for i in decision.tied_ids],
+        "has_splits": decision.candidate.has_splits,
+        "why_code": decision.code,
+        "why": decision.why,
+        "diff": str(decision.diff),
+        "day_gap": decision.day_gap,
+        **({"date_disagrees": True} if decision.date_disagrees else {}),  # a payment near its own date may still replace it
+    }
 
 
 async def bank_references(session: AsyncSession, tx_ids: list[uuid.UUID]) -> dict[uuid.UUID, frozenset[str]]:
@@ -241,11 +329,26 @@ async def find_candidates(
     *,
     currency: str | None = None,
     account_id: uuid.UUID | None = None,
+    seen_on: Date | None = None,
 ) -> list[MatchCandidate]:
     """The single candidate query: the user's expenses within the amount band of the receipt total, up to 2 Indian
-    days from the receipt's day, not already carrying a receipt and not paisa's own cash rollup line."""
+    days from the receipt's day, not already carrying a receipt and not paisa's own cash rollup line. When none is there
+    and ``seen_on`` is given, the same query once more around the day the receipt was received (``judge`` then asks for
+    the same amount and shop)."""
     start = datetime.combine(receipt_date - timedelta(days=DAY_TOLERANCE), time.min, tzinfo=IST)
     end = datetime.combine(receipt_date + timedelta(days=DAY_TOLERANCE + 1), time.min, tzinfo=IST)
+    found = await _candidates_between(session, user_id, receipt_total, start, end, currency, account_id)
+    if found or seen_on is None:
+        return found
+    start = datetime.combine(seen_on - SEEN_AFTER, time.min, tzinfo=IST)
+    end = datetime.combine(seen_on + SEEN_BEFORE + timedelta(days=1), time.min, tzinfo=IST)
+    return await _candidates_between(session, user_id, receipt_total, start, end, currency, account_id)
+
+
+async def _candidates_between(
+    session: AsyncSession, user_id: uuid.UUID, receipt_total: Decimal, start: datetime, end: datetime,
+    currency: str | None, account_id: uuid.UUID | None,
+) -> list[MatchCandidate]:
     merged_elsewhere = exists().where(
         and_(
             AITask.type == "receipt",
@@ -255,7 +358,7 @@ async def find_candidates(
     )
     has_splits = exists().where(Split.transaction_id == Transaction.id)
     stmt = (
-        select(Transaction.id, Transaction.total_amount, Transaction.date, has_splits, Transaction.time_precision, Account.last_four_digits, Account.other_last_fours)
+        select(Transaction.id, Transaction.total_amount, Transaction.date, has_splits, Transaction.time_precision, Account.last_four_digits, Account.other_last_fours, Transaction.description)
         .join(Account, Account.id == Transaction.source_account_id, isouter=True)
         .where(
             Transaction.user_id == user_id,
@@ -277,7 +380,8 @@ async def find_candidates(
     rows = (await session.execute(stmt)).all()
     refs = await bank_references(session, [r[0] for r in rows])
     return [
-        MatchCandidate(r[0], Decimal(r[1]), r[2], bool(r[3]), r[4], numbers.combine(r[5], r[6]), refs.get(r[0], frozenset())) for r in rows
+        MatchCandidate(r[0], Decimal(r[1]), r[2], bool(r[3]), r[4], numbers.combine(r[5], r[6]), refs.get(r[0], frozenset()), r[7])
+        for r in rows
     ]
 
 
