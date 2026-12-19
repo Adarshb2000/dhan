@@ -1489,3 +1489,47 @@ imported mail are no match, ties, Merge all skips them, stored receipts repaired
 A phone photo stored sideways (EXIF tag) reaches the OCR model sideways, because scaling drops the tag. Turning it
 upright was tried and left out: at the size paisa sends, the owner's bill read its date sideways and lost it upright,
 while two of three synthetic invoices did the opposite. The owner decides (see the report).
+
+---
+
+# 22.27 Order mails with a false card number; one card per purchase
+
+## Why (owner, 2026-12-19)
+
+Review showed three cards for one Eatclub order (an invoice PDF and two mails, Rs 308 each, same day) and two for one Uber
+ride (Rs 181.86). Two mails with nothing to assign sat in "Needs an account".
+
+- Their 95% confidence shows that a `last_four` was read (`llm_confidence`: 0.71 without it). `clean_last_four` accepts any
+  four digits the model returns. An order or invoice number therefore counts as a card number, the mail gets
+  `no_account_match`, and `order_mail.is_order_read` (which needs no number) never sees it.
+- Receipts and order mails are only compared with bank transactions, never with each other. Several about one purchase
+  stay separate cards, and when the payment books they are a tie that nobody resolves.
+
+## Design
+
+1. **A number must be printed as a card or account number.** For a model read, when no account of the user has the number
+   and the text does not print those digits as a card or account number (masked, or beside words such as card, a/c,
+   account, ending), the number is dropped and the mail goes on as a no-number read. A number that matches an account is
+   never touched, so bank alerts read as today. A clearly printed number of an unknown card still needs an account.
+2. **One purchase, one card.** Waiting receipts and order mails describe the same purchase when they have the same shop
+   (the strict `same_shop` rule of 22.26) or share an order, invoice or payment reference; the same currency; totals less
+   than Rs 1 apart; and days at most one apart. Two with different order or invoice references are never the same
+   purchase. Two of the same kind with no reference to tell them apart are not joined silently.
+   - A mail and the attachments it carried are the same purchase when their totals agree.
+   - Review shows one card for the group, led by the one with the most detail (items first), listing the other sources.
+     Create, Merge and Dismiss act on the group, and the purchase can never be booked twice. "Separate" takes one out.
+   - When the payment books, in either arrival order, the group counts as one candidate, not a tie. The leader merges under
+     the existing rules, and the others are added as further evidence on the same transaction. Undo restores all of them.
+3. **Already waiting items** are put right by "Check Review again", within its existing bounds.
+
+No silent merge becomes possible that the 22.19 and 22.26 rules would refuse for the leader alone.
+
+## Tests
+
+- An order number returned as `last_four` does not stop the order path; a masked unknown card still needs an account; bank
+  alerts in every existing format are unchanged.
+- The Eatclub case (invoice PDF, its mail, a second mail) and the Uber case (two mails): one card each; the payment before,
+  between and after them; one transaction; undo.
+- Two real orders of the same amount on one day stay two. Different references are never joined.
+- Create on a group books once, also when two requests arrive together. Owner scoping, bounded queries.
+- Playwright at 390 and 1280: the grouped card, its sources and Separate.
