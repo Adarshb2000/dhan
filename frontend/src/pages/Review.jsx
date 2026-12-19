@@ -37,6 +37,8 @@ const ACTIONS = {
   merge: reviewApi.mergeTask,
   dismiss: reviewApi.dismissTask,
   create: reviewApi.createFromTask,
+  samePurchase: reviewApi.samePurchase,
+  separate: reviewApi.separateTask,
   duplicateSame: reviewApi.duplicateSame,
   duplicateDifferent: reviewApi.duplicateDifferent,
   duplicateNotAPurchase: reviewApi.duplicateNotAPurchase,
@@ -227,6 +229,22 @@ export default function Review() {
       refresh()
     },
     [pending, refresh, toast, loadModelReads, loadPending],
+  )
+
+  // "One purchase" / "Separate" (Phase 22.27): the server groups the waiting items again, so the list is loaded again.
+  const regroup = useCallback(
+    async (fn, message) => {
+      try {
+        await fn(ACTIONS)
+      } catch (err) {
+        toast.fromError(err, 'Action failed.')
+        if (err.response?.status === 409) loadPending()
+        throw err
+      }
+      toast.success(message)
+      await Promise.all([loadPending(), refresh()])
+    },
+    [toast, loadPending, refresh],
   )
 
   // Approve every pending row of one statement import: one request, the server decides which rows.
@@ -472,7 +490,7 @@ export default function Review() {
 
   // Phase 22.19: possible matches with ONE candidate and no splits can be merged together; a tie needs a choice.
   const mergeable = useMemo(
-    () => (pending || []).filter((i) => i.kind === 'potential_match' && i.transaction && !i.parsed?.merge?.tie && !i.parsed?.merge?.has_splits && i.parsed?.merge?.why_code !== 'date_disagrees'),
+    () => (pending || []).filter((i) => i.kind === 'potential_match' && i.transaction && !i.parsed?.merge?.tie && !i.parsed?.merge?.has_splits && !['date_disagrees', 'same_purchase'].includes(i.parsed?.merge?.why_code) && !(i.group && !i.group.sure)),
     [pending],
   )
   const [confirmMergeAll, setConfirmMergeAll] = useState(false)
@@ -639,6 +657,7 @@ export default function Review() {
         tags={tags}
         error={errors[keyOf(item)]}
         onAct={act}
+        onRegroup={regroup}
         onViewReceipt={openViewer}
         onModeChange={(open) => setFormOpen((f) => (Boolean(f[keyOf(item)]) === open ? f : { ...f, [keyOf(item)]: open }))}
         onDirtyChange={(isDirty) => setDirty((d) => (Boolean(d[keyOf(item)]) === isDirty ? d : { ...d, [keyOf(item)]: isDirty }))}

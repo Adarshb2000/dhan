@@ -109,6 +109,31 @@ class PickCard(BaseModel):
     card_account_id: uuid.UUID
 
 
+class PurchaseMember(BaseModel):
+    """Another document about the purchase of a card (Phase 22.27)."""
+
+    task_id: uuid.UUID
+    source: Literal["email", "receipt", "order_mail"]
+    description: str | None
+    amount: Decimal | None
+    currency: str | None
+    date: str | None
+    receipt_task_id: uuid.UUID | None = None  # a file to view
+    origin: ReviewSource | None = None
+
+
+class PurchaseGroup(BaseModel):
+    """The card stands for several documents. ``sure``: Create, Merge and Dismiss act on all of them. Not sure: they may be one
+    purchase or several real ones, the owner says which; until then every action is the leading document's alone."""
+
+    sure: bool
+    members: list[PurchaseMember]
+
+
+class SamePurchase(BaseModel):
+    task_ids: list[uuid.UUID] = Field(min_length=2, max_length=100)  # every document the card listed, its own included
+
+
 class ReviewItem(BaseModel):
     kind: Literal["transaction", "potential_match", "unlinked", "possible_duplicate", "possible_transfer", "fixed_deposit"]
     id: uuid.UUID  # transaction id for kind=transaction, else the task id
@@ -136,6 +161,7 @@ class ReviewItem(BaseModel):
     transfer: TransferInfo | None = None  # kind=possible_transfer: both sides, why, the reward line, the card picker
     deposit: ReviewDeposit | None = None  # kind=fixed_deposit: check the amounts, what paid for it, or did a credit close it
     origin: ReviewSource | None = None  # where it came from (the field `source` is the short badge kind)
+    group: PurchaseGroup | None = None  # the other mails and receipts of the same purchase
 
 
 class AutoMergedItem(BaseModel):
@@ -145,6 +171,7 @@ class AutoMergedItem(BaseModel):
     receipt: dict
     transaction: TransactionSummary | None
     origin: ReviewSource | None = None
+    joined: int = 0  # other mails and receipts of the same purchase that joined with it (undo brings them back too)
 
 
 class EvidenceOut(BaseModel):

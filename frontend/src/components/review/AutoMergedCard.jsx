@@ -51,6 +51,12 @@ export default function AutoMergedCard({ item, onUndo, onViewReceipt }) {
         </span>
       </div>
       <ReviewSource origin={item.origin} title={receipt.store_name || receipt.filename} />
+      {item.joined > 0 && (
+        <div className="review-card__notice">
+          {item.joined} more {item.joined === 1 ? 'item' : 'items'} about the same purchase {item.joined === 1 ? 'is' : 'are'} on this transaction.
+          Undo brings {item.joined === 1 ? 'it' : 'them'} back too.
+        </div>
+      )}
       {error && !confirming && (
         <div className="review-card__error" role="alert">
           {error}

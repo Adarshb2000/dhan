@@ -244,6 +244,72 @@ def clean_last_four(value: Any) -> str | None:
     return digits[-4:] if len(digits) >= 4 else None
 
 
+# Words a card or account number stands beside, and words that make a number after them something else ("card payment, order
+# no 1234"). Glued forms count too ("A/cXX1234", "AC1234").
+_NUMBER_WORD = re.compile(
+    r"(?<![A-Za-z0-9])(?:last\s(?:4|four)\sdigits|(?:credit|debit)\s*cards?|[a-z]{0,10}cards?|visa|rupay|amex|maestro|diners|a\s?/\s?c|acct?|ac|accounts?|ending|ends)"
+    r"(?:(?=ending|no\b)|(?![A-WYZa-wyz]))",
+    re.IGNORECASE,
+)
+# "HDFC Bank 1234", "FASTag Wallet - 1234": the number right beside the word, nothing between.
+_BANK_BEFORE = re.compile(r"\b(?:bank|wallet)[ \t]{0,2}[:#-]?[ \t]{0,2}$", re.IGNORECASE)
+# Words of a bank's own alert. Beside them a number on its own is kept whatever stands next to it: a real alert must never
+# lose its card and wait quietly with the order mails.
+_BANK_ALERT = re.compile(
+    r"\b(?:debited|withdrawn|(?:card|account|a/c)\s(?:has\sbeen|was|is)\s(?:used|charged)|(?:avl|avail|available)\.?\s(?:bal|lmt|limit|credit|balance))\b",
+    re.IGNORECASE,
+)
+_NOT_ALONE = re.compile(
+    r"(?:[A-Za-z0-9@#/+.-]|\brs\.?\s?|\binr\s?|[\u20b9$]\s?|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]{0,6}\.?,?\s?(?:\d{1,2},?\s?)?)$", re.IGNORECASE
+)
+_OTHER_NUMBER = re.compile(
+    r"\b(?:order|invoice|bill|trip|ride|booking|receipt|ref|reference|refno|txn|transaction|id|phone|mobile|mob|tel|call|helpline|otp|pin"
+    r"|gst|gstin|pan|aadhaar|rs|inr|amount|total|paid|on|for|at|to|by|via|vpa|upi|utr|rrn|dated?|expir\w*|valid)\b|[\u20b9$]",
+    re.IGNORECASE,
+)
+_MASK_BEFORE = re.compile(r"(?:[xX*\u2022\u25cf\u2026]|#{2,}|\.{2,})\d{0,4}$|(?:[xX*\u2022\u25cf\u2026#]|\.){2,}[ \t-]+$")
+_NUMBER_RUN = re.compile(r"(?:[\d*\u2022\u25cf\u2026# \t\u00a0-]|\.{2,}|(?<![A-WYZa-wyz])[xX])*$")
+_NOT_A_CARD_MASK = re.compile(r"\b(?:phone|mobile|mob|tel|contact|whatsapp|aadhaar|pan|otp|order|invoice|trip|booking)\b[^\n]{0,15}$", re.IGNORECASE)
+_NUMBER_OF = re.compile(r"[ \t]{1,2}(?:(?:credit|debit)[ \t]{1,2})?(?:card|a/c|account)\b", re.IGNORECASE)
+NUMBER_TEXT = 20_000
+
+
+def number_printed(text: str | None, last_four: str) -> bool:
+    """Does the text print these digits as a card or account number: behind a mask ("XX1234", "**** 1234") or beside words such
+    as card, a/c, account or ending? A model asked for the last four digits of a card returns four digits of an order or
+    invoice number when the mail names no card. In doubt the number stays: the read then waits for an account, as before."""
+    text = (text or "")[:NUMBER_TEXT]
+    alert = _BANK_ALERT.search(text) is not None
+    for match in re.finditer(rf"{re.escape(last_four)}(?![\d@])", text):
+        before = text[max(0, match.start() - 60) : match.start()]
+        lead = before[: _NUMBER_RUN.search(before).start()]
+        if re.match(r"[.,/-]\d", text[match.end() : match.end() + 2]):  # an amount or a date, unless it is masked ("XX1234,2 Dec")
+            if re.search(r"[xX*\u2022\u25cf]{2}$", before) and not _NOT_A_CARD_MASK.search(lead):
+                return True
+            continue
+        if _MASK_BEFORE.search(before) and not _NOT_A_CARD_MASK.search(lead) and not re.search(r"[A-WYZa-wyz][xX]$", before):
+            return True
+        if _NUMBER_OF.match(text, match.end()) and not re.search(r"(?:\d|\brs\.?\s?|\binr\s?|[\u20b9$]\s?)$", before, re.IGNORECASE) and not _NOT_A_CARD_MASK.search(lead):
+            return True  # "spent on your 1234 card"
+        if _BANK_BEFORE.search(before):
+            return True
+        if alert and not _NOT_ALONE.search(before) and not text[match.end() : match.end() + 1].isalpha() and not _NOT_A_CARD_MASK.search(lead):
+            return True
+        for word in _NUMBER_WORD.finditer(lead):
+            gap = lead[word.end() :]
+            if len(gap) > 30 or re.search(r"\d", gap) or _OTHER_NUMBER.search(gap):
+                continue
+            # A table row split over lines: the word alone on its line, the four digits alone on theirs ("Card\n1234").
+            label = re.sub(r"\b(?:your|credit|debit)\b", "", lead[: word.start()].rsplit("\n", 1)[-1], flags=re.IGNORECASE)
+            if not (label + gap + before[len(lead) :]).strip(" \t\r\n:-") and not text[match.end() :].split("\n", 1)[0].strip():
+                return True
+            # Else across a line break only when the words say a number follows ("Card number:\n1234"), never "Paid by card\n1234".
+            if "\n" in lead[word.end() :] + before[len(lead) :] and not re.search(r"\b(?:no|num|number|ending|last)\b|:", word[0] + gap, re.IGNORECASE):
+                continue
+            return True
+    return False
+
+
 def clean_type(value: Any) -> str | None:
     if not isinstance(value, str):
         return None

@@ -853,3 +853,54 @@
   height: 20px;
   flex: 0 0 auto;
 }
+
+/* ---------- several mails and receipts of one purchase (Phase 22.27) ---------- */
+
+.review-purchase {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-left: var(--space-3);
+  border-left: 3px solid var(--accent);
+}
+
+.review-purchase__title {
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
+
+.review-purchase__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.review-purchase__item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.review-purchase__facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+}
+
+.review-purchase__name {
+  color: var(--text-1);
+  overflow-wrap: anywhere;
+}
+
+.review-purchase__separate {
+  min-height: 44px;
+}

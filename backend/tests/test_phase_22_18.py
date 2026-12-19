@@ -93,7 +93,8 @@ async def test_single_create_of_an_unrelated_read_stays_booked_with_evidence(cli
 
 async def test_an_exact_duplicate_is_booked_and_flagged_not_merged(client, user_auth, maker, wallet):
     one = await unl(maker, user_auth, rrn="123456789012", clock="17:02:00", time_precision="minute")
-    two = await unl(maker, user_auth, rrn="123456789012", clock="18:30:00", time_precision="minute")
+    # (a message: two mails with one reference are one purchase, and booked together, since 22.27)
+    two = await unl(maker, user_auth, rrn="123456789012", clock="18:30:00", time_precision="minute", task_type="sms")
     await create(client, user_auth, one, wallet["id"])
     resp = await create(client, user_auth, two, wallet["id"])
     assert resp["possible_duplicate"] is True and resp["transaction"] is not None

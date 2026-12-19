@@ -565,6 +565,9 @@ async def update_transaction(
 
 async def delete_transaction(session: AsyncSession, user_id: uuid.UUID, tx_id: uuid.UUID) -> None:
     """Hard delete — components, tag links and splits cascade."""
+    from app.ai import duplicates as dup, purchase  # noqa: PLC0415 - they import models this service is used beside
+
+    await dup.lock_user(session, user_id)  # it lets go of other documents: the same lock order as every Review action
     tx = await get_owned(session, user_id, tx_id)
     _refuse_system_line(tx)
     legs = (tx.source_account_id, tx.destination_account_id)
@@ -576,6 +579,7 @@ async def delete_transaction(session: AsyncSession, user_id: uuid.UUID, tx_id: u
     await trusted.revoke_for_tx(session, tx)
     if tx.status == "pending_review":
         await trusted.record_dirty(session, tx)  # a model read thrown away unseen counts as a rejection
+    await purchase.let_go(session, tx)  # the other mails and receipts of this purchase are not lost with it (22.27)
     await session.delete(tx)
     if reward_id:
         reward = await session.get(Transaction, uuid.UUID(reward_id))

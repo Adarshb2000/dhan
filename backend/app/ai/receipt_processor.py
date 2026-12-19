@@ -28,7 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.accounts import cash
 from app.ai import card_statement, deposit_advice, deposits
 from app.ai import duplicates as dup
-from app.ai import receipt_evidence
+from app.ai import purchase, receipt_evidence
 from app.ai import transaction_matcher as matcher
 from app.ai.categorizer import DEFAULT_CATEGORY_PATH, categorize_items, load_leaf_paths, store_default_category
 from app.ai.llm.base import LLMInvalidJSON, LLMProvider
@@ -911,6 +911,7 @@ async def process_receipt(
         ("card_last_four", last_four),
         ("rrn", rrn),
         ("file_sha256", sha),
+        (purchase.REFS, purchase.references(text) or None),
     ):
         if value is not None:
             result[key] = value
@@ -938,7 +939,8 @@ async def process_receipt(
     cand = receipt_evidence.candidate_from_result(
         task, result, account_id=account.id if account else None, currency=currency or "INR"
     )
-    twin = await receipt_evidence.find_twin(session, cand) if cand is not None else None
+    placed = await purchase.place(session, task, result)  # the mail that carried it, an order mail about it (Phase 22.27)
+    twin = await receipt_evidence.find_twin(session, cand, not_these=placed.mails) if cand is not None else None
     if twin is not None:
         # Possibly the same receipt as one already added: it is never matched to a bank transaction on its own, and
         # never dropped. Its own transaction waits in Review next to the other, for the user to answer.
@@ -957,6 +959,10 @@ async def process_receipt(
         )
         facts = matcher.facts_from_result(result, data.total, receipt_date, matcher.seen_day(task))
         decision = matcher.decide(facts, candidates)
+        free = any(abs(c.total_amount - data.total) < matcher.ROUNDING for c in candidates)
+        if await purchase.join_settled(session, task, result, placed, free_payment=free):
+            return task.parsed_result, confidence, None
+        decision = matcher.for_group(decision, task, placed.mates, candidates)
 
     if decision.action == "auto_merge":
         target = (await session.execute(select(Transaction).where(Transaction.id == decision.candidate.transaction_id))).scalar_one()
@@ -984,10 +990,23 @@ async def process_receipt(
         _note_why(result, decision)
         return result, float(decision.score), None
 
+    if twin is None and account is not None and cand is not None and placed.mails:
+        # It is about to be booked after all (another card, or nobody can tell which purchase): a mail of this total that already
+        # has its transaction is a possible copy again, so the owner is asked before it counts twice.
+        twin = await receipt_evidence.find_twin(session, cand, not_these=frozenset(m.id for m in placed.mates))
+        if twin is not None and twin.evidence.transaction_id is None:
+            twin = None
+        if twin is not None:
+            result["possible_duplicate_reason"], result["possible_duplicate_of"] = twin.reason, str(twin.evidence.transaction_id)
+
     # ---- new pending transaction. A possible duplicate needs no account to be recognised: it waits in Review as one
     # (the reason it names wins over "no account"), and is never matched or booked on the quiet.
     if twin is not None and (account is None or twin.evidence.transaction_id is None):
         return done("possible_duplicate", confidence)
+    if account is None and placed.ask is not None and not placed.mates and twin is None:
+        result["merge"] = matcher.same_purchase_record(data.total, receipt_date, placed.ask)
+        task.matched_transaction_id = placed.ask.id
+        return result, confidence, None
     if account is None:
         return done("no_account", confidence)
     currency = currency or account.currency
@@ -1024,6 +1043,9 @@ async def process_receipt(
     cand = receipt_evidence.candidate_from_result(task, result, account_id=account.id, currency=currency)
     if cand is not None:
         await dup.record_primary(session, tx_id, cand, twin if twin is not None and twin.evidence.transaction_id else None)
+    task.parsed_result = result
+    if twin is None and not any(m.matched_transaction_id for m in placed.mates):  # one that waits beside a payment is answered first
+        await purchase.adopt(session, task, tx, since="create")  # the mails about it are not a second purchase
     return result, confidence, tx_id
 
 

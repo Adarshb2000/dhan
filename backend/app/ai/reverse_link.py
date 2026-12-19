@@ -22,6 +22,7 @@ from sqlalchemy import Numeric, and_, cast, delete, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.accounts import numbers
+from app.ai import purchase
 from app.ai import transaction_matcher as matcher
 from app.ai.parsing import IST
 from app.models import Account, AITask, Split, Transaction, TransactionTag
@@ -50,10 +51,12 @@ def _window(day: Date) -> tuple[datetime, datetime]:
 
 
 def _is_standing(task: AITask) -> bool:
-    """It waits next to a payment that only fits if the receipt's date is wrong: the payment of its own day, when that
-    arrives, replaces it (the same shop may be paid the same amount every week)."""
+    """It waits next to a payment that only fits if the receipt's date is wrong, or one that already carries a like document
+    (Phase 22.27): the payment of its own, when that arrives, replaces it (the same shop may be paid the same amount again)."""
     merge = (task.parsed_result or {}).get("merge") or {}
-    return task.matched_transaction_id is not None and merge.get("merged") is False and merge.get("date_disagrees") is True
+    return task.matched_transaction_id is not None and merge.get("merged") is False and (
+        merge.get("date_disagrees") is True or merge.get("same_purchase") is True
+    )
 
 
 def _is_open(task: AITask) -> bool:
@@ -171,7 +174,10 @@ async def _candidates(session: AsyncSession, tx: Transaction) -> tuple[list[_Can
             and_(  # ``_is_standing``
                 AITask.matched_transaction_id.is_not(None),
                 AITask.parsed_result["merge"]["merged"].as_boolean().is_(False),
-                AITask.parsed_result["merge"]["date_disagrees"].as_boolean().is_(True),
+                or_(
+                    AITask.parsed_result["merge"]["date_disagrees"].as_boolean().is_(True),
+                    AITask.parsed_result["merge"]["same_purchase"].as_boolean().is_(True),
+                ),
             ),
         ),
         total_text.op("~")(r"^[0-9]+(\.[0-9]+)?$"),  # guards the cast below
@@ -238,8 +244,10 @@ def _flag_potential(
         parsed["merge"]["diff"], parsed["merge"]["day_gap"] = str(diff), day_gap
     if date_disagrees:
         parsed["merge"]["date_disagrees"] = True
-    if c.own is None:
-        parsed.pop("unlinked_reason", None)  # it now waits as a possible match, not as unlinked
+    if c.own is None or parsed.get("unlinked_reason") in UNLINKED_REASONS:
+        # It now waits as a possible match, not as unlinked. A receipt booked by hand keeps its old reason, which would
+        # hide this card: the purchase would then count twice with nobody asked (Phase 22.27).
+        parsed.pop("unlinked_reason", None)
     c.task.parsed_result = parsed
     c.task.matched_transaction_id = tx_id
 
@@ -265,6 +273,40 @@ async def _auto_merge(session: AsyncSession, c: _Candidate, tx: Transaction, sco
         await session.execute(delete(Transaction).where(Transaction.id == c.own.id))
         session.expunge(c.own)
     await session.flush()
+
+
+async def _one_per_purchase(
+    session: AsyncSession, tx: Transaction, here: matcher.MatchCandidate, scored: list[tuple[_Candidate, matcher.MatchDecision]]
+) -> list[tuple[_Candidate, matcher.MatchDecision]]:
+    """Waiting documents of one purchase count as one candidate (Phase 22.27): the one with the most detail, judged alone by
+    the rules above. The others only hold it back: when one of them says cash or another card, may be a copy, or is not one
+    of the candidates, the owner decides. They join it when it merges (``merge_receipt_into``)."""
+    nodes = [n for c, _ in scored if c.own is None and (n := purchase.node_of(c.task)) is not None]
+    others = await purchase.waiting_near(session, tx.user_id, nodes, skip=[tx.ai_task_id])  # never the mail this payment is booked from
+    by_id = {t.id: t for t in [*others, *(c.task for c, _ in scored if c.own is None)]}
+    out = {c.task.id: (c, d) for c, d in scored}
+    for ids in purchase.group([n for t in by_id.values() if (n := purchase.node_of(t)) is not None]).sure:
+        inside = [out[i] for i in ids if i in out]
+        if not inside:
+            continue
+        members = [by_id[i] for i in ids]
+        for c, _ in inside:
+            del out[c.task.id]
+        if any(t.type == "receipt" and not _is_open(t) for t in members):
+            continue  # one of them already waits beside a payment (or was taken off one): the purchase is the owner's to answer
+        c, d = max(inside, key=lambda p: purchase.detail(p[0].task))
+        if d.action == "auto_merge":
+            why = None
+            if c.task is not max(members, key=purchase.detail):
+                why = ("group_waits", "another document of this purchase says more about it")
+            elif any(purchase.contradicts(t, here.last_fours) for t in members):
+                why = ("other_card", "another document of this purchase shows cash or another card")
+            elif any(other.flagged for other, _ in inside):
+                why = ("possible_duplicate", "the receipt may be a copy of another")
+            if why is not None:
+                d = matcher.only_possible(d, *why)
+        out[c.task.id] = (c, d)
+    return list(out.values())
 
 
 async def link_receipts(session: AsyncSession, tx: Transaction) -> uuid.UUID | None:
@@ -302,6 +344,9 @@ async def _link(session: AsyncSession, tx: Transaction) -> uuid.UUID | None:
             continue  # no better than the payment it already waits next to
         if decision.action != "none":
             scored.append((c, decision))
+    if not scored:
+        return None
+    scored = await _one_per_purchase(session, tx, here, scored)
     if not scored:
         return None
     # A receipt dated near this payment always wins over one that only fits if its date is wrong.

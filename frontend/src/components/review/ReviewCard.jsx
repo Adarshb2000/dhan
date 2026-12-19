@@ -5,6 +5,7 @@ import { dateKey, formatDate, formatTime } from '../../utils/format.js'
 import { formatMoney } from '../../utils/money.js'
 import ReviewEditForm from './ReviewEditForm.jsx'
 import DepositReview from './DepositReview.jsx'
+import PurchaseGroup from './PurchaseGroup.jsx'
 import ReviewSource from './ReviewSource.jsx'
 
 const SOURCE_LABEL = { sms: 'SMS', email: 'Email', receipt: 'Receipt', order_mail: 'Order mail', statement: 'Statement' }
@@ -186,7 +187,7 @@ function CreateForm({ item, accounts: allAccounts, onCreate, onCancel }) {
 // onAct(fn, opts): page-level wrapper that runs the API call, removes the item
 // (optimistically when opts.optimistic, rolling back on error), refreshes the
 // badge and re-throws failures so this card can show them inline.
-export default function ReviewCard({ item, accounts, categories, tags, error: serverError, onAct, onViewReceipt, onModeChange, onDirtyChange }) {
+export default function ReviewCard({ item, accounts, categories, tags, error: serverError, onAct, onRegroup, onViewReceipt, onModeChange, onDirtyChange }) {
   const { user } = useAuth()
   const [mode, setMode] = useState(null) // 'edit' | 'create'
   useEffect(() => {
@@ -212,6 +213,21 @@ export default function ReviewCard({ item, accounts, categories, tags, error: se
     }
   }
 
+  // "One purchase" or "Separate": the server groups again, so the whole list is loaded again.
+  async function regroup(fn, message) {
+    setError('')
+    setBusy(true)
+    try {
+      await onRegroup(fn, message)
+    } catch (err) {
+      setError(err.response?.data?.detail || 'Action failed.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const asking = Boolean(item.group && !item.group.sure) // say first whether these are one purchase
+  const samePurchase = item.parsed?.merge?.why_code === 'same_purchase'
   const receiptTaskId = item.receipt_task_id
   const isReceiptCopy = item.kind === 'possible_duplicate' && item.source === 'receipt' && item.duplicate?.this?.source === 'receipt' && item.duplicate?.other?.source === 'receipt'
   // A locked investment PDF links to Portfolio; a locked receipt stays an ordinary unlinked item.
@@ -266,7 +282,11 @@ export default function ReviewCard({ item, accounts, categories, tags, error: se
 
       {item.kind === 'potential_match' && (
         <>
-          <div className="review-card__notice">This may match an existing transaction</div>
+          <div className="review-card__notice">
+            {samePurchase
+              ? 'This may be the same purchase as one already in your records: a mail or receipt like it is on that payment. If it is another purchase, leave it: its own payment will pick it up.'
+              : 'This may match an existing transaction'}
+          </div>
           <MatchGap item={item} />
           <TargetSummary tx={item.transaction} />
         </>
@@ -316,6 +336,14 @@ export default function ReviewCard({ item, accounts, categories, tags, error: se
       )}
 
       {item.kind === 'fixed_deposit' && item.deposit && <DepositReview item={item} run={run} busy={busy} />}
+
+      <PurchaseGroup
+        group={item.group}
+        currency={currency}
+        busy={busy}
+        onViewReceipt={onViewReceipt}
+        onSeparate={(m) => regroup((api) => api.separate(m.task_id), 'Separated. It has its own card now.')}
+      />
 
       {mode === 'edit' && item.kind === 'transaction' && (
         <ReviewEditForm
@@ -470,7 +498,22 @@ export default function ReviewCard({ item, accounts, categories, tags, error: se
               </button>
             </>
           )}
-          {item.kind === 'potential_match' && (
+          {asking && (
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={busy}
+              onClick={() =>
+                regroup(
+                  (api) => api.samePurchase(item.task_id, [item.task_id, ...item.group.members.map((m) => m.task_id)]),
+                  'Kept as one purchase.',
+                )
+              }
+            >
+              One purchase
+            </button>
+          )}
+          {item.kind === 'potential_match' && !asking && (
             <>
               <button
                 type="button"
@@ -478,7 +521,7 @@ export default function ReviewCard({ item, accounts, categories, tags, error: se
                 disabled={busy}
                 onClick={() => run((api) => api.merge(item.task_id), { optimistic: true, haptic: true })}
               >
-                Merge
+                {samePurchase ? 'Same purchase' : 'Merge'}
               </button>
               <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => setMode('create')}>
                 Create as new
@@ -490,12 +533,12 @@ export default function ReviewCard({ item, accounts, categories, tags, error: se
               Open Portfolio
             </Link>
           )}
-          {item.kind === 'unlinked' && !linksToPortfolio && (
+          {item.kind === 'unlinked' && !linksToPortfolio && !asking && (
             <button type="button" className="btn btn-primary" disabled={busy} onClick={() => setMode('create')}>
               {item.reason === 'possible_duplicate' ? 'Different, add it' : item.reason === 'awaiting_payment' ? 'Book it on an account…' : 'Create'}
             </button>
           )}
-          {item.kind !== 'transaction' && item.kind !== 'possible_duplicate' && item.kind !== 'possible_transfer' && item.kind !== 'fixed_deposit' && (
+          {item.kind !== 'transaction' && item.kind !== 'possible_duplicate' && item.kind !== 'possible_transfer' && item.kind !== 'fixed_deposit' && !asking && (
             <button
               type="button"
               className="btn btn-danger"

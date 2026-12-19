@@ -11,11 +11,11 @@ import uuid
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import exists, func, select
+from sqlalchemy import exists, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai import duplicates as dup
-from app.ai import receipt_evidence
+from app.ai import purchase, receipt_evidence
 from app.ai import reverse_link
 from app.ai import transaction_matcher as matcher
 from app.ai.categorizer import DEFAULT_CATEGORY_PATH
@@ -389,7 +389,11 @@ async def _merge_pair(
         raise ReviewConflict("This copy has splits; remove them first")
     if (
         await session.execute(
-            select(exists().where(AITask.matched_transaction_id == drop.id, AITask.user_id == user_id))
+            select(
+                exists().where(
+                    AITask.matched_transaction_id == drop.id, AITask.user_id == user_id, AITask.parsed_result[purchase.JOINED].is_(None)
+                )
+            )
         )
     ).scalar_one():
         raise ReviewConflict("A receipt is attached to this copy; undo that first")
@@ -453,6 +457,9 @@ async def _merge_pair(
             task.linked_transaction_id = keep.id
             dup.mark_task(task, record)
     await session.flush()
+    await session.execute(  # further evidence of this copy's purchase (Phase 22.27); its rows moved above
+        update(AITask).where(AITask.matched_transaction_id == drop.id, AITask.user_id == user_id).values(matched_transaction_id=keep.id)
+    )
     await session.delete(drop)
     await session.flush()
     return keep, undoable, ev, record
@@ -588,6 +595,8 @@ async def undo(session: AsyncSession, user_id: uuid.UUID, evidence_id: uuid.UUID
                 parsed = dict(task.parsed_result or {})
                 parsed["duplicate_undone"] = True
                 task.parsed_result = parsed
+                await session.flush()
+                await purchase.follow(session, task, restored)  # the other documents of its purchase go back with it
         task_id = ev.task_id  # read first: a rolled-back savepoint in link_receipts expires loaded objects
         # The restored debit is its own purchase again: a receipt or order mail waiting for it may link to it (22.19, 22.21).
         await session.flush()

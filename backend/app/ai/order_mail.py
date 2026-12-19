@@ -22,6 +22,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai import duplicates as dup
+from app.ai import purchase
 from app.ai import transaction_matcher as matcher
 from app.ai.parsing import IST
 from app.models import AITask, Transaction
@@ -41,6 +42,7 @@ def state_text(state: str) -> str:
         "merged": "An order mail: matched to its payment automatically",
         "possible": "An order mail: possibly the payment you made, waiting in Review for your answer",
         "dismissed": "An order mail: not matched to a payment",
+        "joined": "An order mail: the same purchase as another mail or receipt, kept with its payment",
     }.get(state, "An order mail with no card or account number. It joins its payment when the bank or wallet message arrives")
 
 
@@ -65,12 +67,14 @@ async def states(session: AsyncSession, user_id: uuid.UUID, tasks: list[AITask])
         select(
             AITask.id, AITask.matched_transaction_id, AITask.parsed_result["dismissed"].astext,
             AITask.parsed_result["merge"]["merged"].astext,
-            AITask.parsed_result["unlinked_reason"].astext,
+            AITask.parsed_result["unlinked_reason"].astext, AITask.parsed_result[purchase.JOINED]["to"].astext,
         ).where(AITask.user_id == user_id, AITask.type == "receipt", AITask.id.in_(list(wanted)))
     )
-    for child_id, matched, dismissed, merged, reason in rows:
+    for child_id, matched, dismissed, merged, reason, joined in rows:
         if dismissed == "true":
             state = "dismissed"
+        elif joined is not None:
+            state = "joined"
         elif matched is not None and merged == "true":
             state = "merged"
         elif matched is not None and reason is None:  # an undone merge keeps its transaction but waits again
@@ -129,10 +133,15 @@ def _printed_time(moment: datetime, precision: str) -> str | None:
 async def file(
     session: AsyncSession, task: AITask, result: dict, *, store: str, amount: Decimal, currency: str, moment: datetime,
     precision: str, rrn: str | None, category_path: str, category_id: uuid.UUID, category_source: str, confidence: float,
-) -> dict:
+    shop_known: bool = True, doubted_number: str | None = None,
+) -> dict | None:
     """File the order mail's child receipt and match it. Returns the fields to add to the mail's own result:
     ``receipt_task_ids``, ``order_receipt_id`` and ``order_state`` (merged | possible | waiting). Flushes only. The caller
-    holds the user's duplicate lock and a savepoint."""
+    holds the user's duplicate lock and a savepoint.
+
+    ``doubted_number``: an old read gave a card number no account has, and its text is sealed, so nobody can check that the
+    mail printed it (22.27). Such a mail is only ever offered beside a payment of the same amount at the same shop. With none
+    it is not filed (None): it keeps waiting for an account, as a real card's mail must."""
     if task.status != "completed":  # a re-check from Review holds the user's lock already
         await dup.lock_task(session, task)
     day = moment.astimezone(IST).date()
@@ -152,9 +161,17 @@ async def file(
         child_result["printed_time"] = printed
     if rrn:
         child_result["rrn"] = rrn
-    for key in ("sender_group", "verified_sender"):
+    for key in ("sender_group", "verified_sender", purchase.REFS, purchase.APART, purchase.TOKEN):
         if result.get(key):
             child_result[key] = result[key]
+    if not shop_known:
+        child_result["shop_unknown"] = True  # ``store`` is the mail's subject: it names no shop
+    candidates = await matcher.find_candidates(session, task.user_id, amount, day, currency=currency)
+    if doubted_number is not None:
+        child_result["card_last_four"] = doubted_number
+        candidates = [c for c in candidates if abs(c.total_amount - amount) < matcher.ROUNDING and shop_known and matcher.same_shop(store, c.name)]
+        if not candidates:
+            return None
 
     child = AITask(
         id=uuid.uuid4(), user_id=task.user_id, type="receipt", status="completed", model="text", priority=task.priority,
@@ -164,8 +181,19 @@ async def file(
     session.add(child)
     await session.flush()
 
-    candidates = await matcher.find_candidates(session, task.user_id, amount, day, currency=currency)
+    placed = await purchase.place(session, child, child_result)
+    free = any(abs(c.total_amount - amount) < matcher.ROUNDING for c in candidates)
+    if doubted_number is None and await purchase.join_settled(session, child, child_result, placed, free_payment=free):
+        return {"receipt_task_ids": [str(child.id)], CHILD: str(child.id), "order_state": "joined"}
     decision = matcher.decide(matcher.facts_from_result(child_result, amount, day), candidates)
+    decision = matcher.for_group(decision, child, placed.mates, candidates)
+    if doubted_number is not None and decision.action == "auto_merge":
+        decision = matcher.only_possible(decision, "other_card", "the card number read from the mail is not one of yours")
+    if decision.action == "none" and placed.ask is not None and not placed.mates and not free:
+        child_result["merge"] = matcher.same_purchase_record(amount, day, placed.ask)
+        child.parsed_result, child.matched_transaction_id = dict(child_result), placed.ask.id
+        await session.flush()
+        return {"receipt_task_ids": [str(child.id)], CHILD: str(child.id), "order_state": "possible"}
     state = "waiting"
     if decision.action == "auto_merge":
         target = (await session.execute(select(Transaction).where(Transaction.id == decision.candidate.transaction_id))).scalar_one()

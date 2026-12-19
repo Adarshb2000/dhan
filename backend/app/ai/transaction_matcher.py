@@ -303,6 +303,41 @@ def potential_record(decision: MatchDecision) -> dict:
     }
 
 
+def only_possible(decision: MatchDecision, code: str, why: str) -> MatchDecision:
+    """The same match, left for the owner."""
+    return MatchDecision(
+        "potential", decision.candidate, SCORE_POTENTIAL, decision.tied_ids, code=code, why=why, diff=decision.diff,
+        day_gap=decision.day_gap, date_disagrees=decision.date_disagrees,
+    )
+
+
+def for_group(decision: MatchDecision, task: AITask, mates: list[AITask], candidates: list[MatchCandidate]) -> MatchDecision:
+    """``task`` was just read and other waiting documents are the same purchase (Phase 22.27). The one with the most detail
+    speaks for them: any other is at most a possible match. Nor does it merge on its own when another one says cash or
+    another card, waits beside a payment, or was taken off one."""
+    from app.ai import purchase  # noqa: PLC0415 - it imports this module
+
+    if mates and decision.action == "auto_merge":
+        if any(purchase.detail(m) > purchase.detail(task) for m in mates):
+            return only_possible(decision, "group_waits", "another document of this purchase says more about it")
+        chosen = next((c for c in candidates if c.transaction_id == decision.candidate.transaction_id), decision.candidate)
+        if any(purchase.contradicts(m, chosen.last_fours) for m in mates):
+            return only_possible(decision, "other_card", "another document of this purchase shows cash or another card")
+        if any("merge" in (m.parsed_result or {}) or (m.parsed_result or {}).get("possible_duplicate_reason") for m in mates):
+            return only_possible(decision, "group_waits", "another document of this purchase waits for your answer")
+    return decision
+
+
+def same_purchase_record(total: Decimal, day: Date, target: Transaction) -> dict:
+    """``parsed_result["merge"]`` of a document that may be about a purchase whose payment already carries another one. The
+    payment of its own, when it arrives, replaces it (``reverse_link._is_standing``)."""
+    return {
+        "merged": False, "score": str(SCORE_POTENTIAL), "tie": False, "candidate_ids": [], "has_splits": False,
+        "why_code": "same_purchase", "why": "a mail or receipt like this one is already on that payment", "same_purchase": True,
+        "diff": str(_q(Decimal(target.total_amount)) - _q(total)), "day_gap": (_utc_date(target.date) - day).days,
+    }
+
+
 async def bank_references(session: AsyncSession, tx_ids: list[uuid.UUID]) -> dict[uuid.UUID, frozenset[str]]:
     """The UPI references the bank evidence of each transaction carries (never a receipt's own)."""
     if not tx_ids:
@@ -445,8 +480,10 @@ async def merge_receipt_into(
     and sets ``task.matched_transaction_id``. ``fallback_category_id`` (default: the
     user's expenses/miscellaneous/other leaf) holds the balancing component. Raises MergeConflict if the target
     has splits, is not a live expense of the task's user, or already carries a
-    receipt.
+    receipt. The other waiting documents of the same purchase (Phase 22.27) join as further evidence.
     """
+    from app.ai import purchase  # noqa: PLC0415 - it imports this module
+
     await session.refresh(target, with_for_update=True)
     if target.user_id != task.user_id or target.type != "expense" or target.status == "discarded":
         raise MergeConflict("Target is not a mergeable expense")
@@ -566,6 +603,7 @@ async def merge_receipt_into(
     await session.flush()
     # The receipt is evidence of the bank transaction now (its own transaction's evidence moves here too).
     await receipt_evidence.attach_to_bank(session, task, target)
+    await purchase.adopt(session, task, target, since="merge")
     return record
 
 
@@ -730,6 +768,9 @@ async def unmerge_receipt(session: AsyncSession, task: AITask) -> Transaction:
     if record.get("reverse") and record.get("own_snapshot"):
         restored = await _restore_own_transaction(session, task, record["own_snapshot"])
     await receipt_evidence.detach_from_bank(session, task, target.id, restored)
+    from app.ai import purchase  # noqa: PLC0415 - it imports this module
+
+    await purchase.release(session, task, restored)
     if restored is not None:
         # A true undo: the receipt is its own pending/confirmed transaction again, with no match.
         parsed.pop("merge", None)

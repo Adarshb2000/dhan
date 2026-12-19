@@ -53,7 +53,8 @@ async def order_mail(
     token = f"ORD{next(_N):06d}"
     raw = {
         "from": sender, "subject": "Your order", "attachments": [], "received_at": at,
-        "body": f"Your {merchant} order {token} is confirmed. Bill total Rs {amount}",
+        "body": f"Your {merchant} order {token} is confirmed. Bill total Rs {amount}"
+        + (f". Card XX{over['last_four_digits']}" if over.get("last_four_digits") else ""),  # a number counts when printed (22.27)
     }
     if dkim:
         raw.update(dkim_aligned=True, dkim_d=sender.split("@")[-1].rstrip(">"))

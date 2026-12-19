@@ -186,9 +186,10 @@ async def _task_twins(session: AsyncSession, c: dup.Candidate, day: Date) -> lis
     )
 
 
-async def find_twin(session: AsyncSession, c: dup.Candidate) -> dup.Hit | None:
+async def find_twin(session: AsyncSession, c: dup.Candidate, *, not_these: frozenset[uuid.UUID] = frozenset()) -> dup.Hit | None:
     """An earlier receipt this one might be the same as: the same file, else the same total on the same Indian day.
-    Only a possible duplicate, never merged by itself. Reads only; the caller holds the user's duplicate lock."""
+    Only a possible duplicate, never merged by itself. Reads only; the caller holds the user's duplicate lock.
+    ``not_these``: the mails about this very purchase (Phase 22.27); an invoice is no copy of the mail that carried it."""
     day = c.occurred_at.astimezone(IST).date()
     start = datetime.combine(day, Time.min, tzinfo=IST)
     end = start + timedelta(days=1)
@@ -210,9 +211,10 @@ async def find_twin(session: AsyncSession, c: dup.Candidate) -> dup.Hit | None:
             .order_by(TransactionEvidence.created_at, TransactionEvidence.id)
         )
     ).scalars().all()
+    rows = [e for e in rows if e.task_id not in not_these]
     same_file = [e for e in rows if c.file_sha256 and e.file_sha256 == c.file_sha256]
     if not same_file:
-        waiting = await _task_twins(session, c, day)
+        waiting = [t for t in await _task_twins(session, c, day) if t.id not in not_these]
         file_twins = [t for t in waiting if c.file_sha256 and (t.parsed_result or {}).get("file_sha256") == c.file_sha256]
         if file_twins:
             return _task_hit(file_twins[0], "same_file", SAME_FILE_REASON)

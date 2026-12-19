@@ -38,16 +38,17 @@ from app.ai import card_statement, debit_notice, deposit_advice, reward_credit, 
 from app.ai import deposits
 from app.ai import duplicates as dup
 from app.ai import order_mail
+from app.ai import purchase
 from app.ai import reverse_link
 from app.ai import transfers
-from app.ai.parsing import ParsedTxn, day_stamp, resolve_when
+from app.ai.parsing import ParsedTxn, day_stamp, llm_confidence, number_printed, resolve_when
 from app.ai.receipt_processor import StageDone, detect_file_type, password_candidates, process_receipt
 from app.ai.schemas import EmailIn, SmsIn
 from app.ai.sms_parser import parse_sms, regex_parse
 from app.config import settings
 from app.investments import service as inv_service
 from app.investments import contract_note, statement_parser, trades
-from app.models import Account, AITask, Category, HoldingImport, Receipt, User
+from app.models import Account, AITask, Category, HoldingImport, Receipt, Transaction, User
 from app.secrets import crypto as secrets_crypto
 from app.secrets import service as secrets_service
 from app.timeutil import IST
@@ -993,8 +994,14 @@ async def _process_message(
             dup.sms_hash(payload["sender"], payload["body"]) if task.type == "sms"
             else dup.mail_hash(payload.get("subject", ""), strip_html(payload.get("body", "")))
         ),
+        text=_text_of(task, payload),
     )
     return await _book_read(session, task, llm, parsed, origin, sender_payload=payload)
+
+
+def _text_of(task: AITask, payload: dict) -> str:
+    body = str(payload.get("body") or "")
+    return body if task.type == "sms" else f"{payload.get('subject') or ''}\n{strip_html(body)}"
 
 
 @dataclass
@@ -1008,16 +1015,18 @@ class _Origin:
     fallback_description: str
     raw_description: str
     content_hash: str | None
+    text: str | None = None  # the message's own text, when it is at hand: does it print the number the model read?
 
 
 async def _file_order_mail(
     session: AsyncSession, task: AITask, llm: LLMProvider | None, parsed: ParsedTxn, origin: "_Origin", result: dict,
     confidence: float, amount: Decimal, *, stored: dict | None, received_at: datetime, received_source: str, body_source: str,
-    raw_description: str, fallback_description: str,
+    raw_description: str, fallback_description: str, doubted_number: str | None = None,
 ) -> tuple[dict, float, None] | None:
     """An order mail (a debit that names no number and found no account) is filed as a receipt-like child task and matched
     with the 22.19 rules (``app.ai.order_mail``). The mail itself ends as ``receipts`` work: no transaction, no Review item
-    of its own. None when it cannot be filed (the caller keeps the old ``no_account_match``)."""
+    of its own. None when it cannot be filed (the caller keeps the old ``no_account_match``). ``doubted_number``: see
+    ``order_mail.file``."""
     user = (await session.execute(select(User).where(User.id == task.user_id))).scalar_one()
     currency = parsed.currency or user.default_currency
     moment = resolve_when(
@@ -1041,7 +1050,10 @@ async def _file_order_mail(
     filed = await order_mail.file(
         session, task, result, store=store, amount=amount, currency=currency, moment=moment[0], precision=moment[1],
         rrn=parsed.rrn, category_path=path, category_id=category_id, category_source=source, confidence=confidence,
+        shop_known=bool(parsed.merchant), doubted_number=doubted_number,
     )
+    if filed is None:
+        return None
     result.update(filed)
     result["occurred_at"] = moment[0].isoformat()
     result["time_precision"], result["time_source"] = moment[1], moment[2]
@@ -1063,7 +1075,7 @@ async def _book_read(
     confidence = parsed.confidence
     model_says_no = parsed.is_transaction is False
     if rematch:
-        for key in ("sender", "sender_group"):
+        for key in ("sender", "sender_group", purchase.REFS, purchase.APART, purchase.TOKEN):
             if stored.get(key):
                 result[key] = stored[key]
         sender = trusted.Sender(**stored["sender"]) if stored.get("sender") else None
@@ -1075,6 +1087,9 @@ async def _book_read(
         group = trusted.group_sender_of(task.type, sender_payload or {})  # who it came from, for a link as well as for Review
         if group is not None and parsed.source == "llm":
             result["sender_group"] = group.as_dict()  # keyed hash, label and the part before the "@"; Review groups model reads by it
+        if task.type == "email" and parsed.source == "llm" and (refs := purchase.references(origin.text)):
+            result[purchase.REFS] = refs  # order and invoice numbers: they tell one purchase from another (22.27)
+    number_read = bool(parsed.last_four)  # what the model said, even when the text does not bear it out below
 
     def unlinked(reason: str) -> tuple[dict, float, None]:
         if not rematch and model_says_no and reason in ("missing_amount", "no_account_match", "ambiguous_account_match"):
@@ -1082,7 +1097,7 @@ async def _book_read(
             # text does not say money moved against a card or account (an amount, a word like "spent" AND a
             # last four digits). A promo ("Rs 500 cashback credited") has no card reference. Such a message goes to
             # Review with its real reason, so the user decides; the model's doubt is recorded.
-            if not (moved_money(raw_description) and parsed.last_four):
+            if not (moved_money(raw_description) and number_read):
                 _dismiss(result, "not_transaction")
                 return result, confidence, None
         if model_says_no:
@@ -1121,9 +1136,20 @@ async def _book_read(
         verified = trusted.sender_in({"sender": stored.get("verified_sender")})
     else:
         verified = trusted.sender_of(task.type, sender_payload or {})
+    account, reason = await _match_account(session, task.user_id, parsed.last_four)
+    doubted_number = None
+    if account is None and reason == "no_account_match" and parsed.last_four and parsed.source == "llm" and not (stored or {}).get("number_printed"):
+        # The model returns four digits of an order or invoice number when a mail names no card (22.27). A number no account
+        # has counts only when the text prints it as a card or account number.
+        if origin.text is None:
+            doubted_number = parsed.last_four  # an old read whose text is sealed: nobody can tell any more
+        elif number_printed(origin.text, parsed.last_four):
+            result["number_printed"] = True
+        else:
+            parsed.last_four = result["last_four"] = None
+            confidence = parsed.confidence = result["confidence"] = llm_confidence(parsed)
     if verified is not None and not parsed.last_four:
         result["verified_sender"] = verified.as_dict()
-    account, reason = await _match_account(session, task.user_id, parsed.last_four)
     via_link = False
     if account is None and not parsed.last_four:  # a number always wins; a link is for a read that has none
         # A live mail needs its DKIM proof; an imported one (the owner's own mailbox export) is looked up by its From (22.21).
@@ -1136,17 +1162,24 @@ async def _book_read(
     if account is None:
         reward_read = bool(result.get(reward_credit.FLAG))
         if order_mail.is_order_read(
-            task_type=task.type, direction=parsed.type, last_four=parsed.last_four, reason=reason, model_says_no=model_says_no,
+            task_type=task.type, direction=parsed.type, last_four=None if doubted_number else parsed.last_four, reason=reason, model_says_no=model_says_no,
             reward=reward_read, has_receipt_attachment=parsed.has_receipt_attachment,
         ):
             # An order mail names no account: it is the story of a payment some bank or wallet message reports (22.21).
             filed = await _file_order_mail(
                 session, task, llm, parsed, origin, result, confidence, amount, stored=stored, received_at=received_at,
                 received_source=received_source, body_source=body_source, raw_description=raw_description,
-                fallback_description=fallback_description,
+                fallback_description=fallback_description, doubted_number=doubted_number,
             )
             if filed is not None:
                 return filed
+        if task.type == "email" and parsed.type == "debit" and not model_says_no and not reward_read:
+            # The mail that carried an invoice, or one that names an unknown card: the purchase may have its payment already.
+            if task.status != "completed":
+                await dup.lock_task(session, task)
+            waits = {**(stored or {}), **result, "unlinked_reason": reason}
+            if await purchase.join_settled(session, task, waits, await purchase.place(session, task, waits), free_payment=True):
+                return dict(task.parsed_result), confidence, None
         return unlinked(reason)
     currency = parsed.currency or account.currency
     if currency != account.currency:
@@ -1433,6 +1466,16 @@ def candidate_from_stored(
     )
 
 
+def _kept_text(task: AITask) -> str | None:
+    """The message's text while its input is still stored in the clear; None for sealed mail."""
+    if not task.raw_input or is_mail_origin(task):
+        return None
+    try:
+        return _text_of(task, load_raw_input(task.raw_input))
+    except (TypeError, ValueError):
+        return None
+
+
 async def rematch_task(session: AsyncSession, task: AITask) -> tuple[dict, uuid.UUID | None] | str | None:
     """Book a completed SMS/email that waits in Review without an account, from its stored fields (no message text,
     no model). The same steps as a fresh read run (``_book_read``): account resolution, currency, duplicates,
@@ -1451,11 +1494,12 @@ async def rematch_task(session: AsyncSession, task: AITask) -> tuple[dict, uuid.
         subject=None, received_at=received_at, received_source=received_source,
         body_source="sms_body" if task.type == "sms" else "mail_body",
         fallback_description="SMS" if task.type == "sms" else "Email",
-        raw_description=parsed.merchant or "", content_hash=None,
+        raw_description=parsed.merchant or "", content_hash=None, text=_kept_text(task),
     )
     result, _confidence, linked = await _book_read(session, task, None, parsed, origin, stored=stored)
-    if linked is None and result.get(order_mail.CHILD):
-        # An order mail (22.21): no transaction, filed as a receipt that matched, waits as a possible match or waits for its payment.
+    if linked is None and (result.get(order_mail.CHILD) or result.get(purchase.JOINED)):
+        # An order mail (22.21): no transaction, filed as a receipt that matched, waits as a possible match or waits for its
+        # payment. Or (22.27) more evidence of a purchase that already has its transaction.
         merged = {k: v for k, v in stored.items() if k not in ("unlinked_reason", "model_said_not_transaction")}
         merged.update(result)
         return merged, None
@@ -1463,4 +1507,7 @@ async def rematch_task(session: AsyncSession, task: AITask) -> tuple[dict, uuid.
         return result.get("unlinked_reason") or "not_transaction"
     merged = {k: v for k, v in stored.items() if k not in ("unlinked_reason", "model_said_not_transaction")}
     merged.update(result)
+    if parsed.type == "debit" and (tx := await session.get(Transaction, linked)) is not None and tx.ai_task_id == task.id:
+        # Another waiting mail about this purchase must not be booked next to it. Its receipts were compared as it booked.
+        await purchase.adopt(session, task, tx, since="create", types=("email",))
     return merged, linked

@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.accounts import numbers
 from app.ai import card_statement, debit_notice, deposit_advice, order_mail, reward_credit
 from app.ai import duplicates as dup
-from app.ai import pipeline, receipt_evidence, receipt_processor, service
+from app.ai import pipeline, purchase, receipt_evidence, receipt_processor, service
 from app.ai import transaction_matcher as matcher
 from app.ai.wake_retry import is_local_server
 from app.config import settings
@@ -202,6 +202,8 @@ def outcome_reason(
         if parsed.get("dismissed_by") == "auto":
             return "The model judged it not a transaction"
         return "Dismissed in Review"  # a row from before who/why was recorded
+    if parsed.get(purchase.JOINED):
+        return purchase.JOINED_TEXT
     last_four = parsed.get("last_four")
     reason = parsed.get("unlinked_reason")
     if outcome == "review" and reason == "possible_duplicate":
@@ -744,7 +746,7 @@ async def _outcome_of(session: AsyncSession, user_id: uuid.UUID, task: AITask) -
     return (await decorate(session, user_id, [task]))[0]["outcome"]
 
 
-_DISMISS_KEYS = ("dismissed", "dismissed_at", "dismissed_by", "dismiss_reason")
+_DISMISS_KEYS = ("dismissed", "dismissed_at", "dismissed_by", "dismiss_reason", "dismissed_with")
 
 
 async def send_to_review(session: AsyncSession, user_id: uuid.UUID, task_id: uuid.UUID, *, commit: bool = True) -> dict:
@@ -762,6 +764,13 @@ async def send_to_review(session: AsyncSession, user_id: uuid.UUID, task_id: uui
         if why is not None:
             parsed["unlinked_reason"] = why
     task.parsed_result = parsed
+    # The other documents of its purchase that were dismissed with it come back too (Phase 22.27).
+    for other in (
+        await session.execute(
+            select(AITask).where(AITask.user_id == user_id, AITask.parsed_result["dismissed_with"].astext == str(task.id)).with_for_update()
+        )
+    ).scalars():
+        other.parsed_result = {k: v for k, v in (other.parsed_result or {}).items() if k not in _DISMISS_KEYS}
     if commit:
         await session.commit()
     else:
@@ -978,6 +987,7 @@ async def recheck_review(session: AsyncSession, user_id: uuid.UUID, last_fours: 
             booked += await _recheck_batch(session, user_id, ids[at : at + RECHECK_BATCH], eligible)
         if last_fours is None:
             booked += await _recheck_order_reads(session, user_id, order_read)
+            booked += await _recheck_purchases(session, user_id)
             booked += await _recheck_receipts(session, user_id)
         return booked
     except Exception:  # noqa: BLE001 - a recheck is a convenience
@@ -1014,6 +1024,69 @@ async def _recheck_order_reads(session: AsyncSession, user_id: uuid.UUID, order_
         after = (rows[-1][1], rows[-1][0])
         booked += await _recheck_batch(session, user_id, [r[0] for r in rows], eligible)
     return booked
+
+
+async def _recheck_purchases(session: AsyncSession, user_id: uuid.UUID) -> int:
+    """Waiting documents are compared with each other again (Phase 22.27), newest RECEIPT_RECHECK_CAP: the order and invoice
+    numbers of receipts read before they were kept; a receipt held back as a copy of a mail about the same purchase is none;
+    one whose purchase already has its transaction joins it; and a tie between documents of one purchase is no tie. No
+    transaction is made or changed here."""
+    found = 0
+    try:
+        await dup.lock_user(session, user_id)
+        tasks = (
+            await session.execute(
+                select(AITask).where(*purchase.waiting_where(user_id)).order_by(AITask.created_at.desc(), AITask.id).limit(RECEIPT_RECHECK_CAP)
+                .with_for_update(skip_locked=True).execution_options(populate_existing=True)
+            )
+        ).scalars().all()
+        ids = [t.id for t in tasks if t.type == "receipt" and purchase.REFS not in (t.parsed_result or {})]
+        for task_id, text in (await session.execute(select(Receipt.ai_task_id, Receipt.ocr_text).where(Receipt.ai_task_id.in_(ids)))).all() if ids else []:
+            task = next(t for t in tasks if t.id == task_id)
+            if refs := purchase.references(text):
+                task.parsed_result = {**(task.parsed_result or {}), purchase.REFS: refs}
+        await session.flush()
+        for task in tasks:
+            parsed = task.parsed_result or {}
+            if parsed.get(purchase.JOINED) or task.matched_transaction_id is not None or "merge" in parsed or purchase.node_of(task) is None:
+                continue
+            placed = await purchase.place(session, task, parsed)
+            twin_id = parsed.get("possible_duplicate_task")
+            if not twin_id and parsed.get("possible_duplicate_of") and placed.transaction is not None:
+                twin_id = str(placed.leader.id) if parsed["possible_duplicate_of"] == str(placed.transaction.id) else None
+            if parsed.get("unlinked_reason") == "possible_duplicate" and twin_id in {str(i) for i in placed.mails}:
+                drop = ("possible_duplicate_reason", "possible_duplicate_of", "possible_duplicate_task")
+                task.parsed_result = parsed = {**{k: v for k, v in parsed.items() if k not in drop}, "unlinked_reason": "no_account"}
+            if parsed.get("possible_duplicate_reason"):
+                continue
+            node = purchase.node_of(task)
+            candidates = [] if node.day is None else await matcher.find_candidates(session, user_id, node.total, node.day, currency=node.currency)
+            free = any(abs(c.total_amount - node.total) < matcher.ROUNDING for c in candidates)
+            found += await purchase.join_settled(session, task, parsed, placed, free_payment=free)
+        waiting = [t for t in tasks if t.matched_transaction_id is not None and not (t.parsed_result or {}).get(purchase.JOINED)]
+        for ids in purchase.group([n for t in waiting if (n := purchase.node_of(t)) is not None]).sure:
+            await untie(session, [t for t in waiting if t.id in ids])
+        await session.commit()
+    except BaseException:
+        await session.rollback()
+        raise
+    return found
+
+
+async def untie(session: AsyncSession, tasks: list[AITask]) -> None:
+    """Possible matches of one purchase that tied with each other, and with nothing else, fit their payment alone."""
+    targets = {t.matched_transaction_id for t in tasks}
+    if len(targets) != 1 or None in targets:
+        return
+    rivals = (
+        await session.execute(
+            select(AITask.id).where(
+                AITask.matched_transaction_id.in_(targets), AITask.parsed_result["dismissed"].as_boolean().is_not(True),
+                AITask.parsed_result[purchase.JOINED].is_(None),
+            )
+        )
+    ).scalars()
+    purchase.untie(tasks, set(rivals))
 
 
 async def _recheck_receipts(session: AsyncSession, user_id: uuid.UUID) -> int:
@@ -1083,6 +1156,8 @@ async def _recheck_batch(session: AsyncSession, user_id: uuid.UUID, ids: list[uu
             )
         ).scalars().all()
         for task in tasks:
+            if (task.parsed_result or {}).get(purchase.JOINED):
+                continue  # it joined one booked a moment ago: the same purchase (Phase 22.27)
             try:
                 async with session.begin_nested():  # one item failing never loses the others
                     outcome = await service.rematch_task(session, task)
@@ -1185,6 +1260,8 @@ async def _release_orders(session: AsyncSession, user_id: uuid.UUID, ids: list[u
             )
         ).scalars().all()
         for child in children:
+            if child.matched_transaction_id is not None or child.linked_transaction_id is not None:
+                continue  # it joined, or fits, the payment just booked from another mail of this sender
             try:
                 async with session.begin_nested():
                     parent_id = uuid.UUID(str((child.parsed_result or {}).get("parent_task_id")))

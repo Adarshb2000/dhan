@@ -45,6 +45,15 @@ export async function dismissTask(taskId) {
   return data
 }
 
+// Phase 22.27: several mails and receipts of one purchase. The ids are every document the card listed (409 if that changed).
+export async function samePurchase(taskId, taskIds) {
+  await api.post(`/review/tasks/${taskId}/same-purchase`, { task_ids: taskIds })
+}
+
+export async function separateTask(taskId) {
+  await api.post(`/review/tasks/${taskId}/separate`)
+}
+
 export async function createFromTask(taskId, accountId, overrides) {
   const body = { account_id: accountId }
   if (overrides && Object.keys(overrides).length) body.overrides = overrides

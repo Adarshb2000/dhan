@@ -16,6 +16,7 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 from sqlalchemy import DateTime, and_, case, cast, delete, exists, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from app.accounts import cash
 from app.ai import transaction_matcher as matcher
@@ -23,6 +24,7 @@ from app.ai.parsing import LLM_MAX_CONFIDENCE, day_stamp
 from app.ai import sender_links
 from app.ai.service import _default_category_id, candidate_from_stored
 from app.ai import duplicates as dup
+from app.ai import purchase
 from app.ai import reverse_link
 from app.ai import transfers as ai_transfers
 from app.categories.kinds import category_kind
@@ -124,7 +126,7 @@ def _classify(task: AITask) -> str | None:
     if task.status != "completed":
         return None
     parsed = task.parsed_result or {}
-    if parsed.get("dismissed") is True or (task.linked_transaction_id is not None and not _reverse_potential(task)):
+    if parsed.get("dismissed") is True or parsed.get(purchase.JOINED) or (task.linked_transaction_id is not None and not _reverse_potential(task)):
         return None
     merge = parsed.get("merge") or {}
     if _reason(task):
@@ -163,6 +165,8 @@ def task_outcome(task: AITask, *, needs_password: bool = False, tx_confirmed: bo
         return "transaction" if tx_confirmed else "review"
     if task.type == "email" and (task.parsed_result or {}).get("receipt_task_ids"):
         return "receipts"
+    if (task.parsed_result or {}).get(purchase.JOINED):  # further evidence of a purchase on another document's transaction
+        return "merged"
     kind = _classify(task)
     if kind == "merged":
         return "merged"
@@ -386,12 +390,38 @@ async def _statement_labels(session: AsyncSession, user_id: uuid.UUID, import_id
     return {i: f"{bank or name} statement" for i, bank, name in rows}
 
 
+def _counted(task: AITask) -> bool:
+    """It needs the owner: an order mail that waits for its payment does not yet (22.21)."""
+    return (task.parsed_result or {}).get("unlinked_reason") != AWAITING_PAYMENT
+
+
+def _group_out(card: purchase.Card | None, origins: dict) -> schemas.PurchaseGroup | None:
+    if card is None:
+        return None
+    members = []
+    for t in card.others:
+        f = _parsed_fields(t)
+        order_mail = bool((t.parsed_result or {}).get("order_mail"))
+        members.append(
+            schemas.PurchaseMember(
+                task_id=t.id, source="order_mail" if order_mail else t.type, description=f["description"], amount=_tidy_amount(f["amount"]),
+                currency=f["currency"], date=f["date"], receipt_task_id=t.id if t.type == "receipt" and not order_mail else None,
+                origin=origins.get(t.id),
+            )
+        )
+    return schemas.PurchaseGroup(sure=card.sure, members=members)
+
+
 async def list_pending(session: AsyncSession, user_id: uuid.UUID) -> list[schemas.ReviewItem]:
     txs = (
         await session.execute(select(Transaction).where(*_pending_tx_where(user_id)).order_by(Transaction.created_at.desc()))
     ).scalars().all()
     potentials = (await session.execute(select(AITask).where(*_potential_where(user_id)))).scalars().all()
     unlinked = (await session.execute(select(AITask).where(*_unlinked_where(user_id)))).scalars().all()
+
+    # Several documents of one purchase are one card (Phase 22.27): the others are listed on it, not beside it.
+    groups = {c.leader.id: c for c in purchase.cards([*potentials, *unlinked], _counted)}
+    behind = {t.id for c in groups.values() for t in c.others}
 
     matched_ids = [t.matched_transaction_id for t in potentials]
     matched = (
@@ -491,6 +521,8 @@ async def list_pending(session: AsyncSession, user_id: uuid.UUID) -> list[schema
         )
     for kind, tasks in (("potential_match", potentials), ("unlinked", unlinked)):
         for task in tasks:
+            if task.id in behind:
+                continue
             f = _parsed_fields(task)
             reason = _reason(task)
             when = task.processed_at or task.created_at
@@ -523,6 +555,7 @@ async def list_pending(session: AsyncSession, user_id: uuid.UUID) -> list[schema
                         date_note=_date_note(task),
                         transaction=summaries.get(task.matched_transaction_id) if kind == "potential_match" else None,
                         origin=origins[task.id],
+                        group=_group_out(groups.get(task.id), origins),
                     ),
                 )
             )
@@ -626,6 +659,15 @@ async def count_pending(session: AsyncSession, user_id: uuid.UUID) -> int:
         (AITask, [*_unlinked_where(user_id), AITask.parsed_result["unlinked_reason"].astext.is_distinct_from(AWAITING_PAYMENT)]),
     ):
         total += (await session.execute(select(func.count()).select_from(model).where(*where))).scalar_one()
+    # Several documents of one purchase are one card (Phase 22.27).
+    waiting = (
+        await session.execute(
+            select(AITask).where(or_(and_(*_potential_where(user_id)), and_(*_unlinked_where(user_id))))
+            .options(load_only(AITask.type, AITask.parsed_result, AITask.created_at, AITask.mail_import_id, AITask.linked_transaction_id, AITask.matched_transaction_id))
+        )
+    ).scalars().all()
+    for card in purchase.cards(waiting, _counted):
+        total -= max(sum(_counted(t) for t in (card.leader, *card.others)) - 1, 0)
     from app.review import transfers as review_transfers  # noqa: PLC0415 - it imports this module
 
     from app.deposits import service as deposits_service  # noqa: PLC0415
@@ -658,6 +700,10 @@ async def list_auto_merged(session: AsyncSession, user_id: uuid.UUID, days: int)
     )
     summaries = await _summaries(session, targets)
     origins = await sources.resolve(session, user_id, [sources.Ref(t.id, t.id) for t in tasks])
+    joined: dict[str, int] = {}
+    for f in await purchase.followers(session, list(tasks)):
+        to = f.parsed_result[purchase.JOINED]["to"]
+        joined[to] = joined.get(to, 0) + 1
     out = []
     for task in tasks:
         parsed = task.parsed_result or {}
@@ -673,6 +719,7 @@ async def list_auto_merged(session: AsyncSession, user_id: uuid.UUID, days: int)
                 },
                 transaction=summaries.get(task.matched_transaction_id),
                 origin=origins[task.id],
+                joined=joined.get(str(task.id), 0),
             )
         )
     return out
@@ -1189,6 +1236,20 @@ async def merge_task(
             if own is None or own.id == target.id:
                 raise ReviewConflict("The receipt's own transaction is missing")
         items = None
+        if (task.parsed_result["merge"]).get("same_purchase") and own is None:
+            # The payment already carries a document of this purchase (Phase 22.27): the owner says this one belongs there too.
+            carrier = await _carrier_of(session, target)
+            if carrier is not None:
+                mates = await purchase.mates_of(session, task, lock=True)
+                await purchase.join(session, carrier, target, [task, *mates], since="merge" if carrier.linked_transaction_id is None else "create")
+                if commit:
+                    await session.commit()
+                return schemas.ActionResult(task_id=task_id, transaction=await _summary_of(session, target))
+        if own is None:
+            # The document with the most detail brings its items, whichever one of its purchase waited beside the payment.
+            best = max([task, *(t for t in await purchase.mates_of(session, task, lock=True) if t.type == "receipt")], key=purchase.detail)
+            if best is not task:
+                items = (best.parsed_result or {}).get("items") or None
         if own is not None:
             if (await session.execute(select(exists().where(Split.transaction_id == own.id)))).scalar_one():
                 raise ReviewConflict("The receipt's transaction has splits")  # deleting it would drop them
@@ -1246,6 +1307,21 @@ async def merge_task(
     return schemas.ActionResult(task_id=task_id, transaction=await _summary_of(session, target))
 
 
+async def _carrier_of(session: AsyncSession, target: Transaction) -> AITask | None:
+    """The receipt or order mail a transaction carries: merged into it, or the one it was booked from."""
+    return (
+        await session.execute(
+            select(AITask).where(
+                AITask.user_id == target.user_id, AITask.type == "receipt",
+                or_(
+                    and_(AITask.matched_transaction_id == target.id, AITask.parsed_result["merge"]["merged"].as_boolean().is_(True)),
+                    and_(AITask.linked_transaction_id == target.id, AITask.id == target.ai_task_id),
+                ),
+            ).limit(1)
+        )
+    ).scalars().first()
+
+
 async def merge_many(session: AsyncSession, user_id: uuid.UUID, data: schemas.MergeMany) -> schemas.MergeManyResult:
     """Merge every listed possible match that has ONE candidate (Phase 22.19), each through ``merge_task`` in its own
     savepoint: one that fails is reported and never undoes the others. A tie, a split-bearing target or a date that
@@ -1256,6 +1332,7 @@ async def merge_many(session: AsyncSession, user_id: uuid.UUID, data: schemas.Me
     skipped: list[uuid.UUID] = []
     failed: list[schemas.AssignFailed] = []
     seen: set[uuid.UUID] = set()
+    joined_now: set[uuid.UUID] = set()
     try:
         await dup.lock_user(session, user_id)  # once, before any row lock: the same order as every other action
         for task_id in data.task_ids:
@@ -1270,12 +1347,15 @@ async def merge_many(session: AsyncSession, user_id: uuid.UUID, data: schemas.Me
                     if task is None:
                         raise ReviewNotFound("Task not found")
                     merge = (task.parsed_result or {}).get("merge") or {}
+                    if task_id in joined_now and (task.parsed_result or {}).get(purchase.JOINED):
+                        continue  # it went with another one of its purchase
                     if _classify(task) != "potential":
                         raise ReviewConflict("Task is not a potential match")
-                    if merge.get("tie") or merge.get("has_splits") or merge.get("why_code") == matcher.DATE_DISAGREES:
+                    if merge.get("tie") or merge.get("has_splits") or merge.get("why_code") in (matcher.DATE_DISAGREES, purchase.SAME_PURCHASE):
                         skipped.append(task_id)
                         continue
                     await merge_task(session, user_id, task_id, commit=False)
+                    joined_now.update(t.id for t in await purchase.followers(session, [task]))
             except ReviewError as exc:
                 failed.append(schemas.AssignFailed(task_id=task_id, reason=str(exc)))
             except Exception:  # noqa: BLE001 - one item failing must not stop the others
@@ -1319,8 +1399,11 @@ async def dismiss_task(
 ) -> schemas.ActionResult:
     """``commit=False`` is for a caller that holds its own savepoint (the bulk dismiss): it commits or rolls back."""
     try:
+        await dup.lock_user(session, user_id)  # first, before any row lock: it acts on every document of the purchase
         task, _ = await _lock_task(session, user_id, task_id)
         await _refuse_locked(session, task)
+        if (task.parsed_result or {}).get("dismissed_with"):
+            return schemas.ActionResult(task_id=task_id, transaction=None)  # it went with another one of its purchase
         if _classify(task) not in ("potential", "unlinked"):
             raise ReviewConflict("Task is not awaiting review")
         parsed = dict(task.parsed_result or {})
@@ -1332,11 +1415,11 @@ async def dismiss_task(
             if commit:
                 await session.commit()
             return schemas.ActionResult(task_id=task_id, transaction=None)
-        parsed["dismissed"] = True
-        parsed["dismissed_at"] = _iso_now()
-        parsed["dismissed_by"] = "user"
-        parsed["dismiss_reason"] = "user"
-        task.parsed_result = parsed
+        mates = await purchase.mates_of(session, task, lock=True)
+        answer = {"dismissed": True, "dismissed_at": _iso_now(), "dismissed_by": "user", "dismiss_reason": "user"}
+        task.parsed_result = {**parsed, **answer}
+        for other in mates:  # the card stood for all of them (Phase 22.27)
+            other.parsed_result = {**(other.parsed_result or {}), **answer, "dismissed_with": str(task.id)}
         if commit:
             await session.commit()
     except BaseException:
@@ -1344,6 +1427,56 @@ async def dismiss_task(
             await session.rollback()
         raise
     return schemas.ActionResult(task_id=task_id, transaction=None)
+
+
+# ------------------------------------------------------------------ one purchase, several documents (Phase 22.27)
+
+
+async def _card_of(session: AsyncSession, user_id: uuid.UUID, task_id: uuid.UUID) -> tuple[AITask, purchase.Card | None]:
+    """The card a waiting document is on, as Review shows it, worked out now. The caller holds the user's lock."""
+    task, _ = await _lock_task(session, user_id, task_id)
+    if _classify(task) not in ("potential", "unlinked"):
+        raise ReviewConflict("Task is not awaiting review")
+    waiting = [
+        *(await session.execute(select(AITask).where(*_potential_where(user_id)).execution_options(populate_existing=True))).scalars(),
+        *(await session.execute(select(AITask).where(*_unlinked_where(user_id)).execution_options(populate_existing=True))).scalars(),
+    ]
+    return task, next((c for c in purchase.cards(waiting, _counted) if task_id in {t.id for t in (c.leader, *c.others)}), None)
+
+
+async def same_purchase(session: AsyncSession, user_id: uuid.UUID, task_id: uuid.UUID, task_ids: list[uuid.UUID]) -> None:
+    """"One purchase": the documents the card listed are one. Refused when the list is not what the owner was shown."""
+    from app.ai import processing  # noqa: PLC0415 - processing imports this module
+
+    try:
+        await dup.lock_user(session, user_id)
+        _, card = await _card_of(session, user_id, task_id)
+        members = [] if card is None else [card.leader, *card.others]
+        if {t.id for t in members} != set(task_ids):
+            raise ReviewConflict("The list changed while you were looking at it. Reload Review and try again.")
+        token = str(uuid.uuid4())
+        for t in members:
+            t.parsed_result = {**(t.parsed_result or {}), purchase.TOKEN: token}
+        await session.flush()
+        await processing.untie(session, [t for t in members if t.matched_transaction_id is not None])
+        await session.commit()
+    except BaseException:
+        await session.rollback()
+        raise
+
+
+async def separate(session: AsyncSession, user_id: uuid.UUID, task_id: uuid.UUID) -> None:
+    """"Separate": this document is its own purchase. It is never grouped again."""
+    try:
+        await dup.lock_user(session, user_id)
+        task, card = await _card_of(session, user_id, task_id)
+        if card is None:
+            raise ReviewConflict("This is not grouped with another item")
+        task.parsed_result = {**(task.parsed_result or {}), purchase.APART: True}
+        await session.commit()
+    except BaseException:
+        await session.rollback()
+        raise
 
 
 # ------------------------------------------------------------------ bulk dismiss (Phase 22.10)
@@ -1365,8 +1498,8 @@ async def dismiss_many(
     skipped: list[schemas.BulkSkipped] = []
     seen: set[tuple[str, uuid.UUID]] = set()
     try:
-        if any(item.kind == "transaction" for item in items):
-            # A discard takes the user's duplicate lock before its row locks. Take it once, before the first row
+        if any(item.kind in _BULK_KINDS for item in items):
+            # Both take the user's duplicate lock before their row locks. Take it once, before the first row
             # lock of the batch, so a task row locked earlier in the batch never waits on it (lock order).
             await dup.lock_user(session, user_id)
         for item in items:
@@ -1588,6 +1721,16 @@ async def create_from_task(
                 hit = await dup.find(session, cand)  # under the user's lock taken above
                 if not o.get("date"):
                     when = cand.occurred_at  # the moment the worker would book (with its time of day), not a bare date
+        if receipt and is_expense and parsed.get("unlinked_reason") != "possible_duplicate" and (parsed.get("merge") or {}).get("why_code") != purchase.SAME_PURCHASE:
+            # A like document already has its transaction (the other half of a pair nobody answered about, Phase 22.27): booked,
+            # and the owner is asked whether it is the same purchase. Not when this very question was just answered.
+            placed = await purchase.place(session, task, parsed)
+            booked = placed.transaction or placed.ask
+            if booked is not None:
+                hit = dup.Hit(
+                    "possible", "receipt_twin", TransactionEvidence(transaction_id=booked.id),
+                    "A mail or receipt from the same shop with the same total is already on that transaction.",
+                )
         create = TransactionCreate(
             date=when,
             description=description[:500],
@@ -1615,6 +1758,10 @@ async def create_from_task(
             commit=False,
         )
         task.linked_transaction_id = tx.id
+        if receipt and is_expense:
+            # The other waiting documents of this purchase are evidence of it now, never a second expense (Phase 22.27).
+            await session.flush()
+            await purchase.adopt(session, task, tx, since="create")
         paired = False
         if cand is not None:
             await dup.record_primary(session, tx.id, cand, hit)
@@ -1635,14 +1782,15 @@ async def create_from_task(
 
             cand = receipt_evidence.candidate_from_result(task, parsed, account_id=account.id, currency=create.currency)
             if cand is not None:
-                await dup.record_primary(session, tx.id, cand)
+                await dup.record_primary(session, tx.id, cand, hit)
             # A receipt booked here may never have been compared with bank transactions (no account at processing
             # time, or held back as a possible duplicate). Do it now, as a possible match only, so a receipt and its
             # SMS never stay two silent expenses. Skipped when the task already carries a match decision.
             from app.review import duplicates as review_dup  # noqa: PLC0415
 
             await session.flush()
-            await review_dup._compare_with_bank(session, user.id, tx)
+            if hit is None:  # else after the owner's answer ("Different" compares it)
+                await review_dup._compare_with_bank(session, user.id, tx)
         if not receipt and hit is None and not paired:  # a possible duplicate waits for the owner's answer first, as at read time
             await session.flush()
             await ai_transfers.settle(session, tx.id, allow_auto=False)  # a possible transfer only, never automatic
@@ -1653,6 +1801,21 @@ async def create_from_task(
             await session.flush()
             await reverse_link.link_receipts(session, tx)
             tx = (await session.execute(select(Transaction).where(Transaction.id == tx_id).execution_options(populate_existing=True))).scalar_one()
+        if not receipt and is_expense:
+            # The same for a mail, after the rules above: the receipt of its purchase brings its items and can be undone, as
+            # any merged receipt. Not onto a copy that waits for an answer, nor over a split the owner typed.
+            tx_id = tx.id
+            await session.flush()
+            if hit is None and not paired and o.get("components") is None:
+                receipts = [t for t in await purchase.mates_of(session, task, lock=True) if t.type == "receipt"]
+                if receipts:
+                    try:
+                        async with session.begin_nested():
+                            await matcher.merge_receipt_into(session, max(receipts, key=purchase.detail), tx, auto=False)
+                    except matcher.MergeConflict:
+                        pass  # it carries a receipt already: the others join below
+                    tx = (await session.execute(select(Transaction).where(Transaction.id == tx_id).execution_options(populate_existing=True))).scalar_one()
+            await purchase.adopt(session, task, tx, since="create")
         merge = (task.parsed_result or {}).get("merge")
         if merge and merge.get("reverse"):  # a reverse possible match without its own transaction: now it has one
             task.parsed_result = {**task.parsed_result, "merge": {k: v for k, v in merge.items() if k != "reverse"}}
@@ -1705,6 +1868,7 @@ async def assign_many(
     flagged: list[uuid.UUID] = []
     failed: list[schemas.AssignFailed] = []
     seen: set[uuid.UUID] = set()
+    joined_now: set[uuid.UUID] = set()
     link = None
     try:
         await dup.lock_user(session, user.id)  # once, before any task row lock: the same order as the worker
@@ -1721,6 +1885,8 @@ async def assign_many(
                     ).scalar_one_or_none()
                     if task is None:
                         raise ReviewNotFound("Task not found")
+                    if task_id in joined_now and (task.parsed_result or {}).get(purchase.JOINED):
+                        continue  # it went with another one of its purchase: booked once
                     waiting_read = task.type in ("sms", "email") or (task.type == "receipt" and (task.parsed_result or {}).get("order_mail"))
                     if not waiting_read or _classify(task) != "unlinked":
                         raise ReviewConflict("Only a text or mail that is waiting for an account")
@@ -1730,6 +1896,7 @@ async def assign_many(
                         session, user, task_id, schemas.CreateFromTask(account_id=account_id), commit=False,
                         via_sender=data.from_sender_group is not None,
                     )
+                    joined_now.update(t.id for t in await purchase.followers(session, [task]))
             except ReviewError as exc:
                 failed.append(schemas.AssignFailed(task_id=task_id, reason=str(exc)))
             except Exception:  # noqa: BLE001 - one item failing must not stop the others
