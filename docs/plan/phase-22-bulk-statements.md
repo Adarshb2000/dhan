@@ -1484,11 +1484,58 @@ the date is read, possible when the header is missed), a misprinted date, other 
 imported mail are no match, ties, Merge all skips them, stored receipts repaired, corrected date on Create; mangled dates, due and expiry dates, weekly equal payments, hostile text.
 `frontend/scripts/e2e-receipt-date.py`: the Review page at 390 and 1280.
 
-## Open: photo orientation
+## Photo orientation: as stored first, then upright
 
-A phone photo stored sideways (EXIF tag) reaches the OCR model sideways, because scaling drops the tag. Turning it
-upright was tried and left out: at the size paisa sends, the owner's bill read its date sideways and lost it upright,
-while two of three synthetic invoices did the opposite. The owner decides (see the report).
+**Decision (owner, option C; order changed after measuring).** A phone photo stored sideways (EXIF tag) reaches the OCR
+model sideways, because scaling drops the tag. Neither way is always better, so a photo may be read both ways. Option C
+was first written as "upright, then as stored". Built that way, the only real photo needed a second read for its date, and
+lost its payment method, the amount of one item and a category that the sideways reading gets right. So the order is the
+other way round: **as stored, then upright only when no date was found**. Whenever one reading was enough before, the
+result stays exactly what it was, and the second read can only add a date.
+
+1. **Which files** (`receipt_processor.read_photo`). The first read gets the stored file itself. The second is possible only
+   for a JPEG or PNG receipt, uploaded or attached to a mail, whose EXIF orientation is 2 to 8, and gets a temporary
+   upright copy. Never PDFs, scanned PDF pages or statement pages (rendered by paisa, no tag), nor HEIC uploads (turned
+   upright when converted, no tag left).
+2. **When the second read happens.** In the OCR stage, right after the first, so the OCR model is still loaded and the
+   queue, the stages on the Processing page and the number of model swaps do not change. The test uses the text alone:
+   `verified_date` without a claim from the text model, and no unlabelled date that the model could still claim and
+   `verified_date` would keep. Asking the text model first would cost two more swaps per photo. A due or expiry date does
+   not count as a date. A photographed deposit advice has its own date rules and is never read twice.
+3. **How two readings are used** (`combine_readings`). Shop, items and total always come from the first reading. The
+   second gives one line, `[second reading] Date: 18-12-26 08:56 PM`, and only when
+   - it prints exactly one date with a Date label or a clock, and
+   - both are about the same bill: the main amount of each (the largest beside a total label, else the largest) is
+     printed in the other.
+
+   Otherwise the first text stands unchanged. One exception: a first reading without a single digit has no total to lose
+   and is replaced by the second.
+
+   The amounts condition stays although the sideways reading may be the poorer one. When it misread the total, the upright
+   total is probably right, but the receipt still carries the wrong one: a sure date next to it would let it be matched, by
+   day and amount, to another payment. Without the date it stays what it is today, a receipt for the owner to check.
+   Taking the total from the upright reading as well would need a rule for which reading to believe.
+4. **Where the date goes.** At the end of the one stored text, so `verified_date`, "Read again" and "Check Review again"
+   find it there; no new column. The text model is not shown the line (`split_second_reading`): with it in the prompt, its
+   answers for a payment method, a category and an item amount changed on 3 of 7 bills. The date and the clock (needed for
+   an automatic merge) are taken from the line by rule, so the 4,000-character limit of the prompt does not matter either.
+   Only paisa can write the line: the same marker printed on a photographed bill is changed to `(second reading)`, and
+   the text of a PDF is never split.
+5. **Failures.** The second read failing leaves the first. The first failing fails the task, as before. Nothing is stored
+   between the reads, so a crash or a retry starts the OCR stage again. The temporary copy is deleted after the read; what
+   a killed worker left (also page pictures of PDFs and statements) is deleted when the single worker starts.
+
+Tests: `backend/tests/test_phase_22_26_photo.py`.
+
+Checked with the real models, against the code before this change. The owner's bill, three uploads on each side: one read,
+the same stored text and the same result in every field. Synthetic photos with tags 1, 3, 6 and 8: the eight whose date
+was read before did not change (one of them is read as 2020, see Limits); seven had no date (small print with the date in a header box, six with tag 8 and one with
+tag 3), and all seven got the right date and clock from the second read, with every other field except the confidence as before.
+
+Limits: a date the first reading prints only in a loose form (`18 12 2026`, `18 Dec`) does not stop the second read; if
+the text model claims that date, it still stands. A date that the first reading prints wrongly ("20" for "26") counts as a date, so there is no second read. A bill
+whose date neither way shows, or where the totals differ between the readings, still has no date and is offered as a
+possible match (Design 2). A photo that needs both reads takes about twice as long in the OCR stage.
 
 ---
 

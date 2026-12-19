@@ -26,7 +26,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.accounts import cash
-from app.ai import card_statement, deposits
+from app.ai import card_statement, deposit_advice, deposits
 from app.ai import duplicates as dup
 from app.ai import receipt_evidence
 from app.ai import transaction_matcher as matcher
@@ -425,6 +425,30 @@ def _is_other_date(before: str) -> bool:
     return _OTHER_DATE.search(re.split(r"\d", before[-24:])[-1]) is not None
 
 
+def _labelled_dates(text: str, currency: str | None = None) -> dict[Date, str]:
+    """Every date that carries a Date label or a clock time, each with its print ("18-12-26 08:56 PM")."""
+    found: dict[Date, str] = {}
+    previous = ""
+    for line in text.split("\n"):
+        line = line[:2000]
+        for m in _PRINTED_DATE.finditer(line):
+            read = _reading(m, _month_first(currency))
+            before = line[max(0, m.start() - 24) : m.start()]
+            before = before if line[: m.start()].strip() else previous[-24:]  # the label may be the line above
+            if read is None or _is_other_date(before):
+                continue
+            after = line[m.end() : m.end() + 24].lstrip(" \t,:@/T-")
+            clock = _CLOCK.match(after)
+            if clock or _DATE_LABEL.search(before):
+                if clock:  # read it again in full: a wide gap can push its AM or PM out of those 24 characters
+                    start = min(m.end() + 24, len(line)) - len(after)
+                    clock = _CLOCK.match(line[start : start + 24])
+                timed = clock is not None and not _NOT_A_PRINT_TIME.search(line)
+                found.setdefault(read, f"{m[0]} {clock[0].strip()}" if timed else m[0])
+        previous = line
+    return found
+
+
 def verified_date(claimed: Date | None, text: str, *, currency: str | None = None) -> Date | None:
     """The receipt's date, only if its text prints it. When the OCR missed the line with the date, the model does not
     answer null: it makes one up out of batch and expiry numbers, at full confidence. So, like the time above, the
@@ -445,20 +469,139 @@ def verified_date(claimed: Date | None, text: str, *, currency: str | None = Non
         if fallback is None and _prints(claimed, month_first=True).search(text):
             swapped = None if claimed.day > 12 or currency not in (None, "INR") else _day(str(claimed.year), claimed.day, str(claimed.month))
             return swapped or claimed
-    labelled: set[Date] = set()
-    previous = ""
+    labelled = _labelled_dates(text, currency)
+    return next(iter(labelled)) if len(labelled) == 1 else fallback
+
+
+# ------------------------------------------------------------------ photos: as stored, then upright
+
+_MONEY = re.compile(
+    r"(?:(?<![\w.,/-])|(?<=rs)|(?<=rs\.)|(?<=inr))(\d[\d,]{0,14}\.\d{2})(?![\d%]|[.,/-]\d)"
+    r"|(?:\brs\.?|\binr|\u20b9)[ \t]{0,3}(\d[\d,]{0,14})(?![\d%]|[.,/-]\d)",
+    re.IGNORECASE,
+)
+_TOTAL = re.compile(
+    r"\b(?:total|payable|amount|paid)[ \t]{0,20}[:|=.*-]{0,5}[ \t]{0,20}(?:rs\.?|inr|\u20b9)?[ \t]{0,3}"
+    r"(\d[\d,]{0,14}(?:\.\d{1,2})?)(?![\d%:]|[.,/-]\d|[ \t]{0,3}(?:items?|qty|nos?)\b)",
+    re.IGNORECASE,
+)
+
+
+def _headline_amount(text: str) -> tuple[Decimal | None, set[Decimal]]:
+    """(the amount a reading is about, every amount it prints). The first is the largest one beside a total label, or
+    the largest of all when none has such a label."""
+    totals = {a for m in _TOTAL.finditer(text) if (a := parse_amount(m[1]))}
+    amounts = totals | {a for m in _MONEY.finditer(text) if (a := parse_amount(m[1] or m[2]))}
+    return max(totals or amounts, default=None), amounts
+
+
+def _wants_second_reading(text: str) -> bool:
+    """No date here that the text model could read and ``verified_date`` would keep. Decided without the text model, in
+    the OCR stage: asking it first would cost two model swaps for every such photo. A date with no label counts as one
+    (the model may claim it). A deposit advice has its own rules for dates and is never read twice."""
+    text = text[:OCR_TEXT_LIMIT].replace("\u00a0", " ")
+    if verified_date(None, text) is not None or deposit_advice.detect(text):
+        return False
     for line in text.split("\n"):
-        line = line[:2000]
-        for m in _PRINTED_DATE.finditer(line):
-            read = _reading(m, _month_first(currency))
-            before = line[max(0, m.start() - 24) : m.start()]
-            before = before if line[: m.start()].strip() else previous[-24:]  # the label may be the line above
-            if read is None or _is_other_date(before):
-                continue
-            if _DATE_LABEL.search(before) or _CLOCK.match(line[m.end() : m.end() + 24].lstrip(" \t,:@/T-")):
-                labelled.add(read)
-        previous = line
-    return labelled.pop() if len(labelled) == 1 else fallback
+        for m in _PRINTED_DATE.finditer(line[:2000]):
+            if _reading(m, False) is not None and not _is_other_date(line[max(0, m.start() - 24) : m.start()]):
+                return False
+    return True
+
+
+# The one line a second reading can add, at the very end of the stored text. Only ``combine_readings`` writes it: the same
+# words printed on a bill are changed before anything is stored (``_as_read``), and the text of a PDF is never split.
+_SECOND_DATE = re.compile(r"\n\[second reading\] Date: ([^\n]{1,60})\Z")
+
+
+def _as_read(text: str) -> str:
+    """What the OCR model returned, unable to pass for the line above."""
+    return text.replace("\x00", "").replace("[second reading]", "(second reading)")
+
+
+def split_second_reading(text: str) -> tuple[str, str]:
+    """(the first reading alone, what the second one added or ""). The text model is only shown the first: one more
+    line in its prompt can change its answers for the items, the categories or the payment method."""
+    match = _SECOND_DATE.search(text)
+    return (text, "") if match is None else (text[: match.start()], match[0])
+
+
+def second_print_time(added: str, day: Date, currency: str | None) -> Time | None:
+    """The clock the second reading printed beside its date, when that is the date the receipt got."""
+    clock = _CLOCK.search(added)
+    if clock is None or verified_date(None, added, currency=currency) != day:
+        return None
+    return clean_print_time(clock[0].strip())
+
+
+def combine_readings(first: str, second: str) -> str:
+    """The text of a photo read twice: the first reading, plus at most one date line from the second.
+
+    Shop, items and total always come from the first reading. The second gives its date (with the clock beside it)
+    only when it prints exactly one labelled or timed date and both are about the same bill: the total of each is
+    printed in the other. Otherwise the first reading stands unchanged. Only a first reading without a single digit,
+    which has no total to lose, is replaced."""
+    if not re.search(r"\d", first):
+        return second if re.search(r"\d", second) or not first.strip() else first
+    dates = _labelled_dates(second[:OCR_TEXT_LIMIT].replace("\u00a0", " "))
+    if len(dates) != 1:
+        return first
+    (total, amounts), (other_total, other_amounts) = _headline_amount(first), _headline_amount(second)
+    if total is None or total not in other_amounts or other_total not in amounts:
+        return first
+    return f"{first}\n[second reading] Date: {next(iter(dates.values()))}"
+
+
+def upright_copy(path: str, out_dir: str) -> str | None:
+    """Blocking. A copy of the photo turned the way its EXIF tag says, or None when there is nothing to turn (no tag, an
+    unreadable tag or picture)."""
+    from PIL import Image, ImageOps  # noqa: PLC0415
+
+    try:
+        with Image.open(path) as image:
+            if image.getexif().get(0x0112, 1) not in range(2, 9):
+                return None
+            png = image.format == "PNG"
+            out = os.path.join(out_dir, "upright.png" if png else "upright.jpg")
+            turned = ImageOps.exif_transpose(image)
+            if png:
+                turned.save(out, "PNG")
+            else:
+                turned = turned if turned.mode == "RGB" else turned.convert("RGB")  # convert() always copies the pixels
+                turned.save(out, "JPEG", quality=95, subsampling=0)
+            return out
+    except Exception as exc:  # noqa: BLE001 - the first reading stands
+        logger.warning("photo not turned upright: %s", exc.__class__.__name__)
+        return None
+
+
+def remove_leftover_copies() -> int:
+    """Blocking. Delete the picture copies a killed worker left in the temporary folder: they would outlive the receipt
+    or the mail they came from. Only for the one worker of this machine, before it starts a task."""
+    left = [p for prefix in ("paisa-photo-", "paisa-pdf-", "paisa-stmt-") for p in Path(tempfile.gettempdir()).glob(prefix + "*")]
+    for path in left:
+        shutil.rmtree(path, ignore_errors=True)
+    return len(left)
+
+
+async def read_photo(path: str, ocr: OCRProvider) -> str:
+    """A receipt photo's text. Phones store the picture sideways with an EXIF tag, and the OCR model sees only the
+    pixels. It reads most bills well that way, so the stored file comes first; when that shows no date, the picture is
+    turned upright and read once more. Both reads belong to one OCR stage."""
+    text = _as_read(await ocr.extract_text(path))
+    if not _wants_second_reading(text):
+        return text
+    tmp = None
+    try:
+        tmp = await asyncio.to_thread(tempfile.mkdtemp, prefix="paisa-photo-")
+        turned = await asyncio.to_thread(upright_copy, path, tmp)
+        return combine_readings(text, _as_read(await ocr.extract_text(turned))) if turned else text
+    except Exception as exc:  # noqa: BLE001 - the first reading stands
+        logger.warning("second reading of a photo failed: %s", exc.__class__.__name__)
+        return text
+    finally:
+        if tmp is not None:
+            await asyncio.to_thread(shutil.rmtree, tmp, True)
 
 
 def clean_method(value) -> str | None:
@@ -662,7 +805,7 @@ async def process_receipt(
             text = read.text
         else:
             image_path = await _prepare_image(session, receipt)
-            text = await ocr.extract_text(image_path)
+            text = await read_photo(image_path, ocr)
         text = text.replace("\x00", "")
         receipt.ocr_text = text[:OCR_TEXT_LIMIT]
         if not text.strip():
@@ -676,6 +819,11 @@ async def process_receipt(
             flags = flags if isinstance(flags, dict) else {}
         except ValueError:
             flags = {}
+
+    # ---- only the date and the time below look at what a second reading of the photo added
+    with_second, added = text, ""
+    if receipt.file_type != "pdf":
+        text, added = split_second_reading(text)
 
     # ---- a card or bank statement is not a purchase: no transaction, no Review item (Phase 22.7)
     if not flags.get(card_statement.FLAG) and card_statement.is_card_statement(text):
@@ -692,7 +840,7 @@ async def process_receipt(
 
     # ---- LLM pass 1 + 2
     data = await extract_structure(llm, text)
-    checked = verified_date(data.date, text, currency=data.currency)
+    checked = verified_date(data.date, with_second, currency=data.currency)
     if checked is not None or matcher.seen_day(task) is not None:
         data.date = checked
     elif data.date is not None:  # imported mail: the day it was added says nothing, so the model's date is the better guess
@@ -746,7 +894,9 @@ async def process_receipt(
 
     # ---- the printed time, the payment line and the slip reference. The model's time must be in the text; the
     # reference and the card digits come from the text by pattern, never from the model.
-    printed = verified_print_time(data.time, text) if data.date is not None else None
+    printed = None
+    if data.date is not None:
+        printed = verified_print_time(data.time, text) or second_print_time(added, data.date, data.currency)
     rrn = extract_rrn(text)
     last_four = find_last_four(text)
     if last_four is None and data.card_last_four and re.search(rf"(?<!\d){data.card_last_four}(?!\d)", text):

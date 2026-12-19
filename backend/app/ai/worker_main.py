@@ -24,7 +24,7 @@ from app.ai.llm import get_llm_provider
 from app.ai.llm.base import LLMProvider, SerializedLLM
 from app.ai.ocr import get_ocr_provider
 from app.ai.ocr.base import OCRProvider
-from app.ai.receipt_processor import StageDone
+from app.ai.receipt_processor import StageDone, remove_leftover_copies
 from app.ai.service import cleanup_mail_attachments, is_mail_origin, process_task
 from app.auth import requests as auth_requests
 from app.config import settings
@@ -165,6 +165,11 @@ async def main() -> None:
         recovered = await queue.recover_stale_tasks(session, worker_id, settings.ai_worker_single_instance)
     if recovered:
         logger.info("requeued %d task(s) left processing by a previous run of %s", recovered, worker_id)
+
+    if settings.ai_worker_single_instance:  # no other worker can be using them
+        left = await asyncio.to_thread(remove_leftover_copies)
+        if left:
+            logger.info("removed %d folder(s) of picture copies left by a previous run", left)
 
     model_state = ModelState()
     price_check_every = 600.0
