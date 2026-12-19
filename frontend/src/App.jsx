@@ -1,6 +1,7 @@
 import { Navigate, Route, Routes } from 'react-router-dom'
 import { useAuth } from './context/AuthContext.jsx'
 import AppShell from './components/layout/AppShell.jsx'
+import Welcome from './pages/Welcome.jsx'
 import Login from './pages/Login.jsx'
 import Register from './pages/Register.jsx'
 import Dashboard from './pages/Dashboard.jsx'
@@ -28,9 +29,15 @@ import Setup from './pages/Setup.jsx'
 import ConnectEmail from './pages/ConnectEmail.jsx'
 import Sync from './pages/Sync.jsx'
 
+// Not signed in: a visitor sees what Paisa is; someone whose session just ended (expired, or logged out) signs in again.
+function SignedOut() {
+  const { sessionEnded } = useAuth()
+  return <Navigate to={sessionEnded ? '/login' : '/welcome'} replace />
+}
+
 function RequireAuth({ children }) {
   const { isAuthenticated, user } = useAuth()
-  if (!isAuthenticated) return <Navigate to="/login" replace />
+  if (!isAuthenticated) return <SignedOut />
   // Temporary password: nothing else is reachable until it is changed.
   if (user?.must_change_password) return <Navigate to="/change-credentials" replace />
   // First sign-in: the Set up page comes before anything else, once.
@@ -54,7 +61,7 @@ function RegisterGate({ children }) {
 
 function RequireChangeAuth({ children }) {
   const { isAuthenticated } = useAuth()
-  if (!isAuthenticated) return <Navigate to="/login" replace />
+  if (!isAuthenticated) return <SignedOut />
   return children
 }
 
@@ -67,6 +74,14 @@ function RedirectIfAuthed({ children }) {
 export default function App() {
   return (
     <Routes>
+      <Route
+        path="/welcome"
+        element={
+          <RedirectIfAuthed>
+            <Welcome />
+          </RedirectIfAuthed>
+        }
+      />
       <Route
         path="/login"
         element={

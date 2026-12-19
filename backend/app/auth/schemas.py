@@ -1,5 +1,6 @@
 """Auth request/response schemas."""
 
+import unicodedata
 import uuid
 from datetime import date, datetime
 from typing import Literal
@@ -112,3 +113,48 @@ class ChangeCredentialsRequest(BaseModel):
     @classmethod
     def _new_username(cls, value: str | None) -> str | None:
         return None if value is None else normalize_username(value)
+
+
+# Longer than any field below. Such a value is not cleaned: the field's own limit refuses it, and walking megabytes of
+# text from an anonymous caller would block the event loop.
+_CLEAN_MAX = 2_000
+# Embeddings, overrides and isolates: they can make text read differently from what it is.
+_BIDI_CONTROLS = frozenset("\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
+
+
+def _storable(value: object) -> object:
+    """Drop what is not text: control characters (PostgreSQL refuses NUL), lone surrogates and bidi controls. Line
+    breaks stay, and so do the joiners that Indian scripts need."""
+    if not isinstance(value, str) or len(value) > _CLEAN_MAX:
+        return value
+    return "".join(
+        c for c in value if c in "\n\t" or (unicodedata.category(c) not in ("Cc", "Cs") and c not in _BIDI_CONTROLS)
+    ).strip()
+
+
+class AccessRequestIn(BaseModel):
+    email: EmailStr = Field(max_length=255)
+    name: str = Field(min_length=1, max_length=100)
+    message: str | None = Field(default=None, max_length=500)
+
+    _clean_message = field_validator("message", mode="before")(_storable)
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def _name_is_one_line(cls, value: object) -> object:
+        value = _storable(value)
+        if not isinstance(value, str) or len(value) > _CLEAN_MAX:
+            return value
+        if all(unicodedata.category(c) == "Cf" or c.isspace() for c in value):
+            return ""  # only invisible characters: refused like an empty name
+        return " ".join(value.split())
+
+
+class PasswordRequestIn(BaseModel):
+    identifier: str = Field(min_length=1, max_length=255)
+
+    _clean_identifier = field_validator("identifier", mode="before")(_storable)
+
+
+class RequestReceived(BaseModel):
+    detail: str

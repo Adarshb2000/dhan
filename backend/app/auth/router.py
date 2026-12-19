@@ -1,17 +1,22 @@
 """Auth endpoints. Thin layer — logic lives in service.py."""
 
+import asyncio
+import time
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth import ratelimit, reset, service
+from app.auth import ratelimit, requests, reset, service
 from app.auth.schemas import (
+    AccessRequestIn,
     AuthConfig,
     ChangeCredentialsRequest,
     LoginRequest,
+    PasswordRequestIn,
     ProfileUpdate,
     RegisterRequest,
+    RequestReceived,
     ResetDataOut,
     ResetDataRequest,
     MailKeyOut,
@@ -72,6 +77,70 @@ async def login(data: LoginRequest, request: Request, session: AsyncSession = De
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
     ratelimit.reset(ip, data.username)
     return _token_out(user)
+
+
+def _limit_requests(request: Request, kind: str) -> None:
+    """Count every call, whatever its outcome, so the limit says nothing about accounts. The keys contain ":", which no
+    username can, so they never touch a login's counter."""
+    ip = request.client.host if request.client else "unknown"
+    if not ratelimit.should_limit(ip):
+        return
+    key = f"request:{kind}"
+    wait = ratelimit.retry_after(ip, key)
+    if wait:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many requests. Try again later.",
+            headers={"Retry-After": str(wait)},
+        )
+    ratelimit.record_failure(ip, key)
+
+
+# Shortest time the public request endpoints take to answer 202.
+REQUEST_MIN_SECONDS = 0.25
+
+
+async def _even_out(session: AsyncSession, started: float) -> None:
+    """Wait until REQUEST_MIN_SECONDS have passed. Storing a request takes longer than finding nothing to store, and
+    that difference would tell who has an account. The session is closed first: a waiting caller holds no connection."""
+    await session.close()
+    await asyncio.sleep(max(0.0, REQUEST_MIN_SECONDS - (time.monotonic() - started)))
+
+
+def _queue_full() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Too many requests are waiting. Try again later."
+    )
+
+
+@router.post("/access-requests", status_code=status.HTTP_202_ACCEPTED, response_model=RequestReceived)
+async def request_access(
+    data: AccessRequestIn, request: Request, session: AsyncSession = Depends(get_db)
+) -> RequestReceived:
+    started = time.monotonic()
+    _limit_requests(request, "access")
+    try:
+        await requests.request_access(session, data)
+    except requests.TooManyPending as exc:
+        raise _queue_full() from exc
+    await _even_out(session, started)
+    return RequestReceived(detail="Request received. An admin will look at it and reply by email.")
+
+
+@router.post("/password-requests", status_code=status.HTTP_202_ACCEPTED, response_model=RequestReceived)
+async def request_password(
+    data: PasswordRequestIn, request: Request, session: AsyncSession = Depends(get_db)
+) -> RequestReceived:
+    started = time.monotonic()
+    _limit_requests(request, "password")
+    try:
+        await requests.request_password(session, data.identifier)
+    except requests.TooManyPending as exc:
+        raise _queue_full() from exc
+    await _even_out(session, started)
+    return RequestReceived(
+        detail="Request received. If it matches an account, an admin will reply to the email address on that account."
+    )
 
 
 # GET /me stays reachable while a password change is pending: the client needs it

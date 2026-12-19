@@ -67,6 +67,17 @@
   font-size: var(--fs-sm);
 }
 
+/* Admins only: someone asked for an account or a new password. */
+.dash-requests {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-bottom: var(--space-6);
+  border-left: 3px solid var(--accent);
+}
+
 .dash-empty {
   display: flex;
   flex-direction: column;

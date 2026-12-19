@@ -2,6 +2,7 @@
 
 import uuid
 from datetime import date, datetime
+from typing import Literal
 
 from pydantic import BaseModel, EmailStr, Field, field_validator
 
@@ -55,3 +56,23 @@ class ResetPasswordRequest(BaseModel):
 
 class DeleteUserRequest(BaseModel):
     confirm_username: str
+
+
+class AccessRequestOut(BaseModel):
+    id: uuid.UUID
+    kind: Literal["access", "password_reset"]
+    email: str | None  # access: as typed
+    name: str | None
+    message: str | None
+    identifier: str | None  # password_reset: what was typed
+    username: str | None  # password_reset: the matched account
+    created_at: datetime
+
+
+class HandledRequestOut(BaseModel):
+    """What the admin sends to the person. ``password`` is returned this once and stored only as a hash."""
+
+    username: str
+    name: str
+    email: str | None  # the address stored on the account, never one typed in a reset request
+    password: str

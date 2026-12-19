@@ -130,3 +130,28 @@
   flex-direction: column;
   gap: var(--space-2);
 }
+
+.admin-mail {
+  margin-bottom: var(--space-3);
+}
+
+.admin-mail__head {
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.admin-mail__body {
+  padding: var(--space-3);
+  background: var(--surface-2);
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius-sm);
+  font-family: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.admin-request__message {
+  font-size: var(--fs-sm);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}

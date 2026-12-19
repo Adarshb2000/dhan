@@ -110,6 +110,43 @@ class User(Base):
     ai_tasks: Mapped[list[AITask]] = relationship(back_populates="user", cascade="all, delete-orphan")
 
 
+class AccessRequest(Base):
+    """A public request for an admin (Phase 23): "give me an account" or "I forgot my password". An admin handles it on
+    the Users page. A reset request is stored only when it matched an account; ``identifier`` is what was typed."""
+
+    __tablename__ = "access_requests"
+    __table_args__ = (
+        CheckConstraint("kind IN ('access', 'password_reset')", name="ck_access_requests_kind"),
+        CheckConstraint("status IN ('pending', 'done', 'dismissed')", name="ck_access_requests_status"),
+        # One pending request per person. The insert is ON CONFLICT DO NOTHING, so these also settle races.
+        Index(
+            "uq_access_requests_pending_email", "email", unique=True,
+            postgresql_where=text("status = 'pending' AND kind = 'access'"),
+        ),
+        Index(
+            "uq_access_requests_pending_user", "user_id", unique=True,
+            postgresql_where=text("status = 'pending' AND kind = 'password_reset'"),
+        ),
+        Index("ix_access_requests_user_id", "user_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=_uuid)
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    email: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    name: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    message: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    identifier: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    user_id: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=True
+    )
+    status: Mapped[str] = mapped_column(String(12), nullable=False, default="pending", server_default=text("'pending'"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    handled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    handled_by: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+
+
 class Account(Base):
     __tablename__ = "accounts"
     __table_args__ = (

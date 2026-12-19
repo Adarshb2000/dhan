@@ -1,0 +1,160 @@
+/* The public page. One idea carries it: a ruled ledger, what goes in on the left, what is written down on the right.
+   Everything else is quiet text on the theme's own surface. */
+.welcome {
+  max-width: var(--page-max-width);
+  margin: 0 auto;
+  padding: calc(var(--space-4) + env(safe-area-inset-top)) var(--space-5) calc(var(--space-12) + env(safe-area-inset-bottom));
+}
+
+.welcome main:focus {
+  outline: none;
+}
+
+.welcome__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.welcome__brand {
+  font-family: var(--font-display);
+  font-size: var(--fs-xl);
+  font-weight: var(--fw-bold);
+  letter-spacing: var(--tracking-display);
+}
+
+.welcome__hero {
+  display: grid;
+  gap: var(--space-10);
+  padding: var(--space-12) 0;
+}
+
+.welcome__title {
+  max-width: 14ch;
+  font-family: var(--font-display);
+  font-size: clamp(var(--fs-2xl), 9vw, var(--fs-3xl));
+  font-weight: var(--fw-bold);
+  letter-spacing: var(--tracking-display);
+  line-height: 1.1;
+  text-wrap: balance;
+}
+
+.welcome__lead {
+  max-width: 46ch;
+  margin: var(--space-5) 0 var(--space-6);
+  color: var(--text-2);
+  font-size: var(--fs-lg);
+}
+
+.welcome__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+.welcome__ledger {
+  width: 100%;
+  border-collapse: collapse;
+  background: var(--surface-1);
+  border-top: 3px double var(--border-2);
+  border-bottom: 3px double var(--border-2);
+  text-align: left;
+}
+
+.welcome__ledger th,
+.welcome__ledger td {
+  padding: var(--space-4) var(--space-3);
+  vertical-align: top;
+  font-weight: var(--fw-regular);
+}
+
+.welcome__ledger tr > :first-child {
+  width: 42%;
+  border-right: 1px solid var(--negative);
+}
+
+.welcome__ledger thead th {
+  padding-block: var(--space-2);
+  color: var(--text-3);
+  font-size: var(--fs-sm);
+}
+
+.welcome__ledger tbody tr {
+  border-top: 1px solid var(--border-1);
+}
+
+.welcome__ledger tbody th {
+  color: var(--text-2);
+}
+
+.welcome__ledger td {
+  font-family: var(--font-display);
+  font-weight: var(--fw-medium);
+}
+
+.welcome__section {
+  padding: var(--space-8) 0;
+  border-top: 1px solid var(--border-1);
+}
+
+.welcome__section h2 {
+  margin-bottom: var(--space-5);
+  font-family: var(--font-display);
+  font-size: var(--fs-xl);
+  font-weight: var(--fw-bold);
+  letter-spacing: var(--tracking-display);
+}
+
+.welcome__features {
+  display: grid;
+  gap: var(--space-5) var(--space-8);
+}
+
+.welcome__features dt {
+  font-weight: var(--fw-bold);
+}
+
+.welcome__features dd,
+.welcome__data {
+  color: var(--text-2);
+}
+
+.welcome__data {
+  display: grid;
+  gap: var(--space-4);
+  max-width: 68ch;
+  list-style: none;
+}
+
+.welcome__data strong {
+  color: var(--text-1);
+  font-weight: var(--fw-bold);
+}
+
+@media (min-width: 640px) {
+  .welcome__features {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 1024px) {
+  .welcome {
+    padding-inline: var(--space-8);
+  }
+
+  .welcome__hero {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
+    align-items: center;
+    gap: var(--space-12);
+    padding: calc(var(--space-12) * 1.5) 0;
+  }
+
+  /* Heading in the margin, text beside it. */
+  .welcome__section {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 2.6fr);
+    gap: var(--space-8);
+    padding: var(--space-10) 0;
+  }
+}

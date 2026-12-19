@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext.jsx'
+import PasswordRequestModal from '../components/public/PasswordRequestModal.jsx'
 import './Auth.css'
 
 export default function Login() {
@@ -10,6 +11,7 @@ export default function Login() {
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
   const [submitting, setSubmitting] = useState(false)
+  const [forgot, setForgot] = useState(false)
 
   async function handleSubmit(e) {
     e.preventDefault()
@@ -27,6 +29,7 @@ export default function Login() {
 
   return (
     <div className="auth-page">
+      {forgot && <PasswordRequestModal onClose={() => setForgot(false)} />}
       <form className="auth-card glass animate-slide-up" onSubmit={handleSubmit}>
         <div className="auth-logo accent-gradient-bg">₹</div>
         <h1 className="auth-title">
@@ -64,11 +67,19 @@ export default function Login() {
           {submitting ? 'Signing in…' : 'Sign in'}
         </button>
 
-        {allowSignup && (
-          <p className="auth-switch">
-            No account? <Link to="/register">Create one</Link>
-          </p>
-        )}
+        <button type="button" className="link-btn" onClick={() => setForgot(true)}>
+          Forgot password?
+        </button>
+
+        <p className="auth-switch">
+          {allowSignup && (
+            <>
+              No account? <Link to="/register">Create one</Link>
+              {' · '}
+            </>
+          )}
+          <Link to="/welcome">What is Paisa?</Link>
+        </p>
       </form>
     </div>
   )

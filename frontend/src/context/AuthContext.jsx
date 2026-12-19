@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useState } from 'react'
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { getAuthConfig, getMe } from '../api/auth.js'
 import api, { setPasswordChangeHandler, setUnauthorizedHandler } from '../api/client.js'
 import { deleteMailKeys, storeMailKeyInBackground } from '../crypto/keyStore.js'
@@ -11,6 +11,9 @@ const AuthContext = createContext(null)
 
 export function AuthProvider({ children }) {
   const [token, setToken] = useState(() => localStorage.getItem(TOKEN_KEY))
+  // The token this tab is using, readable from the 401 handler (registered once, so its own `token` is out of date).
+  const tokenRef = useRef(token)
+  tokenRef.current = token
   const [user, setUser] = useState(() => {
     const raw = localStorage.getItem(USER_KEY)
     try {
@@ -24,6 +27,8 @@ export function AuthProvider({ children }) {
   // The copy kept in localStorage can be stale (a theme chosen on another device since), so anything that
   // acts on server-owned fields must wait for this.
   const [userFresh, setUserFresh] = useState(false)
+  // A session ended in this page load (expired or logged out): the app then shows the login form, not the public page.
+  const [sessionEnded, setSessionEnded] = useState(false)
   // null until GET /auth/config answers; the sign-up link stays hidden meanwhile.
   const [allowSignup, setAllowSignup] = useState(null)
 
@@ -59,6 +64,9 @@ export function AuthProvider({ children }) {
   }
 
   function clearSession() {
+    // A wrong password is a 401 too, but there was no session to end. Ask this tab, not localStorage: another tab
+    // that saw the same session expire has already cleared that.
+    if (tokenRef.current) setSessionEnded(true)
     localStorage.removeItem(TOKEN_KEY)
     localStorage.removeItem(USER_KEY)
     clearAppCaches()
@@ -110,6 +118,7 @@ export function AuthProvider({ children }) {
     setToken(data.access_token)
     setUser(data.user)
     setUserFresh(true)
+    setSessionEnded(false)
   }
 
   const value = useMemo(
@@ -119,6 +128,7 @@ export function AuthProvider({ children }) {
       userFresh,
       loading,
       allowSignup,
+      sessionEnded,
       login,
       register,
       logout,
@@ -129,7 +139,7 @@ export function AuthProvider({ children }) {
       isAuthenticated: Boolean(token),
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [token, user, userFresh, loading, allowSignup],
+    [token, user, userFresh, loading, allowSignup, sessionEnded],
   )
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>

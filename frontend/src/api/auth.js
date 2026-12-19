@@ -42,3 +42,14 @@ export async function resetData(password) {
   const { data } = await api.post('/auth/reset-data', { password })
   return data
 }
+
+// Both answer with the same text whatever the server knows about the person; show that text.
+export async function requestAccess(payload) {
+  const { data } = await api.post('/auth/access-requests', payload)
+  return data.detail
+}
+
+export async function requestPassword(identifier) {
+  const { data } = await api.post('/auth/password-requests', { identifier })
+  return data.detail
+}

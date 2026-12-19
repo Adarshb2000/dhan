@@ -1,6 +1,7 @@
 import { Link, useNavigate } from 'react-router-dom'
 import '../components/review/Review.css'
 import { useAuth } from '../context/AuthContext.jsx'
+import { useAccessRequests } from '../context/AccessRequestsContext.jsx'
 import { useReviewCount } from '../context/ReviewCountContext.jsx'
 
 function Group({ title, children }) {
@@ -27,6 +28,7 @@ export default function More() {
   const { user, logout } = useAuth()
   const navigate = useNavigate()
   const { count } = useReviewCount()
+  const { requests } = useAccessRequests()
 
   function handleLogout() {
     logout()
@@ -68,7 +70,14 @@ export default function More() {
 
       <Group title="Account">
         <Row to="/settings">Settings</Row>
-        {user?.is_admin && <Row to="/admin/users">Manage users</Row>}
+        {user?.is_admin && (
+          <Row to="/admin/users">
+            Manage users
+            {requests.length > 0 && (
+              <span className="badge-count more-row__badge">{requests.length > 99 ? '99+' : requests.length}</span>
+            )}
+          </Row>
+        )}
       </Group>
 
       <button type="button" className="btn btn-secondary btn-block" onClick={handleLogout}>

@@ -30,7 +30,7 @@ export const SIDEBAR_GROUPS = [
   {
     label: 'Intake',
     items: [
-      { to: '/review', label: 'Review', icon: '✓', badge: true },
+      { to: '/review', label: 'Review', icon: '✓', badge: 'review' },
       { to: '/processing', label: 'Processing', icon: '◌' },
       { to: '/upload', label: 'Upload receipt', icon: '⇪' },
       { to: '/inbox', label: 'Inbox', icon: '✉' },
@@ -41,7 +41,7 @@ export const SIDEBAR_GROUPS = [
     label: 'Account',
     items: [
       { to: '/settings', label: 'Settings', icon: '⚙' },
-      { to: '/admin/users', label: 'Manage users', icon: '☺', admin: true },
+      { to: '/admin/users', label: 'Manage users', icon: '☺', admin: true, badge: 'requests' },
     ],
   },
 ]

@@ -29,11 +29,31 @@ export function outcomeLink(outcome) {
   return null
 }
 
+// navigator.clipboard exists only on HTTPS and localhost; a server reached by plain HTTP on the home network needs this.
+function copyWithSelection(text) {
+  const opener = document.activeElement
+  const area = document.createElement('textarea')
+  area.value = text
+  area.readOnly = true
+  area.style.position = 'fixed'
+  area.style.opacity = '0'
+  document.body.appendChild(area)
+  area.select()
+  try {
+    return document.execCommand('copy')
+  } catch {
+    return false
+  } finally {
+    area.remove()
+    opener?.focus?.({ preventScroll: true })
+  }
+}
+
 export async function copyText(text) {
   try {
     await navigator.clipboard.writeText(text)
     return true
   } catch {
-    return false
+    return copyWithSelection(text)
   }
 }

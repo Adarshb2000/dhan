@@ -8,6 +8,7 @@ import QuickActions from './QuickActions.jsx'
 import useRouteDirection from './useRouteDirection.js'
 import OnboardingTour, { onboardingKey } from '../onboarding/OnboardingTour.jsx'
 import { ReviewCountProvider } from '../../context/ReviewCountContext.jsx'
+import { AccessRequestsProvider } from '../../context/AccessRequestsContext.jsx'
 import { useAuth } from '../../context/AuthContext.jsx'
 import '../upload/Upload.css'
 import './Shell.css'
@@ -27,25 +28,27 @@ export default function AppShell() {
 
   return (
     <ReviewCountProvider>
-      <div className="app-shell">
-        <a href="#main" className="skip-link" onClick={skipToContent}>
-          Skip to content
-        </a>
-        <Sidebar />
-        <div className="app-shell__column">
-          <OfflineBanner />
-          <main className="app-shell__content" id="main" tabIndex={-1}>
-            <ErrorBoundary key={pathname}>
-              <div key={pathname} className={`route-view route-view--${direction}`}>
-                <Outlet />
-              </div>
-            </ErrorBoundary>
-          </main>
+      <AccessRequestsProvider>
+        <div className="app-shell">
+          <a href="#main" className="skip-link" onClick={skipToContent}>
+            Skip to content
+          </a>
+          <Sidebar />
+          <div className="app-shell__column">
+            <OfflineBanner />
+            <main className="app-shell__content" id="main" tabIndex={-1}>
+              <ErrorBoundary key={pathname}>
+                <div key={pathname} className={`route-view route-view--${direction}`}>
+                  <Outlet />
+                </div>
+              </ErrorBoundary>
+            </main>
+          </div>
+          <QuickActions variant="fab" />
+          <BottomNav />
+          {showTour && <OnboardingTour userId={user.id} onDone={() => setTourDone(true)} />}
         </div>
-        <QuickActions variant="fab" />
-        <BottomNav />
-        {showTour && <OnboardingTour userId={user.id} onDone={() => setTourDone(true)} />}
-      </div>
+      </AccessRequestsProvider>
     </ReviewCountProvider>
   )
 }

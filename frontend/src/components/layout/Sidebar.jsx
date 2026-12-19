@@ -1,5 +1,6 @@
 import { NavLink, useNavigate } from 'react-router-dom'
 import { useAuth } from '../../context/AuthContext.jsx'
+import { useAccessRequests } from '../../context/AccessRequestsContext.jsx'
 import { useReviewCount } from '../../context/ReviewCountContext.jsx'
 import QuickActions from './QuickActions.jsx'
 import { SIDEBAR_GROUPS } from './navItems.js'
@@ -9,6 +10,11 @@ import './Sidebar.css'
 export default function Sidebar() {
   const { user, logout } = useAuth()
   const { count } = useReviewCount()
+  const { requests } = useAccessRequests()
+  const badges = {
+    review: { count, label: `${count} items to review` },
+    requests: { count: requests.length, label: `${requests.length} requests waiting` },
+  }
   const navigate = useNavigate()
 
   function handleLogout() {
@@ -37,9 +43,9 @@ export default function Sidebar() {
                     {item.icon}
                   </span>
                   <span className="sidebar__label">{item.label}</span>
-                  {item.badge && count > 0 && (
-                    <span className="badge-count sidebar__badge" aria-label={`${count} items to review`}>
-                      {count > 99 ? '99+' : count}
+                  {badges[item.badge]?.count > 0 && (
+                    <span className="badge-count sidebar__badge" aria-label={badges[item.badge].label}>
+                      {badges[item.badge].count > 99 ? '99+' : badges[item.badge].count}
                     </span>
                   )}
                 </NavLink>

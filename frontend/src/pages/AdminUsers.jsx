@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { createUser, deleteUser, listUsers, resetUserPassword, updateUser } from '../api/admin.js'
+import AccessRequests from '../components/admin/AccessRequests.jsx'
 import { useAuth } from '../context/AuthContext.jsx'
 import { useToast } from '../context/ToastContext.jsx'
 import { generatePassword } from '../utils/password.js'
@@ -116,6 +117,8 @@ export default function AdminUsers() {
           </button>
         </section>
       )}
+
+      <AccessRequests onHandled={load} />
 
       <section className="settings-section" aria-label="Create user">
         <h2 className="section-head__title settings-section__title">Create user</h2>

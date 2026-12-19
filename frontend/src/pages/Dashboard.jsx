@@ -20,6 +20,7 @@ import PullToRefresh from '../components/ui/PullToRefresh.jsx'
 import Skeleton from '../components/ui/Skeleton.jsx'
 import { getPortfolio } from '../api/investments.js'
 import { useAuth } from '../context/AuthContext.jsx'
+import { useAccessRequests } from '../context/AccessRequestsContext.jsx'
 import { useReviewCount } from '../context/ReviewCountContext.jsx'
 import '../components/dashboard/Dashboard.css'
 
@@ -29,6 +30,7 @@ const SECTIONS = ['accounts', 'trend', 'categories', 'budgets', 'recent']
 export default function Dashboard() {
   const { user } = useAuth()
   const { count: reviewCount } = useReviewCount()
+  const { requests } = useAccessRequests()
   const navigate = useNavigate()
   const currency = user?.default_currency || 'INR'
   const [period, setPeriod] = useState('monthly')
@@ -95,6 +97,16 @@ export default function Dashboard() {
       <div className="page-header">
         <h1 className="page-title">Dashboard</h1>
       </div>
+      {requests.length > 0 && (
+        <section className="card dash-requests" aria-label="Requests">
+          <p>
+            {requests.length === 1 ? '1 person is' : `${requests.length} people are`} waiting for an account or a new password.
+          </p>
+          <Link to="/admin/users" className="btn btn-secondary">
+            Open requests
+          </Link>
+        </section>
+      )}
       <PullToRefresh onRefresh={refresh}>
         {!loaded && !summary && <Skeleton count={4} height={120} />}
 

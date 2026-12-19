@@ -97,3 +97,15 @@
   align-items: center;
   min-height: 44px;
 }
+
+/* The public request forms (access, forgotten password), shown in a dialog. */
+.request-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.request-form__intro {
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
