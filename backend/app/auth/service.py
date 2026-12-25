@@ -3,7 +3,7 @@
 import uuid
 from datetime import date, datetime, timedelta, timezone
 
-from jose import JWTError, jwt
+import jwt
 from passlib.context import CryptContext
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
@@ -70,7 +70,7 @@ def decode_access_token(token: str) -> tuple[uuid.UUID, int | None]:
             raise AuthError("Token missing subject")
         ver = payload.get("ver")
         return uuid.UUID(sub), ver if isinstance(ver, int) and not isinstance(ver, bool) else None
-    except (JWTError, ValueError) as exc:
+    except (jwt.PyJWTError, ValueError) as exc:
         raise AuthError("Invalid or expired token") from exc
 
 

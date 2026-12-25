@@ -5,7 +5,8 @@ asyncpg==0.29.0
 alembic==1.13.2
 pydantic==2.9.2
 pydantic-settings==2.5.2
-python-jose[cryptography]==3.5.0
+pyjwt==2.15.1
+cryptography==51.0.1
 passlib[bcrypt]==1.7.4
 bcrypt==4.0.1
 python-multipart==0.0.37

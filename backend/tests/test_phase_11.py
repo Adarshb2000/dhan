@@ -190,13 +190,51 @@ async def test_register_with_username_and_optional_email(client):
 
 
 async def test_token_without_version_is_rejected(client, session):
-    from jose import jwt
+    import jwt
 
     user = await make_user(session, "oldtok")
     legacy = jwt.encode({"sub": str(user.id), "exp": 4102444800}, settings.jwt_secret, algorithm=settings.jwt_algorithm)
     assert (await client.get("/auth/me", headers=bearer(legacy))).status_code == 401
     token = (await login(client, "oldtok", USER_PW))["access_token"]
     assert (await client.get("/auth/me", headers=bearer(token))).status_code == 200
+
+
+async def test_tokens_keep_working_and_forgeries_fail(client, session):
+    """python-jose -> PyJWT: a token issued before the switch still signs in; forged or expired ones never do."""
+    import base64
+    import hashlib
+    import hmac
+    import json
+
+    user = await make_user(session, "swap")
+    token = (await login(client, "swap", USER_PW))["access_token"]
+    assert (await client.get("/auth/me", headers=bearer(token))).status_code == 200
+
+    def b64(raw: bytes) -> str:
+        return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+    def hand_made(header: dict, claims: dict, key: bytes, digest=hashlib.sha256) -> str:
+        head = b64(json.dumps(header, separators=(",", ":")).encode()) + "." + b64(json.dumps(claims, separators=(",", ":")).encode())
+        return head + "." + b64(hmac.new(key, head.encode(), digest).digest())
+
+    claims = {"sub": str(user.id), "ver": user.token_version, "exp": 4102444800}
+    secret = settings.jwt_secret.encode()
+    # what python-jose issued: HS256, compact JSON, the same claims
+    assert (await client.get("/auth/me", headers=bearer(hand_made({"alg": "HS256", "typ": "JWT"}, claims, secret)))).status_code == 200
+
+    head, body, sig = token.split(".")
+    payload = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
+    payload["sub"] = str(uuid.uuid4())
+    forged = [
+        hand_made({"alg": "HS256", "typ": "JWT"}, {**claims, "exp": 946684800}, secret),  # expired
+        hand_made({"alg": "HS256", "typ": "JWT"}, claims, b"not-the-secret"),  # wrong key
+        hand_made({"alg": "HS512", "typ": "JWT"}, claims, secret, hashlib.sha512),  # another algorithm
+        b64(b'{"alg":"none","typ":"JWT"}') + "." + body + ".",  # unsigned
+        head + "." + b64(json.dumps(payload).encode()) + "." + sig,  # claims changed under the old signature
+        "not.a.token",
+    ]
+    for bad in forged:
+        assert (await client.get("/auth/me", headers=bearer(bad))).status_code == 401, bad
 
 
 async def test_forced_change_blocks_other_routers(client, session):
