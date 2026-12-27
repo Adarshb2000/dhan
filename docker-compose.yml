@@ -61,6 +61,15 @@ services:
       OCR_VLM_TIMEOUT: ${OCR_VLM_TIMEOUT:-300}
       CURRENCY_API_URL: ${CURRENCY_API_URL:-https://api.frankfurter.dev/v1}
       DATA_DIR: ${DATA_DIR:-/data}
+      PUBLIC_URL: ${PUBLIC_URL:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      SMTP_SECURITY: ${SMTP_SECURITY:-starttls}
+      SMTP_VERIFY_CERT: ${SMTP_VERIFY_CERT:-true}
+      WEBAUTHN_RP_ID: ${WEBAUTHN_RP_ID:-}
       FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-172.28.0.0/16}
       ALLOW_SIGNUP: ${ALLOW_SIGNUP:-false}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
@@ -119,6 +128,15 @@ services:
       OCR_VLM_TIMEOUT: ${OCR_VLM_TIMEOUT:-300}
       CURRENCY_API_URL: ${CURRENCY_API_URL:-https://api.frankfurter.dev/v1}
       DATA_DIR: ${DATA_DIR:-/data}
+      PUBLIC_URL: ${PUBLIC_URL:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      SMTP_SECURITY: ${SMTP_SECURITY:-starttls}
+      SMTP_VERIFY_CERT: ${SMTP_VERIFY_CERT:-true}
+      WEBAUTHN_RP_ID: ${WEBAUTHN_RP_ID:-}
     volumes:
       - data_volume:/data
     depends_on:

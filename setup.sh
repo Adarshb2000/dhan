@@ -16,7 +16,10 @@
 #   PAISA_TRUSTED_PROXIES (docker, custom), PAISA_LLM (local|remote), PAISA_LLM_URL,
 #   PAISA_LLM_KEY, PAISA_LLM_MODEL, PAISA_LLM_GPU (nvidia|none, asked only for
 #   the local LLM), PAISA_MAIL (local|cloudflare|none), PAISA_MAIL_DOMAIN,
-#   PAISA_MAIL_SMTP_PORT, PAISA_ADMIN_PASSWORD, PAISA_ACTION (keep|change|update),
+#   PAISA_MAIL_SMTP_PORT, PAISA_SMTP (yes|no: server email, default no), PAISA_SMTP_HOST,
+#   PAISA_SMTP_PORT, PAISA_SMTP_SECURITY (none|starttls|tls), PAISA_SMTP_USER,
+#   PAISA_SMTP_PASSWORD, PAISA_SMTP_FROM, PAISA_SMTP_VERIFY_CERT (true|false),
+#   PAISA_ADMIN_PASSWORD, PAISA_ACTION (keep|change|update),
 #   PAISA_REF (release tag to update to)
 # Other switches: PAISA_CF_IPS_FILE (read Cloudflare ranges from a file instead of
 # downloading them), PAISA_SKIP_UP=1 (write .env only: no Docker checks, no start),
@@ -524,6 +527,7 @@ q_url() {
     bad "The host in the URL may only contain letters, digits, dots and dashes (or be a bracketed IPv6 address)."
   done
   set_quoted CORS_ORIGINS "$url"
+  set_quoted PUBLIC_URL "$url"
   set_quoted PAISA_DOMAIN "$DOMAIN"
 }
 
@@ -908,9 +912,74 @@ q_llm() {
   llm_key=""
 }
 
+# q_email: optional server email (set-password links and sign-in alerts). Skipped by default. No password ever goes
+# in an email; the relay or provider can read what Paisa sends.
+q_email() {
+  if [ -n "$(get_val SMTP_HOST)" ]; then _def=yes; else _def=no; fi
+  info ""
+  info "6. Server email (optional)"
+  info "   Paisa can email people a link to choose their password and tell them about a sign-in from a new device."
+  info "   It needs an SMTP server (your provider's, or a relay). No password is ever sent by email. If unsure: no."
+  read_more README.md
+  pick PAISA_SMTP "$_def" yes no
+  if [ "$ANS" = no ]; then
+    set_val SMTP_HOST ""
+    set_val SMTP_FROM ""
+    set_val SMTP_USER ""
+    set_val SMTP_PASSWORD ""
+    return 0
+  fi
+  _h=$(get_val SMTP_HOST)
+  while :; do
+    ask "   SMTP host" "$_h" PAISA_SMTP_HOST
+    case $ANS in ""|*[!A-Za-z0-9.-]*) bad "Enter a host name such as smtp.example.com."; continue ;; esac
+    break
+  done
+  set_quoted SMTP_HOST "$ANS"
+  _p=$(get_val SMTP_PORT)
+  [ -n "$_p" ] || _p=587
+  while :; do
+    ask "   SMTP port" "$_p" PAISA_SMTP_PORT
+    case $ANS in ""|*[!0-9]*) bad "The port must be a number."; continue ;; esac
+    break
+  done
+  set_val SMTP_PORT "$ANS"
+  info "     1  starttls  - upgrade to TLS on the usual submission port 587"
+  info "     2  tls       - TLS from the start (port 465)"
+  info "     3  none      - no encryption (only for a relay on this machine)"
+  _s=$(get_val SMTP_SECURITY)
+  [ -n "$_s" ] || _s=starttls
+  pick PAISA_SMTP_SECURITY "$_s" starttls tls none
+  set_val SMTP_SECURITY "$ANS"
+  _u=$(get_val SMTP_USER)
+  ask "   SMTP user (blank = no login)" "$_u" PAISA_SMTP_USER
+  if [ -n "$ANS" ]; then
+    is_quotable "$ANS" || die "The SMTP user must not contain a single quote."
+  fi
+  set_quoted SMTP_USER "$ANS"
+  ask_secret "   SMTP password (hidden; blank keeps the saved one)" PAISA_SMTP_PASSWORD
+  if [ -n "$ANS" ]; then
+    is_quotable "$ANS" || die "The SMTP password must not contain a single quote."
+    set_quoted SMTP_PASSWORD "$ANS"
+    ANS=""
+  fi
+  _f=$(get_val SMTP_FROM)
+  while :; do
+    ask "   Send from (for example Paisa <paisa@$DOMAIN>)" "$_f" PAISA_SMTP_FROM
+    [ -n "$ANS" ] || { bad "Enter the sender address."; continue; }
+    is_quotable "$ANS" || { bad "The address must not contain a single quote."; continue; }
+    break
+  done
+  set_quoted SMTP_FROM "$ANS"
+  _v=$(get_val SMTP_VERIFY_CERT)
+  [ -n "$_v" ] || _v=true
+  ask "   Check the server's TLS certificate (true or false; false for a relay with a self-signed one)" "$_v" PAISA_SMTP_VERIFY_CERT
+  case $ANS in false|False|FALSE|no|0) set_val SMTP_VERIFY_CERT false ;; *) set_val SMTP_VERIFY_CERT true ;; esac
+}
+
 q_admin() {
   info ""
-  info "6. Admin password"
+  info "7. Admin password"
   info "   You sign in as \"admin\" with this password, and must choose your own username and password at first login."
   info "   Leave it blank for a random one, shown once at the end. At least 8 characters."
   read_more README.md
@@ -939,6 +1008,7 @@ questions() {
   fi
   q_llm
   q_mail
+  q_email
 
   set_val PROXY_MODE "$PROXY"
   set_val PROXY_SOFTWARE "$SOFT"

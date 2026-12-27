@@ -3,6 +3,7 @@ import { useAuth } from './context/AuthContext.jsx'
 import AppShell from './components/layout/AppShell.jsx'
 import Welcome from './pages/Welcome.jsx'
 import Login from './pages/Login.jsx'
+import SetPassword from './pages/SetPassword.jsx'
 import Register from './pages/Register.jsx'
 import Dashboard from './pages/Dashboard.jsx'
 import Transactions from './pages/Transactions.jsx'
@@ -90,6 +91,7 @@ export default function App() {
           </RedirectIfAuthed>
         }
       />
+      <Route path="/set-password" element={<SetPassword />} />
       <Route
         path="/register"
         element={

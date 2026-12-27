@@ -30,15 +30,15 @@ def _temporary_password() -> str:
     return "".join(secrets.choice(PASSWORD_ALPHABET) for _ in range(PASSWORD_LENGTH))
 
 
-async def list_pending(session: AsyncSession) -> list[tuple[AccessRequest, str | None]]:
-    """Pending requests, oldest first, with the username of the matched account."""
+async def list_pending(session: AsyncSession) -> list[tuple[AccessRequest, str | None, str | None]]:
+    """Pending requests, oldest first, with the username and the stored email address of the matched account."""
     stmt = (
-        select(AccessRequest, User.username)
+        select(AccessRequest, User.username, User.email)
         .outerjoin(User, User.id == AccessRequest.user_id)
         .where(AccessRequest.status == "pending")
         .order_by(AccessRequest.created_at, AccessRequest.id)
     )
-    return [(row[0], row[1]) for row in (await session.execute(stmt)).all()]
+    return [(row[0], row[1], row[2]) for row in (await session.execute(stmt)).all()]
 
 
 async def _close(
@@ -70,8 +70,11 @@ async def _free_username(session: AsyncSession, email: str) -> str:
     raise AssertionError("unreachable: the candidates never end")
 
 
-async def create_account(session: AsyncSession, admin: User, request_id: uuid.UUID) -> tuple[User, str]:
-    """Create the requested account. Returns it with its temporary password. Commits."""
+async def create_account(
+    session: AsyncSession, admin: User, request_id: uuid.UUID, *, send_email: bool = False
+) -> tuple[User, str | None]:
+    """Create the requested account. Returns it with its temporary password, or with None when an emailed link will
+    replace the password (the account then has a random one that is never shown). Commits."""
     req = await _close(session, admin, request_id, status="done", kind="access")
     existing = await auth_service.get_user_by_email(session, req.email)
     if existing is not None:
@@ -80,17 +83,24 @@ async def create_account(session: AsyncSession, admin: User, request_id: uuid.UU
     data = AdminUserCreate(
         username=await _free_username(session, req.email), name=req.name, password=password, email=req.email
     )
-    return await service.create_user(session, data), password
+    return await service.create_user(session, data), None if send_email else password
 
 
-async def reset_password(session: AsyncSession, admin: User, request_id: uuid.UUID) -> tuple[User, str]:
-    """Give the matched account a temporary password. Returns both. Commits."""
+async def reset_password(
+    session: AsyncSession, admin: User, request_id: uuid.UUID, *, send_email: bool = False
+) -> tuple[User, str | None]:
+    """Give the matched account a temporary password. Returns both, the password being None when an emailed link will
+    replace it (as in create_account). Commits."""
     req = await _close(session, admin, request_id, status="done", kind="password_reset")
     if req.user_id == admin.id:
         # It would end this very session, and with it the only view of the new password.
         raise RequestConflict("This is your own account. Change your password in Settings instead.")
+    if send_email:
+        target = await session.get(User, req.user_id)
+        if target is None or not target.email:
+            raise RequestConflict("This account has no email address. Reset it with a temporary password instead.")
     password = _temporary_password()
-    return await service.reset_password(session, req.user_id, password), password
+    return await service.reset_password(session, req.user_id, password), None if send_email else password
 
 
 async def dismiss(session: AsyncSession, admin: User, request_id: uuid.UUID) -> None:

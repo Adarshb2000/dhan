@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from 'react'
-import { createUser, deleteUser, listUsers, resetUserPassword, updateUser } from '../api/admin.js'
+import { createUser, deleteUser, listPendingLinks, listUsers, resetUserPassword, sendPasswordLink, updateUser } from '../api/admin.js'
 import AccessRequests from '../components/admin/AccessRequests.jsx'
+import LinkNotice from '../components/admin/LinkNotice.jsx'
 import { useAuth } from '../context/AuthContext.jsx'
 import { useToast } from '../context/ToastContext.jsx'
+import { formatWhen } from '../mail/format.js'
 import { generatePassword } from '../utils/password.js'
 import '../components/settings/Settings.css'
 import './AdminUsers.css'
@@ -10,7 +12,7 @@ import './AdminUsers.css'
 const EMPTY_FORM = { username: '', name: '', email: '', password: '', is_admin: false }
 
 export default function AdminUsers() {
-  const { user: me } = useAuth()
+  const { user: me, emailEnabled } = useAuth()
   const toast = useToast()
   const [users, setUsers] = useState(null)
   const [form, setForm] = useState(EMPTY_FORM)
@@ -21,6 +23,11 @@ export default function AdminUsers() {
   const [busyId, setBusyId] = useState(null)
   // A generated password stays visible so the admin can pass it on.
   const [shown, setShown] = useState(null)
+  // What happened to an emailed link (see LinkNotice), and which users have one that still works.
+  const [notice, setNotice] = useState(null)
+  const [links, setLinks] = useState({})
+  // The reset panel: send a link by email instead of typing a password.
+  const [panelEmail, setPanelEmail] = useState(false)
 
   const load = useCallback(async () => {
     try {
@@ -29,7 +36,14 @@ export default function AdminUsers() {
       toast.fromError(err, 'Could not load users.')
       setUsers([])
     }
-  }, [toast])
+    if (emailEnabled) {
+      try {
+        setLinks(Object.fromEntries((await listPendingLinks()).map((l) => [l.user_id, l])))
+      } catch {
+        setLinks({})
+      }
+    }
+  }, [toast, emailEnabled])
 
   useEffect(() => {
     load()
@@ -71,13 +85,46 @@ export default function AdminUsers() {
   function openPanel(u, kind) {
     setPanel({ id: u.id, kind })
     setPanelValue('')
+    setPanelEmail(kind === 'reset' && emailEnabled && Boolean(u.email))
+  }
+
+  function noticeOf(u, purpose, out) {
+    return {
+      userId: u.id,
+      username: u.username,
+      name: u.name,
+      email: u.email,
+      purpose,
+      emailed: out.emailed,
+      error: out.email_error,
+      link: out.link,
+    }
+  }
+
+  async function sendAgain(u) {
+    setBusyId(u.id)
+    try {
+      const out = await sendPasswordLink(u.id, links[u.id]?.purpose)
+      if (out.emailed) toast.success(`Link sent again to ${u.email}`)
+      else setNotice(noticeOf(u, out.purpose, out))
+      await load()
+    } catch (err) {
+      toast.fromError(err, 'Could not send the link.')
+    } finally {
+      setBusyId(null)
+    }
   }
 
   async function submitReset(u) {
     setBusyId(u.id)
     try {
-      await resetUserPassword(u.id, panelValue)
-      setShown({ username: u.username, password: panelValue })
+      if (panelEmail) {
+        const out = await resetUserPassword(u.id, { sendEmail: true })
+        setNotice(noticeOf(u, 'reset', out))
+      } else {
+        await resetUserPassword(u.id, { password: panelValue })
+        setShown({ username: u.username, password: panelValue })
+      }
       setPanel(null)
       toast.success(`Password reset for ${u.username}`)
       await load()
@@ -117,6 +164,8 @@ export default function AdminUsers() {
           </button>
         </section>
       )}
+
+      {notice && <LinkNotice notice={notice} onChange={setNotice} onClose={() => setNotice(null)} />}
 
       <AccessRequests onHandled={load} />
 
@@ -180,6 +229,15 @@ export default function AdminUsers() {
                     </div>
                   </div>
 
+                  {links[u.id] && (
+                    <p className="settings-hint">
+                      Link open until {formatWhen(links[u.id].link_until)}.{' '}
+                      <button type="button" className="link-btn" disabled={busyId === u.id} onClick={() => sendAgain(u)}>
+                        Send again
+                      </button>
+                    </p>
+                  )}
+
                   <div className="admin-actions">
                     <button type="button" className="btn btn-secondary" disabled={busyId === u.id} onClick={() => patch(u, { is_admin: !u.is_admin }, u.is_admin ? `${u.username} is no longer admin` : `${u.username} is now admin`)}>
                       {u.is_admin ? 'Remove admin' : 'Make admin'}
@@ -205,15 +263,25 @@ export default function AdminUsers() {
                         <strong>A reset permanently locks every email stored in {u.username}’s Inbox</strong> and signs them
                         out. Their accounts and transactions stay.
                       </p>
-                      <label htmlFor={`rp-${u.id}`}>New temporary password</label>
+                      {emailEnabled && u.email && (
+                        <label className="admin-check">
+                          <input type="checkbox" checked={panelEmail} onChange={(e) => setPanelEmail(e.target.checked)} />{' '}
+                          Email {u.email} a link to choose a password (no password is shown)
+                        </label>
+                      )}
+                      {!panelEmail && (
+                        <>
+                          <label htmlFor={`rp-${u.id}`}>New temporary password</label>
+                          <div className="admin-inline">
+                            <input id={`rp-${u.id}`} value={panelValue} onChange={(e) => setPanelValue(e.target.value)} minLength={8} maxLength={128} autoComplete="off" />
+                            <button type="button" className="btn btn-secondary" onClick={() => setPanelValue(generatePassword())}>
+                              Generate
+                            </button>
+                          </div>
+                        </>
+                      )}
                       <div className="admin-inline">
-                        <input id={`rp-${u.id}`} value={panelValue} onChange={(e) => setPanelValue(e.target.value)} minLength={8} maxLength={128} autoComplete="off" />
-                        <button type="button" className="btn btn-secondary" onClick={() => setPanelValue(generatePassword())}>
-                          Generate
-                        </button>
-                      </div>
-                      <div className="admin-inline">
-                        <button type="button" className="btn btn-primary" disabled={busyId === u.id || panelValue.length < 8} onClick={() => submitReset(u)}>
+                        <button type="button" className="btn btn-primary" disabled={busyId === u.id || (!panelEmail && panelValue.length < 8)} onClick={() => submitReset(u)}>
                           Reset
                         </button>
                         <button type="button" className="btn btn-secondary" onClick={() => setPanel(null)}>

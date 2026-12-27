@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState } from 
 import { getAuthConfig, getMe } from '../api/auth.js'
 import api, { setPasswordChangeHandler, setUnauthorizedHandler } from '../api/client.js'
 import { deleteMailKeys, storeMailKeyInBackground } from '../crypto/keyStore.js'
+import { deviceId } from '../utils/device.js'
 import { clearAppCaches } from '../utils/pwa.js'
 
 const TOKEN_KEY = 'paisa_token'
@@ -31,6 +32,8 @@ export function AuthProvider({ children }) {
   const [sessionEnded, setSessionEnded] = useState(false)
   // null until GET /auth/config answers; the sign-up link stays hidden meanwhile.
   const [allowSignup, setAllowSignup] = useState(null)
+  // Server email is set up: an admin can email a set-password link instead of handing over a password.
+  const [emailEnabled, setEmailEnabled] = useState(false)
 
   useEffect(() => {
     setUnauthorizedHandler(clearSession)
@@ -44,7 +47,10 @@ export function AuthProvider({ children }) {
 
   useEffect(() => {
     getAuthConfig()
-      .then((cfg) => setAllowSignup(Boolean(cfg.allow_signup)))
+      .then((cfg) => {
+        setAllowSignup(Boolean(cfg.allow_signup))
+        setEmailEnabled(Boolean(cfg.email_enabled))
+      })
       .catch(() => setAllowSignup(false))
   }, [])
 
@@ -79,7 +85,7 @@ export function AuthProvider({ children }) {
   async function login(username, password) {
     setLoading(true)
     try {
-      const { data } = await api.post('/auth/login', { username, password })
+      const { data } = await api.post('/auth/login', { username, password, device_id: deviceId() })
       persistSession(data, password)
       return data
     } finally {
@@ -128,6 +134,7 @@ export function AuthProvider({ children }) {
       userFresh,
       loading,
       allowSignup,
+      emailEnabled,
       sessionEnded,
       login,
       register,
@@ -136,10 +143,12 @@ export function AuthProvider({ children }) {
       // Store a session returned by the server after changing credentials. The key keeps its key_id
       // on a password change, so a key already stored is kept; `password` is the new one.
       applySession: (data, password) => persistSession(data, password, true),
+      // Store a session from a set-password link: the mail key is a new one, so it replaces any stored key.
+      signInWithLink: (data, password) => persistSession(data, password),
       isAuthenticated: Boolean(token),
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [token, user, userFresh, loading, allowSignup, sessionEnded],
+    [token, user, userFresh, loading, allowSignup, emailEnabled, sessionEnded],
   )
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>

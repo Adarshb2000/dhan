@@ -5,7 +5,7 @@ from datetime import date, datetime, timedelta, timezone
 
 import jwt
 from passlib.context import CryptContext
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -13,7 +13,7 @@ from app.auth.schemas import LoginRequest, ProfileUpdate, RegisterRequest
 from app.auth.seed import seed_defaults
 from app.config import settings
 from app.mail import keys as mail_keys
-from app.models import Account, Transaction, User
+from app.models import Account, PasswordLink, Transaction, User
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 # Verified against when a login names no user, to even out response time.
@@ -196,6 +196,9 @@ async def set_password(
     else:
         await mail_keys.install_new_key(user, new_password)
     user.password_hash = hash_password(new_password)
+    # An emailed set-password link must not outlive a password that was just set another way. (links.use marks its own
+    # link used first, so it is not touched here.)
+    await session.execute(delete(PasswordLink).where(PasswordLink.user_id == user.id, PasswordLink.used_at.is_(None)))
     user.must_change_password = must_change
     user.token_version = (user.token_version or 0) + 1
 

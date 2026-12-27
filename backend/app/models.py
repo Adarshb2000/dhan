@@ -147,6 +147,44 @@ class AccessRequest(Base):
     )
 
 
+class PasswordLink(Base):
+    """A set-password link emailed to a user (Phase 24.1). Only the SHA-256 of the token is stored; the token itself
+    travels in the URL fragment. Works once, until ``expires_at``."""
+
+    __tablename__ = "password_links"
+    __table_args__ = (
+        CheckConstraint("purpose IN ('welcome', 'reset')", name="ck_password_links_purpose"),
+        Index("ix_password_links_user_id", "user_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=_uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    purpose: Mapped[str] = mapped_column(String(8), nullable=False)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class KnownDevice(Base):
+    """A browser a user has signed in from (Phase 24.1), for the new sign-in alert. ``device_hash`` is the SHA-256 of
+    the user id and the browser's random device id. ``alerted_at`` is when a new-device alert was sent for this row."""
+
+    __tablename__ = "known_devices"
+    __table_args__ = (UniqueConstraint("user_id", "device_hash", name="uq_known_devices_user_device"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=_uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    device_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    first_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    last_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    user_agent: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    alerted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class Account(Base):
     __tablename__ = "accounts"
     __table_args__ = (

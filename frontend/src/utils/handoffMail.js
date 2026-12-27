@@ -1,5 +1,6 @@
 // The mail an admin sends after creating an account or resetting a password. `result` is what the server returned:
-// { username, name, email, password }. `kind` is the request's kind.
+// { username, name, email, password } or, when an emailed link could not be sent, { username, name, email, link }.
+// `kind` is the request's kind.
 export function handoffMail(kind, result, site) {
   const isNew = kind === 'access'
   const subject = isNew ? 'Your Paisa account' : 'Your new Paisa password'
@@ -10,9 +11,13 @@ export function handoffMail(kind, result, site) {
     '',
     `Site: ${site}`,
     `Username: ${result.username}`,
-    `Temporary password: ${result.password}`,
-    '',
-    isNew ? 'You will choose a new password at first sign-in.' : 'You will choose a new password when you sign in.',
+    ...(result.link
+      ? ['', 'Open this link to choose your password. It works once, for 24 hours:', result.link]
+      : [
+          `Temporary password: ${result.password}`,
+          '',
+          isNew ? 'You will choose a new password at first sign-in.' : 'You will choose a new password when you sign in.',
+        ]),
   ]
   return { to: result.email, subject, body: lines.join('\n'), href: result.email && mailtoHref(result.email, subject, lines) }
 }

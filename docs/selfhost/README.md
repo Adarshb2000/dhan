@@ -67,7 +67,8 @@ The questions, in order. Setup explains each one before it asks, names the guide
 4. **Local language model.** `yes` runs the models on this server (6 GB RAM, [guide](llm-local.md)); `no` asks for the address, key and model name of a remote OpenAI-compatible service ([guide](llm-remote.md)).
    - **NVIDIA GPU.** Asked only when you chose local models: is an NVIDIA GPU already set up for Docker (driver plus NVIDIA Container Toolkit, so `docker run --rm --gpus all ubuntu nvidia-smi` works)? The default is no, and paisa never detects it for you. `yes` makes the models run on the GPU ([guide](llm-gpu.md)).
 5. **Mail.** Paisa gives each user a private address like `k3x9...@<mail domain>`; forward bank and receipt mail there. Using your app domain as the mail domain is fine. 1 `local` receives mail on this server (port 25, DNS records, [guide](mail-local.md)); 2 `cloudflare` uses a Cloudflare Email Worker and needs no open port ([guide](mail-cloudflare.md)); 3 `none` skips it. For `local` setup prints the DNS records to create. You can add mail later by running `./setup.sh` again.
-6. **Admin password.** Leave blank to get a random one.
+6. **Server email (optional).** Skipped by default. Say `yes` to give an SMTP server (host, port, security, login, sender address); Paisa then emails a link to choose a password and a notice about a sign-in from a new device. See [Server email](#server-email-optional).
+7. **Admin password.** Leave blank to get a random one.
 
 For a public URL setup then prints **"Records and settings to create"**: a table of every DNS record (see [section 3](#3-dns-records)), the ports to open, the Cloudflare SSL/TLS mode, and a config block for your proxy software that forwards to the right upstream (`127.0.0.1:3426`, this server's LAN IP and port 3426 for a Docker proxy using the published port, or `paisa-frontend:3000` for a container attached to `paisa-network`). It waits for Enter. You can also do this later.
 
@@ -111,6 +112,30 @@ The Inbox opens sealed mail in your browser with the Web Crypto API, which brows
 Each user gets a private forwarding address under Inbox, Connect email. They set up forwarding in their mail account; mail is sealed to their key on arrival and only their browser can open it. Send users to [forwarding from Gmail or Outlook](mail-forwarding.md). The server side is [mail-local.md](mail-local.md) or [mail-cloudflare.md](mail-cloudflare.md).
 
 Each browser asks once for the user's paisa password to unlock the mail key. If an admin resets a password (or you use the command in section 10), a new key is created and mail received before the reset can no longer be opened.
+
+### Server email (optional)
+
+Separate from receiving your mail: Paisa can also *send* three kinds of message, from an SMTP server you provide. They are off until you set it up, and nothing changes while they are off.
+
+- **Access approved** and **password reset**: an admin can email the person a link to choose their own password, instead of handing over a temporary one. The link works once, for 24 hours. The token is in the part of the address after `#`, so it never reaches a server log. If the email fails the admin sees why and can try again or copy the link.
+- **New sign-in**: a notice when someone signs in from a browser the account has not used before (never the first one). It names the time and a short browser and system name, no address.
+
+No message ever contains a password (a mail relay or provider can read what it carries), amounts, accounts or mail text.
+
+Set these in `.env` (`./setup.sh` asks for them; the question is skipped by default) and run `docker compose up -d`:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `PUBLIC_URL` | empty | The address people open, such as `https://paisa.example.com`, no trailing slash. Setup writes it from your public URL. Needed for links in email and for passkeys. |
+| `SMTP_HOST` | empty | Empty means email is off. |
+| `SMTP_PORT` | `587` | |
+| `SMTP_USER`, `SMTP_PASSWORD` | empty | Login. An empty user means no login. The password is never logged or shown. |
+| `SMTP_FROM` | empty | For example `Paisa <paisa@example.com>`. Required with `SMTP_HOST`. |
+| `SMTP_SECURITY` | `starttls` | `none`, `starttls` or `tls`. |
+| `SMTP_VERIFY_CERT` | `true` | `false` for a relay on the same machine with a self-signed certificate. |
+| `WEBAUTHN_RP_ID` | host of `PUBLIC_URL` | For passkeys (a later release): the host or a parent domain of it. |
+
+Email is on when `SMTP_HOST`, `SMTP_FROM` and `PUBLIC_URL` are all set. Test it by creating a user with your own address and choosing "Email a link". Without a terminal, setup reads `PAISA_SMTP=yes`, `PAISA_SMTP_HOST`, `PAISA_SMTP_PORT`, `PAISA_SMTP_SECURITY`, `PAISA_SMTP_USER`, `PAISA_SMTP_PASSWORD`, `PAISA_SMTP_FROM` and `PAISA_SMTP_VERIFY_CERT`.
 
 ## 8. Upgrading
 

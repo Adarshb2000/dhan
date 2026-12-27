@@ -53,3 +53,19 @@ export async function requestPassword(identifier) {
   const { data } = await api.post('/auth/password-requests', { identifier })
   return data.detail
 }
+
+// The set-password page. `check` gives { purpose, username, name } or fails with 410 when the link is used or expired.
+export async function checkPasswordLink(token) {
+  const { data } = await api.post('/auth/password-links/check', { token })
+  return data
+}
+
+// Sets the password and signs in: returns the same body as /auth/login.
+export async function usePasswordLink(token, newPassword, deviceId) {
+  const { data } = await api.post('/auth/password-links/use', {
+    token,
+    new_password: newPassword,
+    ...(deviceId ? { device_id: deviceId } : {}),
+  })
+  return data
+}

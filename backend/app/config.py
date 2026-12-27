@@ -1,4 +1,4 @@
-from typing import List
+from typing import List, Literal
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -92,12 +92,36 @@ class Settings(BaseSettings):
     # Shared secret for POST /mail/inbound (Cloudflare Email Worker). Empty: the endpoint does not exist.
     mail_inbound_token: str = Field(default="", alias="MAIL_INBOUND_TOKEN")
 
+    # Public address and server email (Phase 24). PUBLIC_URL is what users open, no trailing slash: links in email
+    # and passkeys need it. Empty SMTP_HOST means email is off and everything behaves as before.
+    public_url: str = Field(default="", alias="PUBLIC_URL")
+    smtp_host: str = Field(default="", alias="SMTP_HOST")
+    smtp_port: int = Field(default=587, alias="SMTP_PORT")
+    smtp_user: str = Field(default="", alias="SMTP_USER")
+    smtp_password: str = Field(default="", alias="SMTP_PASSWORD")
+    smtp_from: str = Field(default="", alias="SMTP_FROM")
+    # none | starttls | tls
+    smtp_security: Literal["none", "starttls", "tls"] = Field(default="starttls", alias="SMTP_SECURITY")
+    # false: accept a self-signed certificate (a relay on the same machine).
+    smtp_verify_cert: bool = Field(default=True, alias="SMTP_VERIFY_CERT")
+    # Passkeys belong to this domain: the host of PUBLIC_URL or a parent of it. Empty: the host of PUBLIC_URL.
+    webauthn_rp_id: str = Field(default="", alias="WEBAUTHN_RP_ID")
+
     # Data
     data_dir: str = Field(default="/data", alias="DATA_DIR")
 
     @property
     def cors_origins(self) -> List[str]:
         return [origin.strip() for origin in self.cors_origins_raw.split(",") if origin.strip()]
+
+    @property
+    def email_enabled(self) -> bool:
+        return bool(self.smtp_host.strip() and self.smtp_from.strip() and self.public_url.strip())
+
+    @property
+    def passkeys_enabled(self) -> bool:
+        url = self.public_url.strip()
+        return url.startswith("https://") or url.startswith("http://localhost")
 
     @property
     def investment_sender_domains(self) -> List[str]:

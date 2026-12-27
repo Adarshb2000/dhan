@@ -4,14 +4,17 @@ import asyncio
 import time
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth import ratelimit, requests, reset, service
+from app.auth import devices, links, ratelimit, requests, reset, service
 from app.auth.schemas import (
     AccessRequestIn,
     AuthConfig,
     ChangeCredentialsRequest,
+    LinkInfoOut,
+    LinkTokenIn,
+    LinkUseIn,
     LoginRequest,
     PasswordRequestIn,
     ProfileUpdate,
@@ -44,7 +47,12 @@ def _token_out(user: User) -> TokenOut:
 
 @router.get("/config", response_model=AuthConfig)
 async def auth_config() -> AuthConfig:
-    return AuthConfig(allow_signup=settings.allow_signup, mail_enabled=mail_enabled())
+    return AuthConfig(
+        allow_signup=settings.allow_signup,
+        mail_enabled=mail_enabled(),
+        email_enabled=settings.email_enabled,
+        passkeys_enabled=settings.passkeys_enabled,
+    )
 
 
 @router.post("/register", status_code=status.HTTP_201_CREATED, response_model=TokenOut)
@@ -59,7 +67,12 @@ async def register(data: RegisterRequest, session: AsyncSession = Depends(get_db
 
 
 @router.post("/login", response_model=TokenOut)
-async def login(data: LoginRequest, request: Request, session: AsyncSession = Depends(get_db)) -> TokenOut:
+async def login(
+    data: LoginRequest,
+    request: Request,
+    background: BackgroundTasks,
+    session: AsyncSession = Depends(get_db),
+) -> TokenOut:
     ip = request.client.host if request.client else "unknown"
     limited = ratelimit.should_limit(ip)
     wait = ratelimit.retry_after(ip, data.username) if limited else 0
@@ -76,7 +89,62 @@ async def login(data: LoginRequest, request: Request, session: AsyncSession = De
             ratelimit.record_failure(ip, data.username)
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
     ratelimit.reset(ip, data.username)
-    return _token_out(user)
+    out = _token_out(user)  # before record(): its commit expires the user row
+    alert = await devices.record(session, user, data.device_id, request.headers.get("user-agent"))
+    if alert is not None:
+        background.add_task(devices.send_alert, alert)
+    return out
+
+
+def _link_limit(request: Request) -> tuple[str, str, bool]:
+    """(ip, rate-limit key, whether limited). Wrong or used tokens count against the caller, like wrong passwords; the
+    key holds ":" so it never touches a login's counter."""
+    ip = request.client.host if request.client else "unknown"
+    limited = ratelimit.should_limit(ip)
+    wait = ratelimit.retry_after(ip, "link:token") if limited else 0
+    if wait:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many failed attempts. Try again later.",
+            headers={"Retry-After": str(wait)},
+        )
+    return ip, "link:token", limited
+
+
+def _gone() -> HTTPException:
+    return HTTPException(status_code=status.HTTP_410_GONE, detail="This link has expired or was already used")
+
+
+@router.post("/password-links/check", response_model=LinkInfoOut)
+async def check_password_link(
+    data: LinkTokenIn, request: Request, session: AsyncSession = Depends(get_db)
+) -> LinkInfoOut:
+    ip, key, limited = _link_limit(request)
+    try:
+        link, user = await links.check(session, data.token)
+    except links.LinkInvalid as exc:
+        if limited:
+            ratelimit.record_failure(ip, key)
+        raise _gone() from exc
+    return LinkInfoOut(purpose=link.purpose, username=user.username, name=user.name)
+
+
+@router.post("/password-links/use", response_model=TokenOut)
+async def use_password_link(
+    data: LinkUseIn, request: Request, session: AsyncSession = Depends(get_db)
+) -> TokenOut:
+    ip, key, limited = _link_limit(request)
+    try:
+        user = await links.use(session, data.token, data.new_password)
+    except links.LinkInvalid as exc:
+        await session.rollback()
+        if limited:
+            ratelimit.record_failure(ip, key)
+        raise _gone() from exc
+    out = _token_out(user)
+    # The person just asked for this sign-in: remember the browser, never alert.
+    await devices.record(session, user, data.device_id, request.headers.get("user-agent"), alert=False)
+    return out
 
 
 def _limit_requests(request: Request, kind: str) -> None:

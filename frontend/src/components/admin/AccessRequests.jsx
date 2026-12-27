@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { dismissRequest, handleRequest } from '../../api/admin.js'
 import { useAccessRequests } from '../../context/AccessRequestsContext.jsx'
 import { useToast } from '../../context/ToastContext.jsx'
+import LinkNotice from './LinkNotice.jsx'
 import { copyText, formatWhen } from '../../mail/format.js'
 import { handoffMail } from '../../utils/handoffMail.js'
 
@@ -60,6 +61,8 @@ export default function AccessRequests({ onHandled }) {
   const [busyId, setBusyId] = useState(null)
   // Messages not sent yet. Each holds a password that cannot be shown again, so a second one never replaces the first.
   const [messages, setMessages] = useState([])
+  // Requests where the admin turned the emailed link off (the default is on whenever it can be sent).
+  const [noEmail, setNoEmail] = useState(() => new Set())
 
   useEffect(() => {
     refresh()
@@ -71,10 +74,25 @@ export default function AccessRequests({ onHandled }) {
       if (action === 'dismiss') {
         await dismissRequest(req.id)
       } else {
-        const result = await handleRequest(req.id, action)
-        const mail = handoffMail(req.kind, result, window.location.origin)
-        setMessages((list) => [{ id: req.id, kind: req.kind, username: result.username, mail }, ...list])
-        if (mail.href) openMailApp(mail.href)
+        const sendEmail = req.can_email && !noEmail.has(req.id)
+        const result = await handleRequest(req.id, action, { sendEmail })
+        if (sendEmail) {
+          const notice = {
+            userId: result.user_id,
+            username: result.username,
+            name: result.name,
+            email: result.email,
+            purpose: result.purpose,
+            emailed: result.emailed,
+            error: result.email_error,
+            link: result.link,
+          }
+          setMessages((list) => [{ id: req.id, notice }, ...list])
+        } else {
+          const mail = handoffMail(req.kind, result, window.location.origin)
+          setMessages((list) => [{ id: req.id, kind: req.kind, username: result.username, mail }, ...list])
+          if (mail.href) openMailApp(mail.href)
+        }
         onHandled()
       }
     } catch (err) {
@@ -88,9 +106,19 @@ export default function AccessRequests({ onHandled }) {
   return (
     <section className="settings-section" aria-label="Requests">
       <h2 className="section-head__title settings-section__title">Requests</h2>
-      {messages.map((m) => (
-        <Message key={m.id} {...m} onClose={() => setMessages((list) => list.filter((x) => x.id !== m.id))} />
-      ))}
+      {messages.map((m) => {
+        const close = () => setMessages((list) => list.filter((x) => x.id !== m.id))
+        return m.notice ? (
+          <LinkNotice
+            key={m.id}
+            notice={m.notice}
+            onChange={(notice) => setMessages((list) => list.map((x) => (x.id === m.id ? { ...x, notice } : x)))}
+            onClose={close}
+          />
+        ) : (
+          <Message key={m.id} {...m} onClose={close} />
+        )
+      })}
       <div className="settings-card card">
         {requests.length === 0 ? (
           <p className="settings-hint">No requests waiting.</p>
@@ -116,6 +144,23 @@ export default function AccessRequests({ onHandled }) {
                       <strong>A reset permanently locks every email stored in {req.username}’s Inbox</strong> and signs them
                       out. Their accounts and transactions stay. Anyone can send this request, so check with them first.
                     </p>
+                  )}
+                  {req.can_email && (
+                    <label className="admin-check">
+                      <input
+                        type="checkbox"
+                        checked={!noEmail.has(req.id)}
+                        onChange={(e) =>
+                          setNoEmail((set) => {
+                            const next = new Set(set)
+                            if (e.target.checked) next.delete(req.id)
+                            else next.add(req.id)
+                            return next
+                          })
+                        }
+                      />{' '}
+                      Email a link to choose a password (no password is shown)
+                    </label>
                   )}
                   <div className="admin-actions">
                     <button

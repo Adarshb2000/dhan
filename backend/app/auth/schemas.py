@@ -18,6 +18,9 @@ ThemeMode = Literal["light", "dark", "system"]
 class AuthConfig(BaseModel):
     allow_signup: bool
     mail_enabled: bool = False
+    # Server email is set up (SMTP_HOST, SMTP_FROM and PUBLIC_URL), and passkeys can be used on PUBLIC_URL.
+    email_enabled: bool = False
+    passkeys_enabled: bool = False
 
 
 class RegisterRequest(BaseModel):
@@ -37,6 +40,8 @@ class RegisterRequest(BaseModel):
 class LoginRequest(BaseModel):
     username: str = Field(min_length=1, max_length=255)
     password: str
+    # The browser's random id (localStorage "paisa-device"), for the new sign-in alert.
+    device_id: str | None = Field(default=None, max_length=100)
 
 
 class UserOut(BaseModel):
@@ -158,3 +163,19 @@ class PasswordRequestIn(BaseModel):
 
 class RequestReceived(BaseModel):
     detail: str
+
+
+class LinkTokenIn(BaseModel):
+    token: str = Field(min_length=1, max_length=200)
+
+
+class LinkInfoOut(BaseModel):
+    purpose: Literal["welcome", "reset"]
+    username: str
+    name: str
+
+
+class LinkUseIn(BaseModel):
+    token: str = Field(min_length=1, max_length=200)
+    new_password: str = Field(min_length=8, max_length=128)
+    device_id: str | None = Field(default=None, max_length=100)

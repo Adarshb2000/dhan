@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext.jsx'
 import PasswordRequestModal from '../components/public/PasswordRequestModal.jsx'
 import './Auth.css'
@@ -11,7 +11,9 @@ export default function Login() {
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
   const [submitting, setSubmitting] = useState(false)
-  const [forgot, setForgot] = useState(false)
+  const [params] = useSearchParams()
+  // /login?forgot=1 (from an expired set-password link) opens the password request straight away.
+  const [forgot, setForgot] = useState(params.get('forgot') === '1')
 
   async function handleSubmit(e) {
     e.preventDefault()
