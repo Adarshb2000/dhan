@@ -245,7 +245,7 @@ async def test_an_expired_challenge_is_refused(client, session, user):
 
 async def test_a_challenge_lasts_five_minutes(client, session, user):
     await client.post("/auth/passkeys/login/options")
-    left = (await session.execute(select(WebauthnChallenge.expires_at - func.now()))).scalar_one()
+    left = (await session.execute(select(WebauthnChallenge.expires_at - func.clock_timestamp()))).scalar_one()
     assert timedelta(minutes=4, seconds=50) < left <= timedelta(minutes=5)
 
 
