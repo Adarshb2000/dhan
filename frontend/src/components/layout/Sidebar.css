@@ -12,7 +12,7 @@
     display: flex;
     flex-direction: column;
     gap: 0;
-    padding: var(--space-4) var(--space-4) 0;
+    padding: calc(var(--space-4) + var(--standalone-top)) var(--space-4) 0;
     border-right: 1px solid var(--border-1);
     overflow-y: auto;
     /* Above the page, so the quick-actions scrim (a child) covers all of it. */

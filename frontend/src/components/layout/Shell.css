@@ -18,9 +18,9 @@
 
 .offline-banner {
   position: sticky;
-  top: 0;
+  top: var(--standalone-top);
   z-index: 300;
-  padding: calc(var(--space-2) + env(safe-area-inset-top)) var(--space-4) var(--space-2);
+  padding: var(--space-2) var(--space-4);
   text-align: center;
   font-size: var(--fs-xs);
   font-weight: var(--fw-bold);
@@ -35,6 +35,21 @@
 
 .app-shell__column {
   min-width: 0;
+  padding-top: var(--standalone-top);
+}
+
+/* A solid strip behind the status bar in the home-screen app, so scrolled content never shows through
+   it. Zero high in a browser tab. */
+.app-shell::after {
+  content: '';
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: var(--standalone-top);
+  background: var(--surface-0);
+  z-index: 350;
+  pointer-events: none;
 }
 
 @media (min-width: 1024px) {

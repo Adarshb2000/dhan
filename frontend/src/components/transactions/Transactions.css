@@ -500,7 +500,7 @@
 
 .transaction-group__date {
   position: sticky;
-  top: 0;
+  top: var(--standalone-top);
   z-index: 5;
   padding: var(--space-2) 0;
   background: var(--surface-0);

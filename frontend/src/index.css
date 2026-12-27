@@ -143,6 +143,24 @@ h3,
     var(--accent-fill) border-box;
 }
 
+/* Home-screen app (PWA): the status bar is translucent (apple-mobile-web-app-status-bar-style
+   black-translucent), so the page starts under the notch. --standalone-top is the notch height there and
+   0 in a browser tab, which has its own toolbar above the page. The class covers older iOS, where
+   (display-mode: standalone) does not match; main.jsx sets it. */
+:root {
+  --standalone-top: 0px;
+}
+
+@media (display-mode: standalone) {
+  :root {
+    --standalone-top: env(safe-area-inset-top, 0px);
+  }
+}
+
+:root.standalone {
+  --standalone-top: env(safe-area-inset-top, 0px);
+}
+
 .page-container {
   width: 100%;
   max-width: var(--page-max-width);

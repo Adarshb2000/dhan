@@ -5,11 +5,14 @@ import './styles/theme.css'
 import './index.css'
 import './styles/components.css'
 import App from './App.jsx'
+import { isStandalone } from './utils/pwa.js'
 import { AuthProvider } from './context/AuthContext.jsx'
 import { ThemeProvider } from './context/ThemeContext.jsx'
 import ThemeSync from './context/ThemeSync.jsx'
 import { ToastProvider } from './context/ToastContext.jsx'
 import { PwaProvider } from './context/PwaContext.jsx'
+
+if (isStandalone()) document.documentElement.classList.add('standalone')
 
 createRoot(document.getElementById('root')).render(
   <StrictMode>
