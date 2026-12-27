@@ -55,3 +55,15 @@ def new_sign_in(*, name: str, when: str, device: str, site: str) -> tuple[str, s
         ],
     )
     return "New sign-in to Paisa", text, html
+
+
+def passkey_added(*, name: str, passkey_name: str, when: str, site: str) -> tuple[str, str, str]:
+    text, html = _page(
+        name,
+        [
+            f"A passkey named {passkey_name} was added to your Paisa account on {when} (IST).",
+            "If this was not you, change your password in Settings, remove the passkey there, and ask your admin to sign out every device.",
+            f"Paisa: {site}",
+        ],
+    )
+    return "A passkey was added to your Paisa account", text, html

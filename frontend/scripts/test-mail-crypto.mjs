@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { gzipSync } from 'node:zlib'
-import { b64decode, gunzip, openSealed, unwrapPrivateKey, WrongKeyPassword } from '../src/crypto/mailCrypto.js'
+import { b64decode, gunzip, openSealed, PasskeyUnwrapError, passkeyKek, unwrapFromPasskey, unwrapPrivateKey, wrapForPasskey, WrongKeyPassword } from '../src/crypto/mailCrypto.js'
 import { parseMime } from '../src/mail/mime.js'
 import { safeGmailLink } from '../src/mail/gmailLink.js'
 import { isSafeUrl, sanitizeDocument } from '../src/mail/sanitizeHtml.js'
@@ -42,6 +42,33 @@ await test('raw opens to the vector plaintext', async () => {
 })
 await test('wrong password throws WrongKeyPassword', async () => {
   await assert.rejects(() => unwrapPrivateKey(bundle, 'not the password'), WrongKeyPassword)
+})
+await test('passkey wrap: opens, non-extractable, reads the vector mail', async () => {
+  const prf = globalThis.crypto.getRandomValues(new Uint8Array(32))
+  const salt = Buffer.from(globalThis.crypto.getRandomValues(new Uint8Array(32))).toString('base64')
+  const kek = await passkeyKek(prf, salt)
+  assert.equal(kek.extractable, false)
+  const wrapped = await wrapForPasskey(kek, bundle, v.password)
+  const opened = await unwrapFromPasskey(kek, v.key_id, wrapped)
+  assert.equal(opened.extractable, false)
+  const out = await openSealed(opened, pub, v.message_id, 'meta', b64decode(v.meta_sealed))
+  assert.deepEqual(out, b64decode(v.meta_plaintext))
+})
+await test('passkey wrap: another PRF output, salt or key id does not open it', async () => {
+  const prf = globalThis.crypto.getRandomValues(new Uint8Array(32))
+  const salt = Buffer.from(new Uint8Array(32).fill(7)).toString('base64')
+  const wrapped = await wrapForPasskey(await passkeyKek(prf, salt), bundle, v.password)
+  const other = globalThis.crypto.getRandomValues(new Uint8Array(32))
+  await assert.rejects(() => (async () => unwrapFromPasskey(await passkeyKek(other, salt), v.key_id, wrapped))(), PasskeyUnwrapError)
+  await assert.rejects(
+    async () => unwrapFromPasskey(await passkeyKek(prf, Buffer.from(new Uint8Array(32).fill(8)).toString('base64')), v.key_id, wrapped),
+    PasskeyUnwrapError,
+  )
+  await assert.rejects(
+    async () => unwrapFromPasskey(await passkeyKek(prf, salt), '00000000-0000-4000-8000-000000000000', wrapped),
+    PasskeyUnwrapError,
+  )
+  await assert.rejects(() => wrapForPasskey(null, bundle, 'wrong password'), WrongKeyPassword)
 })
 await test('wrong message id fails', async () => {
   const other = '00000000-0000-4000-8000-000000000000'

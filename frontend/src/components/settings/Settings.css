@@ -264,3 +264,27 @@
 .trusted-sender__label {
   overflow-wrap: anywhere;
 }
+
+/* Passkeys */
+.passkey-row {
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.passkey-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.passkey-actions,
+.passkey-rename {
+  display: flex;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.passkey-rename input {
+  flex: 1;
+  min-width: 8rem;
+}

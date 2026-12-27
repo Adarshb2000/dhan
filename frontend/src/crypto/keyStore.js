@@ -70,11 +70,15 @@ function dropDatabase() {
 // so the caller can keep it in memory for the session.
 export async function unwrapAndStore(userId, bundle, password, gen = generation) {
   const key = await unwrapPrivateKey(bundle, password)
-  const publicKey = b64decode(bundle.public_key)
+  return keep(userId, bundle.key_id, key, b64decode(bundle.public_key), gen)
+}
+
+// Stores a key that was already opened (a passkey's wrap) in memory and IndexedDB.
+async function keep(userId, keyId, key, publicKey, gen) {
   if (gen === generation) {
-    memory.set(slot(userId, bundle.key_id), { key, publicKey })
+    memory.set(slot(userId, keyId), { key, publicKey })
     try {
-      await request('readwrite', (s) => s.put({ key, publicKey }, slot(userId, bundle.key_id)))
+      await request('readwrite', (s) => s.put({ key, publicKey }, slot(userId, keyId)))
     } catch {
       // keep the key in memory only
     }
@@ -85,6 +89,19 @@ export async function unwrapAndStore(userId, bundle, password, gen = generation)
     }
   }
   return { key, publicKey }
+}
+
+// Passkey sign-in: `open()` resolves to the non-extractable key from the passkey's wrap. Like storeMailKeyInBackground,
+// never throws and never blocks; a failure leaves the Inbox to ask for the password.
+export function storePasskeyKeyInBackground(userId, keyId, publicKeyB64, open) {
+  if (!keyId || !publicKeyB64) return
+  const gen = generation
+  pending = pending
+    .then(async () => {
+      if (gen !== generation) return
+      await keep(userId, keyId, await open(), b64decode(publicKeyB64), gen)
+    })
+    .catch(() => {})
 }
 
 // Login hook. Never throws and never blocks the caller; failures leave the Inbox to ask for the password.

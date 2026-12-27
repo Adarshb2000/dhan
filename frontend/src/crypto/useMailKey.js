@@ -3,6 +3,7 @@ import { getMailAddress, getMailKey } from '../api/mail.js'
 import { useAuth } from '../context/AuthContext.jsx'
 import { mailCryptoSupported } from './mailCrypto.js'
 import { loadMailKey, mailKeySettled, unwrapAndStore } from './keyStore.js'
+import { rewrapHeldPasskey } from './passkeys.js'
 
 // Finds the stored mail key for the signed-in user.
 // state: 'loading' | 'disabled' | 'unsupported' | 'locked' | 'ready' | 'error'
@@ -49,6 +50,8 @@ export function useMailKey() {
       const stored = await unwrapAndStore(user.id, bundle, password)
       setMailKey(stored)
       setState('ready')
+      // Signed in with a passkey that could not open the Inbox: wrap the key for it now, so the next sign-in can.
+      rewrapHeldPasskey(bundle, password)
     },
     [user.id, bundle],
   )

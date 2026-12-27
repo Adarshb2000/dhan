@@ -50,6 +50,12 @@
   animation: scale-in var(--dur-fast) var(--ease) both;
 }
 
+.auth-or {
+  text-align: center;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
+
 .auth-switch {
   margin-top: var(--space-4);
   text-align: center;

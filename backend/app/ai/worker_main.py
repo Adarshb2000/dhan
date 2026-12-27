@@ -27,6 +27,7 @@ from app.ai.ocr.base import OCRProvider
 from app.ai.receipt_processor import StageDone, remove_leftover_copies
 from app.ai.service import cleanup_mail_attachments, is_mail_origin, process_task
 from app.auth import links as auth_links
+from app.auth import passkeys as auth_passkeys
 from app.auth import requests as auth_requests
 from app.config import settings
 from app.investments import scheduler as price_scheduler
@@ -268,6 +269,11 @@ async def main() -> None:
                     await auth_links.delete_old(session)
             except Exception:  # noqa: BLE001
                 logger.exception("deleting old password links failed")
+            try:
+                async with async_session_maker() as session:
+                    await auth_passkeys.delete_expired_challenges(session)
+            except Exception:  # noqa: BLE001
+                logger.exception("deleting old passkey challenges failed")
         try:
             worked = await run_once(async_session_maker, worker_id, llm, ocr, model_state)
         except Exception:  # noqa: BLE001 — keep looping through transient DB errors

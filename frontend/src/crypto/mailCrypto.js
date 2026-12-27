@@ -82,9 +82,9 @@ function concat(...parts) {
   return out
 }
 
-// bundle: { key_id, wrapped, salt, iterations } with base64 strings, as the API returns it.
-// Returns a non-extractable X25519 CryptoKey (usage deriveBits). A wrong password throws WrongKeyPassword.
-export async function unwrapPrivateKey(bundle, password) {
+// The PKCS#8 bytes of the private key, opened with the password. Only for the moments the key must be wrapped again
+// (see wrapForPasskey): callers zero the bytes right after. Everything else uses unwrapPrivateKey.
+async function unwrapPkcs8(bundle, password) {
   if (!(await mailCryptoSupported())) throw new UnsupportedBrowser()
   const wrapped = b64decode(bundle.wrapped)
   if (wrapped.length <= NONCE_LEN) throw new WrongKeyPassword()
@@ -96,24 +96,117 @@ export async function unwrapPrivateKey(bundle, password) {
     false,
     ['decrypt'],
   )
-  let pkcs8
   try {
-    pkcs8 = await subtle().decrypt(
-      {
-        name: 'AES-GCM',
-        iv: wrapped.subarray(0, NONCE_LEN),
-        additionalData: concat(enc.encode(KEY_AAD_PREFIX), uuidBytes(bundle.key_id)),
-      },
-      kek,
-      wrapped.subarray(NONCE_LEN),
+    return new Uint8Array(
+      await subtle().decrypt(
+        {
+          name: 'AES-GCM',
+          iv: wrapped.subarray(0, NONCE_LEN),
+          additionalData: concat(enc.encode(KEY_AAD_PREFIX), uuidBytes(bundle.key_id)),
+        },
+        kek,
+        wrapped.subarray(NONCE_LEN),
+      ),
     )
   } catch {
     throw new WrongKeyPassword()
   }
+}
+
+async function importPkcs8(pkcs8) {
   try {
     return await subtle().importKey('pkcs8', pkcs8, { name: 'X25519' }, false, ['deriveBits'])
   } catch {
     throw new WrongKeyPassword()
+  }
+}
+
+// bundle: { key_id, wrapped, salt, iterations } with base64 strings, as the API returns it.
+// Returns a non-extractable X25519 CryptoKey (usage deriveBits). A wrong password throws WrongKeyPassword.
+export async function unwrapPrivateKey(bundle, password) {
+  const pkcs8 = await unwrapPkcs8(bundle, password)
+  try {
+    return await importPkcs8(pkcs8)
+  } finally {
+    pkcs8.fill(0)
+  }
+}
+
+// ---- Passkeys (format v1; the backend's app/mail/crypto.py describes the same thing) ----
+// The authenticator's PRF output never leaves the browser. The mail private key is wrapped with a key made from it:
+//   KEK = HKDF-SHA256(prf, salt = passkey.prf_salt, info = "paisa-passkey-mail-v1")   (AES-256-GCM, not extractable)
+//   wrapped = nonce(12) || AES-GCM(KEK, nonce, pkcs8, aad = "paisa-passkey-key-v1|" + key_id bytes)
+// The server stores and returns the bytes. The extractable PKCS#8 copy exists only inside wrapForPasskey.
+
+const PASSKEY_AAD_PREFIX = 'paisa-passkey-key-v1|'
+const PASSKEY_INFO = 'paisa-passkey-mail-v1'
+// The input asked of every authenticator's PRF: the same for all passkeys (the output is unique to each credential).
+export const PASSKEY_PRF_INPUT = enc.encode('paisa-passkey-prf-v1')
+
+export class PasskeyUnwrapError extends Error {
+  constructor() {
+    super('This passkey cannot open the mail key')
+    this.name = 'PasskeyUnwrapError'
+  }
+}
+
+// prfOutput: the 32 bytes the authenticator returned. prfSalt: the passkey's salt, base64.
+export async function passkeyKek(prfOutput, prfSalt) {
+  const base = await subtle().importKey('raw', prfOutput, 'HKDF', false, ['deriveKey'])
+  return subtle().deriveKey(
+    { name: 'HKDF', hash: 'SHA-256', salt: b64decode(prfSalt), info: enc.encode(PASSKEY_INFO) },
+    base,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt'],
+  )
+}
+
+// Opens the mail key with the password (extractable bytes, this one time) and wraps it under the passkey's KEK.
+// Returns base64 for the API. The bytes are zeroed before this returns.
+export async function wrapForPasskey(kek, bundle, password) {
+  const pkcs8 = await unwrapPkcs8(bundle, password)
+  try {
+    const nonce = globalThis.crypto.getRandomValues(new Uint8Array(NONCE_LEN))
+    const sealed = new Uint8Array(
+      await subtle().encrypt(
+        { name: 'AES-GCM', iv: nonce, additionalData: concat(enc.encode(PASSKEY_AAD_PREFIX), uuidBytes(bundle.key_id)) },
+        kek,
+        pkcs8,
+      ),
+    )
+    return b64encode(concat(nonce, sealed))
+  } finally {
+    pkcs8.fill(0)
+  }
+}
+
+// Non-extractable X25519 key from a passkey's wrap. Throws PasskeyUnwrapError when it does not open.
+export async function unwrapFromPasskey(kek, keyId, wrappedB64) {
+  const wrapped = b64decode(wrappedB64)
+  if (wrapped.length <= NONCE_LEN) throw new PasskeyUnwrapError()
+  let pkcs8
+  try {
+    pkcs8 = new Uint8Array(
+      await subtle().decrypt(
+        {
+          name: 'AES-GCM',
+          iv: wrapped.subarray(0, NONCE_LEN),
+          additionalData: concat(enc.encode(PASSKEY_AAD_PREFIX), uuidBytes(keyId)),
+        },
+        kek,
+        wrapped.subarray(NONCE_LEN),
+      ),
+    )
+  } catch {
+    throw new PasskeyUnwrapError()
+  }
+  try {
+    return await subtle().importKey('pkcs8', pkcs8, { name: 'X25519' }, false, ['deriveBits'])
+  } catch {
+    throw new PasskeyUnwrapError()
+  } finally {
+    pkcs8.fill(0)
   }
 }
 

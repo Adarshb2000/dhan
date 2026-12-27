@@ -1,4 +1,5 @@
 from typing import List, Literal
+from urllib.parse import urlsplit
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -119,9 +120,36 @@ class Settings(BaseSettings):
         return bool(self.smtp_host.strip() and self.smtp_from.strip() and self.public_url.strip())
 
     @property
+    def passkey_origin(self) -> str:
+        """scheme://host[:port] of PUBLIC_URL: the only origin a passkey ceremony is accepted from."""
+        parts = urlsplit(self.public_url.strip())
+        scheme = parts.scheme.lower()
+        try:
+            host, port = (parts.hostname or "").lower(), parts.port
+        except ValueError:
+            return ""
+        if not scheme or not host:
+            return ""
+        if ":" in host:  # IPv6 literal
+            host = f"[{host}]"
+        default = {"https": 443, "http": 80}.get(scheme)
+        return f"{scheme}://{host}" + (f":{port}" if port and port != default else "")
+
+    @property
+    def passkey_rp_id(self) -> str:
+        """The domain passkeys belong to: WEBAUTHN_RP_ID, else the host of PUBLIC_URL. Lowercase."""
+        host = (urlsplit(self.public_url.strip()).hostname or "").lower()
+        return (self.webauthn_rp_id.strip().lower().rstrip(".") or host)
+
+    @property
     def passkeys_enabled(self) -> bool:
         url = self.public_url.strip()
-        return url.startswith("https://") or url.startswith("http://localhost")
+        if not (url.startswith("https://") or url.startswith("http://localhost")):
+            return False
+        # The RP ID must be the host or a parent domain of it, or no browser would accept the ceremony.
+        host = (urlsplit(url).hostname or "").lower()
+        rp = self.passkey_rp_id
+        return bool(rp) and (host == rp or host.endswith("." + rp))
 
     @property
     def investment_sender_domains(self) -> List[str]:

@@ -133,7 +133,7 @@ Set these in `.env` (`./setup.sh` asks for them; the question is skipped by defa
 | `SMTP_FROM` | empty | For example `Paisa <paisa@example.com>`. Required with `SMTP_HOST`. |
 | `SMTP_SECURITY` | `starttls` | `none`, `starttls` or `tls`. |
 | `SMTP_VERIFY_CERT` | `true` | `false` for a relay on the same machine with a self-signed certificate. |
-| `WEBAUTHN_RP_ID` | host of `PUBLIC_URL` | For passkeys (a later release): the host or a parent domain of it. |
+| `WEBAUTHN_RP_ID` | host of `PUBLIC_URL` | For passkeys: must be the host of `PUBLIC_URL` or a parent domain of it. Passkeys work only from the `PUBLIC_URL` address itself, not from a LAN IP or another host name. |
 
 Email is on when `SMTP_HOST`, `SMTP_FROM` and `PUBLIC_URL` are all set. Test it by creating a user with your own address and choosing "Email a link". Without a terminal, setup reads `PAISA_SMTP=yes`, `PAISA_SMTP_HOST`, `PAISA_SMTP_PORT`, `PAISA_SMTP_SECURITY`, `PAISA_SMTP_USER`, `PAISA_SMTP_PASSWORD`, `PAISA_SMTP_FROM` and `PAISA_SMTP_VERIFY_CERT`.
 

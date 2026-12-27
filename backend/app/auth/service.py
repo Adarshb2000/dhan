@@ -9,6 +9,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.auth import passkeys
 from app.auth.schemas import LoginRequest, ProfileUpdate, RegisterRequest
 from app.auth.seed import seed_defaults
 from app.config import settings
@@ -196,6 +197,8 @@ async def set_password(
     else:
         await mail_keys.install_new_key(user, new_password)
     user.password_hash = hash_password(new_password)
+    # Passkeys keep signing in. A wrap of a mail key the user no longer has (a reset made a new one) is dropped.
+    await passkeys.clear_stale(session, user)
     # An emailed set-password link must not outlive a password that was just set another way. (links.use marks its own
     # link used first, so it is not touched here.)
     await session.execute(delete(PasswordLink).where(PasswordLink.user_id == user.id, PasswordLink.used_at.is_(None)))

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { changeCredentials, countTransactions, updateProfile } from '../api/auth.js'
+import Passkeys from '../components/settings/Passkeys.jsx'
 import DocumentPasswords from '../components/settings/DocumentPasswords.jsx'
 import ResetDataModal from '../components/settings/ResetDataModal.jsx'
 import TrustedSenders from '../components/settings/TrustedSenders.jsx'
@@ -24,7 +25,7 @@ function Section({ title, children }) {
 }
 
 export default function Settings() {
-  const { user, updateUser, applySession, logout } = useAuth()
+  const { user, updateUser, applySession, logout, passkeysEnabled } = useAuth()
   const { name: themeName, mode: themeMode, setChoice } = useTheme()
   const { canInstall, promptInstall, showIosHint, dismissIosHint } = usePwa()
   const toast = useToast()
@@ -187,6 +188,12 @@ export default function Settings() {
           </button>
         </form>
       </Section>
+
+      {passkeysEnabled && (
+        <Section title="Security">
+          <Passkeys />
+        </Section>
+      )}
 
       <Section title="Trusted senders">
         <TrustedSenders />

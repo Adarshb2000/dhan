@@ -6,6 +6,7 @@ alembic==1.13.2
 pydantic==2.9.2
 pydantic-settings==2.5.2
 pyjwt==2.15.1
+webauthn==3.1.0  # passkeys: verifies registration and sign-in
 cryptography==51.0.1
 passlib[bcrypt]==1.7.4
 bcrypt==4.0.1

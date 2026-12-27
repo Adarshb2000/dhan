@@ -11,6 +11,15 @@ HKDF), so the browser can unwrap the private key and open sealed mail without an
   ``k = HKDF-SHA256(shared, salt=eph_pub || user_pub, info=b"paisa-mail-v1", 32)`` and
   ``sealed = 0x01 || eph_pub(32) || nonce(12) || AES-256-GCM(k, nonce, plaintext,
   aad=b"paisa-mail-v1|" + message_id.bytes + b"|" + part_name)``.
+* Passkey wrapping (Phase 24.2), made and opened only in the browser (frontend/src/crypto/mailCrypto.js defines it).
+  The authenticator's WebAuthn PRF extension is asked for ``prf = PRF(eval.first = b"paisa-passkey-prf-v1")``, 32
+  bytes, the same input for every passkey (the output is already unique to the credential, and the browser does not
+  know which discoverable credential will answer before it does). Then
+  ``KEK = HKDF-SHA256(prf, salt=passkey.prf_salt, info=b"paisa-passkey-mail-v1", 32)`` and
+  ``mail_key_wrapped = nonce(12) || AES-256-GCM(KEK, nonce, pkcs8, aad=b"paisa-passkey-key-v1|" + key_id.bytes)``,
+  stored on the passkey row with ``mail_key_id``. The server only stores and returns those bytes: it never sees the
+  PRF output, the KEK or the private key. A wrap whose ``mail_key_id`` is not the user's current key id is stale (an
+  admin reset made a new key) and is cleared, never used.
 
 Plaintext keys, passwords and mail contents must never be logged or put in exceptions.
 """

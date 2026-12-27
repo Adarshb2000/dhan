@@ -1,7 +1,10 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { getAuthConfig, getMe } from '../api/auth.js'
 import api, { setPasswordChangeHandler, setUnauthorizedHandler } from '../api/client.js'
-import { deleteMailKeys, storeMailKeyInBackground } from '../crypto/keyStore.js'
+import { passkeyLoginOptions, passkeyLoginVerify } from '../api/passkeys.js'
+import { deleteMailKeys, storeMailKeyInBackground, storePasskeyKeyInBackground } from '../crypto/keyStore.js'
+import { passkeyKek, unwrapFromPasskey } from '../crypto/mailCrypto.js'
+import { forgetPasskeyKek, getPasskey, holdPasskeyKek } from '../crypto/passkeys.js'
 import { deviceId } from '../utils/device.js'
 import { clearAppCaches } from '../utils/pwa.js'
 
@@ -34,6 +37,8 @@ export function AuthProvider({ children }) {
   const [allowSignup, setAllowSignup] = useState(null)
   // Server email is set up: an admin can email a set-password link instead of handing over a password.
   const [emailEnabled, setEmailEnabled] = useState(false)
+  // Passkeys can be used on this server's address (PUBLIC_URL is https, or localhost).
+  const [passkeysEnabled, setPasskeysEnabled] = useState(false)
 
   useEffect(() => {
     setUnauthorizedHandler(clearSession)
@@ -50,6 +55,7 @@ export function AuthProvider({ children }) {
       .then((cfg) => {
         setAllowSignup(Boolean(cfg.allow_signup))
         setEmailEnabled(Boolean(cfg.email_enabled))
+        setPasskeysEnabled(Boolean(cfg.passkeys_enabled))
       })
       .catch(() => setAllowSignup(false))
   }, [])
@@ -77,6 +83,7 @@ export function AuthProvider({ children }) {
     localStorage.removeItem(USER_KEY)
     clearAppCaches()
     deleteMailKeys()
+    forgetPasskeyKek()
     setToken(null)
     setUser(null)
     setUserFresh(false)
@@ -90,6 +97,41 @@ export function AuthProvider({ children }) {
       return data
     } finally {
       setLoading(false)
+    }
+  }
+
+  // Passkey sign-in. `mediation: 'conditional'` waits behind the username field's autofill; `signal` cancels it.
+  async function loginWithPasskey({ signal, mediation } = {}) {
+    const options = await passkeyLoginOptions()
+    const { credential, prf } = await getPasskey(options, { signal, mediation })
+    setLoading(true)
+    try {
+      const data = await passkeyLoginVerify(credential, deviceId())
+      persistSession(data, null)
+      openInboxWithPasskey(data, prf)
+      return data
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  // The PRF output opens the passkey's wrap of the mail key (non-extractable, stored like the password path does).
+  // No wrap, or one that does not open: the key made from the PRF output is held in this tab, so the Inbox's password
+  // unlock can wrap the key for this passkey. No PRF output: nothing to do, the Inbox asks for the password.
+  function openInboxWithPasskey(data, prf) {
+    const { passkey, mail_key: bundle, user: who } = data
+    if (!prf || !passkey?.prf_salt || !bundle) return
+    if (passkey.mail_key_wrapped && passkey.mail_key_id === bundle.key_id) {
+      storePasskeyKeyInBackground(who.id, bundle.key_id, bundle.public_key, async () => {
+        try {
+          return await unwrapFromPasskey(await passkeyKek(prf, passkey.prf_salt), bundle.key_id, passkey.mail_key_wrapped)
+        } catch (err) {
+          holdPasskeyKek(passkey.id, prf, passkey.prf_salt)
+          throw err
+        }
+      })
+    } else {
+      holdPasskeyKek(passkey.id, prf, passkey.prf_salt)
     }
   }
 
@@ -135,8 +177,10 @@ export function AuthProvider({ children }) {
       loading,
       allowSignup,
       emailEnabled,
+      passkeysEnabled,
       sessionEnded,
       login,
+      loginWithPasskey,
       register,
       logout,
       updateUser,
@@ -148,7 +192,7 @@ export function AuthProvider({ children }) {
       isAuthenticated: Boolean(token),
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [token, user, userFresh, loading, allowSignup, emailEnabled, sessionEnded],
+    [token, user, userFresh, loading, allowSignup, emailEnabled, passkeysEnabled, sessionEnded],
   )
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>

@@ -114,6 +114,7 @@ def _flow_docker_npm_cf_local(tmp_path, name="d"):
         ("Your choice [3 = none]", "1"),
         ("Mail domain [paisa.example.com]", ""),
         ("SMTP port to publish on this host [25]", ""),
+        ("Your choice [2 = no]", ""),  # 6. Server email: the default, no
         ("Admin password", ""),
         ("Press Enter when this is done", ""),
     ]
@@ -169,6 +170,7 @@ def test_pty_name_still_accepted_and_numbers_for_other_choices(tmp_path):
         ("Model name", "m"),
         ("Your choice [3 = none]", "2"),
         ("Mail domain [paisa.example.com]", "mail.example.com"),
+        ("Your choice [2 = no]", ""),  # 6. Server email: the default, no
         ("Admin password", ""),
         ("Press Enter when this is done", ""),
     ]
@@ -191,6 +193,7 @@ def test_pty_bad_choice_asks_again(tmp_path):
         ("API key", ""),
         ("Model name", "m"),
         ("Your choice [3 = none]", ""),
+        ("Your choice [2 = no]", ""),  # 6. Server email: the default, no
         ("Admin password", ""),
         ("Press Enter when this is done", ""),
     ]
@@ -307,6 +310,7 @@ def test_guide_urls_use_the_version_file_not_main(tmp_path):
         ("API key", ""),
         ("Model name", "m"),
         ("Your choice [3 = none]", ""),
+        ("Your choice [2 = no]", ""),  # 6. Server email: the default, no
         ("Admin password", ""),
         ("Press Enter when this is done", ""),
     ]

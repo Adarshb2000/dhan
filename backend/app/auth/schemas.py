@@ -179,3 +179,61 @@ class LinkUseIn(BaseModel):
     token: str = Field(min_length=1, max_length=200)
     new_password: str = Field(min_length=8, max_length=128)
     device_id: str | None = Field(default=None, max_length=100)
+
+
+# --- passkeys (24.2) ---------------------------------------------------------------
+
+
+class PasswordIn(BaseModel):
+    password: str = Field(min_length=1, max_length=255)
+
+
+class PasskeyRegisterOptionsOut(BaseModel):
+    options: dict
+    # HKDF salt for this passkey's mail key wrap, base64. Not secret.
+    prf_salt: str
+
+
+class PasskeyRegisterIn(BaseModel):
+    # The credential as the browser made it, with binary fields base64url (id, rawId, response.*).
+    credential: dict
+    name: str | None = Field(default=None, max_length=60)
+    # The mail key wrapped by this passkey's PRF output (base64) and the key it holds. Both or neither.
+    mail_key_id: uuid.UUID | None = None
+    mail_key_wrapped: str | None = Field(default=None, max_length=2048)
+
+
+class PasskeyLoginIn(BaseModel):
+    credential: dict
+    device_id: str | None = Field(default=None, max_length=100)
+
+
+class PasskeyOut(BaseModel):
+    id: uuid.UUID
+    name: str
+    created_at: datetime
+    last_used_at: datetime | None
+    # True when this passkey also opens the Inbox (it holds a wrap of the current mail key).
+    opens_inbox: bool
+
+
+class PasskeyWrapIn(BaseModel):
+    mail_key_id: uuid.UUID
+    mail_key_wrapped: str = Field(min_length=1, max_length=2048)
+
+
+class PasskeyRenameIn(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+
+
+class PasskeySignInOut(BaseModel):
+    """What the browser needs to open the Inbox with this passkey. Nulls: sign-in only, or the wrap was stale."""
+
+    id: uuid.UUID
+    prf_salt: str | None = None
+    mail_key_id: str | None = None
+    mail_key_wrapped: str | None = None
+
+
+class PasskeyTokenOut(TokenOut):
+    passkey: PasskeySignInOut

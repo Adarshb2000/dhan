@@ -11,6 +11,7 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     CheckConstraint,
     Column,
@@ -183,6 +184,43 @@ class KnownDevice(Base):
     last_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     user_agent: Mapped[str | None] = mapped_column(String(200), nullable=True)
     alerted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class Passkey(Base):
+    """A WebAuthn credential (Phase 24.2). ``prf_salt`` is the HKDF salt for the key that wraps the user's mail
+    private key; ``mail_key_wrapped`` is that wrap (made in the browser from the authenticator's PRF output, which the
+    server never sees) and ``mail_key_id`` the key it holds. Null: this passkey signs in but does not open the Inbox."""
+
+    __tablename__ = "passkeys"
+
+    id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=_uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    credential_id: Mapped[bytes] = mapped_column(LargeBinary, unique=True, nullable=False)
+    public_key: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    sign_count: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default=text("0"))
+    transports: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    name: Mapped[str] = mapped_column(String(60), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    prf_salt: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    mail_key_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    mail_key_wrapped: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+
+
+class WebauthnChallenge(Base):
+    """A challenge handed to a browser, kept for 5 minutes and used once. In the database, not in memory, so the
+    request that verifies it may reach another worker than the one that made it. ``user_id`` is set for a
+    registration; ``prf_salt`` is the salt that registration offered."""
+
+    __tablename__ = "webauthn_challenges"
+    __table_args__ = (CheckConstraint("kind IN ('register', 'login')", name="ck_webauthn_challenges_kind"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=_uuid)
+    challenge: Mapped[bytes] = mapped_column(LargeBinary, unique=True, nullable=False)
+    kind: Mapped[str] = mapped_column(String(8), nullable=False)
+    user_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=True)
+    prf_salt: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
 
 
 class Account(Base):

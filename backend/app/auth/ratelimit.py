@@ -94,5 +94,26 @@ def reset(ip: str | None = None, identifier: str | None = None) -> None:
     """Forget failures: for one key after a successful login, or everything (tests)."""
     if ip is None and identifier is None:
         _failures.clear()
+        _calls.clear()
     else:
         _failures.pop(_key(ip or "", identifier or ""), None)
+
+
+# Calls that are not failures but must not be free either (a visitor asking for passkey sign-in challenges).
+_calls: dict[tuple[str, str], deque[float]] = {}
+
+
+def too_many_calls(ip: str, kind: str, limit: int, window: float, now: float | None = None) -> bool:
+    """Count one call; True when this IP already made ``limit`` calls of this kind inside ``window`` seconds (the
+    refused call is not counted). Memory is bounded like the failure table. Reset by ``reset()`` with no arguments."""
+    now = time.monotonic() if now is None else now
+    key = (ip, kind)
+    q = _calls.setdefault(key, deque())
+    while q and now - q[0] >= window:
+        q.popleft()
+    if len(q) >= limit:
+        return True
+    q.append(now)
+    while len(_calls) > MAX_KEYS:
+        _calls.pop(next(iter(_calls)))
+    return False

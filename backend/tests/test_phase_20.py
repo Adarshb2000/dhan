@@ -451,7 +451,9 @@ async def test_reset_models_list_covers_every_table_with_a_user_id(test_engine):
     from app.database import Base
 
     covered = {m.__tablename__ for m in reset_mod.RESET_MODELS}
-    kept = {"users", "accounts", "categories", "tags", "user_secrets", "mail_aliases", "account_senders", "access_requests"}
+    kept = {"users", "accounts", "categories", "tags", "user_secrets", "mail_aliases", "account_senders", "access_requests",
+            # account-level, not data: a data reset keeps sign-in devices, emailed links, passkeys and their challenges
+            "known_devices", "password_links", "passkeys", "webauthn_challenges"}
     for table in Base.metadata.sorted_tables:
         if "user_id" in table.c and table.name not in kept:
             assert table.name in covered, f"{table.name} has a user_id: reset must delete it or the test must list it as kept"
