@@ -9,7 +9,7 @@ import json
 import logging
 import os
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -76,7 +76,8 @@ async def _store_challenge(session: AsyncSession, challenge: bytes, kind: str, u
     session.add(
         WebauthnChallenge(
             challenge=challenge, kind=kind, user_id=user_id, prf_salt=prf_salt,
-            expires_at=datetime.now(timezone.utc) + CHALLENGE_LIFETIME,
+            # The database clock, as every expiry check uses func.now(): app and DB clocks can differ.
+            expires_at=func.now() + CHALLENGE_LIFETIME,
         )
     )
     await session.commit()

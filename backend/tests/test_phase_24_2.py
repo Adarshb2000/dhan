@@ -229,12 +229,12 @@ async def test_a_challenge_works_once(client, session, user):
 async def test_an_expired_challenge_is_refused(client, session, user):
     a, _, _ = await enrol(client, user)
     opts = (await client.post("/auth/passkeys/login/options")).json()
-    await session.execute(update(WebauthnChallenge).values(expires_at=datetime.now(timezone.utc) - timedelta(seconds=1)))
+    await session.execute(update(WebauthnChallenge).values(expires_at=func.now() - timedelta(seconds=1)))
     await session.commit()
     assert (await client.post("/auth/passkeys/login/verify", json={"credential": a.get(opts)})).status_code == 401
     # registration too
     opts = await options(client, user)
-    await session.execute(update(WebauthnChallenge).values(expires_at=datetime.now(timezone.utc) - timedelta(seconds=1)))
+    await session.execute(update(WebauthnChallenge).values(expires_at=func.now() - timedelta(seconds=1)))
     await session.commit()
     resp = await client.post("/auth/passkeys/register/verify", headers=user, json={"credential": Authenticator().create(opts["options"])})
     assert resp.status_code == 400
@@ -245,8 +245,7 @@ async def test_an_expired_challenge_is_refused(client, session, user):
 
 async def test_a_challenge_lasts_five_minutes(client, session, user):
     await client.post("/auth/passkeys/login/options")
-    row = (await session.execute(select(WebauthnChallenge))).scalar_one()
-    left = row.expires_at - datetime.now(timezone.utc)
+    left = (await session.execute(select(WebauthnChallenge.expires_at - func.now()))).scalar_one()
     assert timedelta(minutes=4, seconds=50) < left <= timedelta(minutes=5)
 
 
